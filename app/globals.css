@@ -350,7 +350,7 @@ kbd { font: inherit; font-size: .6875rem; border: 1px solid #e0e6f0; background:
   .menu-trigger { display: inline-grid !important; margin-left: -8px; }
   .mobile-nav[open] { position: fixed; display: block !important; inset: 0 auto 0 0; border: 0; padding: 0; margin: 0; height: 100dvh; max-height: none; max-width: calc(100vw - 36px); width: 270px; background: var(--nav); }
   .mobile-nav-content { padding-top: 21px; }
-  .nav-close { position: absolute; top: 20px; right: 9px; color: #c6d4ea; }
+  .nav-close { position: absolute; z-index: 1; top: 20px; right: 9px; background: var(--nav); color: #c6d4ea; }
 }
 
 @media (max-width: 760px) {

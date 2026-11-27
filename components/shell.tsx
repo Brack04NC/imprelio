@@ -11,13 +11,24 @@ import { demoKey, getDemoBacking } from '@/lib/demo';
 import { romeDate, type Identity } from '@/lib/domain';
 import { demoMemberProfileChange, memberProfileSchema, type MemberProfile } from '@/lib/member-profile';
 import { canVisitSection, managementSections, operationSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
-import { sidebarPreferenceKey } from '@/lib/workspace-preferences';
+import { sidebarPreferenceKey, workspacePreferencesKey } from '@/lib/workspace-preferences';
 import { NotificationBell } from './notification-bell';
 import { FeedbackHost } from './feedback-toast';
 import { FunctionDock } from './function-dock';
 import { useOrganizationBranding } from './use-organization-branding';
 import { UserAvatar } from './user-avatar';
 import { usePreferenceStore, WorkspacePreferencesProvider } from './workspace-preferences';
+
+// Each page renders a new Shell, so retain the menu offsets for this browser tab.
+const sidebarScrollOffsets = new Map<string, number>();
+
+function rememberSidebarScroll(key: string, menu: HTMLElement | null) {
+  if (menu?.clientHeight) sidebarScrollOffsets.set(key, Math.max(0, menu.scrollTop));
+}
+
+function restoreSidebarScroll(key: string, menu: HTMLElement | null) {
+  if (menu?.clientHeight) menu.scrollTop = sidebarScrollOffsets.get(key) ?? 0;
+}
 
 function NavigationHint({ label }: { label: string }) {
   const { pending } = useLinkStatus();
@@ -50,6 +61,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   const { dock } = preferenceStore.preferences;
   const branding = useOrganizationBranding(identity);
   const mobile = useRef<HTMLDialogElement>(null);
+  const mobileNav = useRef<HTMLDivElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const searchLink = useRef<HTMLAnchorElement>(null);
@@ -58,7 +70,13 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [unavailableLogo, setUnavailableLogo] = useState<string>();
   const [demoProfile, setDemoProfile] = useState<MemberProfile>();
+  const workspaceKey = workspacePreferencesKey(identity);
+  const desktopScrollKey = workspaceKey + ':desktop-menu';
+  const mobileScrollKey = workspaceKey + ':mobile-menu';
   const { demo, email } = identity;
+  useLayoutEffect(() => {
+    restoreSidebarScroll(desktopScrollKey, desktopNav.current);
+  }, [desktopScrollKey, dock.enabled, sidebarCollapsed]);
   useLayoutEffect(() => {
     if (!demo) return;
     function load() {
@@ -89,8 +107,10 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       searchLink.current?.click();
     }
     const desktop = window.matchMedia('(min-width: 1061px)');
-    function closeMobileMenu() {
-      if (desktop.matches && mobile.current?.open) {
+    function onDesktopChange() {
+      if (!desktop.matches) return;
+      restoreSidebarScroll(desktopScrollKey, desktopNav.current);
+      if (mobile.current?.open) {
         mobile.current.close();
         const currentLink = desktopNav.current?.querySelector<HTMLElement>('[aria-current="page"]');
         currentLink?.focus();
@@ -101,14 +121,26 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       if (profile.current?.open && event.target instanceof Node && !profile.current.contains(event.target)) profile.current.open = false;
     }
     window.addEventListener('keydown', shortcut);
-    desktop.addEventListener('change', closeMobileMenu);
+    desktop.addEventListener('change', onDesktopChange);
     document.addEventListener('pointerdown', dismissProfile);
     return () => {
       window.removeEventListener('keydown', shortcut);
-      desktop.removeEventListener('change', closeMobileMenu);
+      desktop.removeEventListener('change', onDesktopChange);
       document.removeEventListener('pointerdown', dismissProfile);
     };
-  }, []);
+  }, [desktopScrollKey]);
+  function openMobileMenu() {
+    mobile.current?.showModal();
+    restoreSidebarScroll(mobileScrollKey, mobileNav.current);
+  }
+  function closeMobileMenu() {
+    rememberSidebarScroll(mobileScrollKey, mobileNav.current);
+    mobile.current?.close();
+  }
+  function navigateFromSidebar() {
+    if (mobile.current?.open) closeMobileMenu();
+    else rememberSidebarScroll(desktopScrollKey, desktopNav.current);
+  }
   function toggleSidebar() {
     const collapsed = !sidebarCollapsed;
     setSidebarCollapsed(collapsed);
@@ -125,7 +157,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   const parentHref = section === 'cantieri' || section === 'agenda' || managementSections.includes(section) ? orgLink(sectionPath, identity) : undefined;
   function navLink(page: WorkspaceSection, compact: boolean) {
     const { label, href, icon: Icon } = workspaceNavigation[page];
-    return <Link key={page} href={orgLink(href, identity)} prefetch={false} onNavigate={() => mobile.current?.close()}
+    return <Link key={page} href={orgLink(href, identity)} prefetch={false} onNavigate={navigateFromSidebar}
       title={compact ? label : undefined} aria-current={section === page ? 'page' : undefined}
       className={'nav-link ' + (section === page ? 'nav-active' : '')}>
       <Icon size={18} aria-hidden="true"/> <span className="sidebar-label">{label}</span><NavigationHint label={label}/>
@@ -134,7 +166,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   function sidebar(compact = false) {
     const organizationName = branding.sidebar_name ?? identity.org.name;
     return <>
-      <Link href={home} prefetch={false} className="brand" title={compact ? 'Imprelio' : undefined} onNavigate={() => mobile.current?.close()}>
+      <Link href={home} prefetch={false} className="brand" title={compact ? 'Imprelio' : undefined} onNavigate={navigateFromSidebar}>
         <Image src="/brand/imprelio-simbolo-originale.png" alt="" width={44} height={44} className="brand-icon" unoptimized/>
         <span className="sidebar-label">Imprelio<small>Gestione cantieri</small></span>
       </Link>
@@ -157,19 +189,21 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   return <WorkspacePreferencesProvider store={preferenceStore}><div className="app-shell" data-sidebar-collapsed={sidebarCollapsed || undefined}>
     <div id="navigation-status" role="status" aria-atomic="true"/>
     <a className="skip" href="#contenuto">Vai al contenuto</a>
-    <aside id="desktop-sidebar" ref={desktopNav} className="sidebar">{sidebar(dock.enabled)}</aside>
-    <dialog ref={mobile} className="mobile-nav" aria-label="Navigazione" onClick={event => {
-      if (event.target === event.currentTarget) event.currentTarget.close();
+    <aside id="desktop-sidebar" ref={desktopNav} className="sidebar"
+      onScroll={event => rememberSidebarScroll(desktopScrollKey, event.currentTarget)}>{sidebar(dock.enabled)}</aside>
+    <dialog ref={mobile} className="mobile-nav" aria-label="Navigazione"
+      onCancel={() => rememberSidebarScroll(mobileScrollKey, mobileNav.current)} onClick={event => {
+      if (event.target === event.currentTarget) closeMobileMenu();
     }}>
-      <div className="mobile-nav-content">
-        <button className="icon-button nav-close" onClick={() => mobile.current?.close()} aria-label="Chiudi menu"><X size={20}/></button>
+      <button className="icon-button nav-close" onClick={closeMobileMenu} aria-label="Chiudi menu"><X size={20}/></button>
+      <div ref={mobileNav} className="mobile-nav-content" onScroll={event => rememberSidebarScroll(mobileScrollKey, event.currentTarget)}>
         {sidebar()}
       </div>
     </dialog>
     <div className="app-body">
       <header className="topbar">
         <div className="breadcrumbs">
-          <button className="icon-button menu-trigger" onClick={() => mobile.current?.showModal()} aria-haspopup="dialog" aria-label="Apri menu"><Menu size={21}/></button>
+          <button className="icon-button menu-trigger" onClick={openMobileMenu} aria-haspopup="dialog" aria-label="Apri menu"><Menu size={21}/></button>
           <button ref={sidebarToggle} type="button" className="icon-button sidebar-toggle" onClick={toggleSidebar}
             aria-controls="desktop-sidebar" aria-expanded={!sidebarCollapsed} aria-label={sidebarToggleLabel} title={sidebarToggleLabel}>
             {sidebarCollapsed ? <PanelLeftOpen size={21} aria-hidden="true"/> : <PanelLeftClose size={21} aria-hidden="true"/>}
