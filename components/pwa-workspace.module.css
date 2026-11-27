@@ -1,0 +1,9 @@
+.offline {
+  display: block;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  background: #f4f7fb;
+  border: 0;
+}

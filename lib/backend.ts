@@ -31,10 +31,12 @@ type Database = Awaited<ReturnType<typeof database>>;
 const profileColumns = 'profile_alias,profile_icon';
 const missingProfileColumns = (code?: string) => code === '42703' || code === 'PGRST204';
 
-export async function session(preferred: string | null = null, claim = false) {
+export async function session(preferred: string | null = null, claim = false, checkAuthService = false) {
   if (demoMode) return { identity: demoIdentity, db: null, signedIn: true };
   const db = await database();
-  const { data: { user } } = await db.auth.getUser();
+  const { data: { user }, error: authError } = await db.auth.getUser();
+  if (checkAuthService && authError && (!authError.status || authError.status === 429 || authError.status >= 500)
+    && authError.name !== 'AuthSessionMissingError') throw authError;
   if (!user) return { identity: null, db, signedIn: false };
   if (claim) {
     const { error } = await db.rpc('claim_imprelio_invitations');
@@ -62,7 +64,7 @@ export async function session(preferred: string | null = null, claim = false) {
   const membership = data?.find(member => member.organizations.id === org?.id);
   const branding = organizationBrandingSchema.safeParse(membership?.organizations.organization_branding);
   const profile = memberProfileSchema.safeParse(membership);
-  const identity: Identity | null = org ? { email, name: email.split('@')[0],
+  const identity: Identity | null = org ? { email, name: email.split('@')[0], accountId: user.id,
     org: branding.success ? { ...org, branding: branding.data } : org, orgs, demo: false,
     ...(profile.success ? { profile: profile.data } : {}) } : null;
   return { identity, db, signedIn: true };

@@ -87,6 +87,8 @@
 .available { display: flex; flex-wrap: wrap; }
 .available button, .actions button { min-inline-size: 0; white-space: normal; text-align: center; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions .danger { background: #972f29; border-color: #972f29; color: white; }
+.actions .danger:hover { background: #7c2520; }
 .status { color: var(--muted); }
 .status:empty { margin-block-start: -20px; }
 

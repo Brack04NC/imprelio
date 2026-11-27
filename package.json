@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node scripts/prepare-document-ocr.mjs",
+    "predev": "node scripts/prepare-document-ocr.mjs && node scripts/prepare-pwa.mjs",
     "dev": "next dev --hostname 0.0.0.0",
-    "prebuild": "node scripts/prepare-document-ocr.mjs",
+    "prebuild": "node scripts/prepare-document-ocr.mjs && node scripts/prepare-pwa.mjs",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0",
     "typecheck": "tsc --noEmit",
@@ -29,6 +29,7 @@
     "react-dom": "^19.2.0",
     "sharp": "0.35.5",
     "tesseract.js": "7.0.0",
+    "web-push": "3.6.7",
     "zod": "^4.3.6"
   },
   "devDependencies": {
@@ -36,6 +37,7 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/web-push": "^3.6.4",
     "typescript": "^5.9.3"
   },
   "type": "module"

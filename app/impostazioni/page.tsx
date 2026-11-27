@@ -14,7 +14,7 @@ export default async function Impostazioni({ searchParams }: { searchParams: Pro
   if (db && organization && identity.org.id !== organization) notFound();
 
   let selected: SettingsSection = 'aspetto';
-  if (sezione === 'scorciatoie') selected = sezione;
+  if (sezione === 'scorciatoie' || sezione === 'dispositivi') selected = sezione;
   if (sezione === 'azienda' || sezione === 'prezzari' || sezione === 'backup') {
     if (identity.org.role !== 'admin') notFound();
     selected = sezione;

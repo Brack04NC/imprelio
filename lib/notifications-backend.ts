@@ -53,6 +53,36 @@ async function readWorkerReminders(db: Database, org: string, until?: string) {
   }
 }
 
+export async function readUrgentNotificationItems(db: Database, org: string, today: string) {
+  const [agenda, documents, workers, vehicles, excluded] = await Promise.all([
+    readAgenda(db, org, { to: today, openOnly: true }),
+    readNotificationOperations(db, org, 'documents', '', false),
+    readWorkerReminders(db, org, today),
+    readNotificationOperations(db, org, 'vehicles', '', false),
+    readPushExclusions(db, org),
+  ]);
+  // The scheduled dispatcher reads with service privileges. Apply the same trash
+  // visibility rules used by the notification sources' authenticated read policies.
+  return buildNotifications({
+    agenda: agenda.filter(item => !excluded.has('site:' + item.site.id)),
+    operations: [...documents, ...vehicles].filter(item => !excluded.has('operation:' + item.id)),
+    workerDeadlines: workers.filter(item => !excluded.has('operation:' + item.worker_id) && !excluded.has('worker_deadline:' + item.id)),
+    quotes: [], pendingPdfs: [],
+  }, today).filter(item => item.priority === 'urgent');
+}
+
+async function readPushExclusions(db: Database, org: string) {
+  const excluded = new Set<string>();
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.rpc('imprelio_pwa_push_exclusions', { org })
+      .order('entity').order('id').range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const rows = data as { entity: string; id: string }[];
+    for (const item of rows) excluded.add(item.entity + ':' + item.id);
+    if (rows.length < pageSize) return excluded;
+  }
+}
+
 async function readPendingPdfs(db: Database, org: string) {
   const files: NotificationSources['pendingPdfs'] = [];
   for (let offset = 0; ; offset += pageSize) {
@@ -128,4 +158,9 @@ export async function readNotificationFeed(db: Database, org: string, today: str
     catch { historyUnavailable = true; }
   }
   return { items, unavailable, historyUnavailable, ...(history && { history: mergeNotificationHistory(items, past, saved, unavailable) }) };
+}
+
+export async function readNotificationPreview(db: Database, org: string, today: string): Promise<NotificationFeed> {
+  const { sources, unavailable } = await readNotificationSources(db, org, today, false);
+  return { items: buildNotifications(sources, today), unavailable };
 }

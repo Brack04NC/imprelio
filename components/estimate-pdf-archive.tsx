@@ -1,17 +1,19 @@
 'use client';
 
-import { Archive, Download, Trash2 } from 'lucide-react';
+import { Archive, Download, FileText, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { formatDate, romeDate, type Identity } from '@/lib/domain';
 import type { EstimatePdfFile } from '@/lib/estimate-pdf-archive';
 import { archiveEstimatePdf, downloadDemoEstimatePdf, estimatePdfDownloadUrl, listEstimatePdfs, PdfArchiveError, readDemoEstimatePdfBlob } from '@/lib/estimate-pdf-archive-client';
 import type { DocumentExtraction } from '@/lib/document-intake';
-import { attachImportedEstimateExtraction, DocumentIntakeError } from '@/lib/document-intake-client';
+import { attachImportedEstimateExtraction, documentOpenHref, DocumentIntakeError } from '@/lib/document-intake-client';
 import type { SiteOption } from '@/lib/operation-types';
+import { forgetOfflineFile, offlineFileScope } from '@/lib/pwa-files';
 import type { TrashAction } from '@/lib/trash';
 import { demoTrashKey, isDemoTombstoned } from '@/lib/trash-storage';
 import { useArchiveFileActions } from './archive-file-actions';
 import { ContextActions, type ContextAction } from './context-actions';
+import { useArchiveFilePreview } from './session-file-preview';
 import { useTrashRemoval } from './trash-removal';
 import styles from './estimate-pricing.module.css';
 
@@ -87,6 +89,7 @@ export function useEstimatePdfArchive(identity: Identity, scopedSite: string) {
 
   function syncTrash(action: TrashAction['action'], id: string) {
     if (action === 'delete') {
+      forgetOfflineFile(offlineFileScope(identity), 'estimate-pdf', id);
       removedIds.current.add(id);
       setFiles(previous => previous.filter(file => file.id !== id));
     } else {
@@ -140,12 +143,17 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
   deletingDisabled: boolean; onDelete: (trigger?: HTMLElement) => void;
 }) {
   const { action, control, feedback } = usePdfDownload({ identity, file });
-  const fileActions = useArchiveFileActions(identity, { ...file, source: 'estimate-pdf', mime_type: 'application/pdf' }, async () => {
+  const archiveFile = { ...file, source: 'estimate-pdf', mime_type: 'application/pdf' } as const;
+  const href = documentOpenHref(identity.org.id, archiveFile);
+  const openControl = useRef<HTMLAnchorElement>(null);
+  const { open: previewFile, preview } = useArchiveFilePreview(identity, archiveFile, href);
+  const fileActions = useArchiveFileActions(identity, archiveFile, async () => {
     if (isDemoTombstoned('site', file.site_id)) throw new Error('Il cantiere non è disponibile.');
     return (await readDemoEstimatePdfBlob(file.id)).blob;
   });
   const date = formatDate(romeDate(new Date(file.uploaded_at)), { day: 'numeric', month: 'short', year: 'numeric' });
-  const actions: ContextAction[] = [action, ...fileActions.actions, {
+  const actions: ContextAction[] = [...(identity.demo ? [] : [{ label: 'Apri PDF', icon: FileText, onSelect: () => openControl.current?.click() }]),
+    action, ...fileActions.actions, {
     label: 'Elimina PDF', icon: Trash2, tone: 'danger', disabled: deletingDisabled, onSelect: () => onDelete(),
   }];
   return <ContextActions label={'PDF ' + file.file_name} actions={actions}>
@@ -153,6 +161,8 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
       <div><strong ref={selectedName} tabIndex={selectedName ? -1 : undefined}>{file.file_name}</strong>
         <small>{[site?.name, site?.client, formatSize(file.size_bytes), date].filter(Boolean).join(' · ')}</small></div>
       <div className={styles.entryActions}>
+        {!identity.demo && <a ref={openControl} className="button secondary" href={href} target="_blank" rel="noopener noreferrer"
+          aria-haspopup="dialog" aria-label={`Apri PDF ${file.file_name}`} onClick={previewFile}><FileText size={16} aria-hidden="true"/> Apri PDF</a>}
         {control}
         {fileActions.printControl}
         {fileActions.shareControl}
@@ -165,6 +175,7 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
       {feedback}
       {fileActions.printFeedback}
       {fileActions.shareDialog}
+      {preview}
     </li>}
   </ContextActions>;
 }

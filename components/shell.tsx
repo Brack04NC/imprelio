@@ -1,5 +1,7 @@
 'use client';
 
+import { PwaWorkspace } from './pwa-workspace';
+
 import Image from 'next/image';
 import Link, { useLinkStatus } from 'next/link';
 import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Search, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
@@ -186,7 +188,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       </div>
     </>;
   }
-  return <WorkspacePreferencesProvider store={preferenceStore}><div className="app-shell" data-sidebar-collapsed={sidebarCollapsed || undefined}>
+  return <WorkspacePreferencesProvider store={preferenceStore}><PwaWorkspace identity={identity}><div className="app-shell" data-sidebar-collapsed={sidebarCollapsed || undefined}>
     <div id="navigation-status" role="status" aria-atomic="true"/>
     <a className="skip" href="#contenuto">Vai al contenuto</a>
     <aside id="desktop-sidebar" ref={desktopNav} className="sidebar"
@@ -234,7 +236,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
               {identity.orgs.length > 1 && identity.orgs.map(org => <Link key={org.id} prefetch={false} href={'/?azienda=' + org.id}><ArrowUpRight size={16}/> {org.name}</Link>)}
               <Link href={orgLink(workspaceNavigation.impostazioni.href, identity)} prefetch={false}><Settings size={16} aria-hidden="true"/> Impostazioni</Link>
               {identity.org.role === 'admin' && <Link href={access} prefetch={false}><ShieldCheck size={16} /> Gestione accessi</Link>}
-              {!identity.demo && <form action={signOut}><button><LogOut size={16} /> Esci</button></form>}
+              {!identity.demo && <form action={signOut} data-pwa-signout=""><button><LogOut size={16} /> Esci</button></form>}
             </div>
           </details>
         </div>
@@ -245,5 +247,5 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       }))}/>}
       <FeedbackHost/>
     </div>
-  </div></WorkspacePreferencesProvider>;
+  </div></PwaWorkspace></WorkspacePreferencesProvider>;
 }

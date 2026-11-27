@@ -1,0 +1,31 @@
+.dialog {
+  width: min(960px, calc(100% - 24px));
+  max-width: 100%;
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 20px 64px rgb(13 21 41 / .22);
+  overscroll-behavior: contain;
+}
+
+.dialog::backdrop { background: rgb(10 20 36 / .6); }
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.header h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.header button { min-width: 44px; min-height: 44px; }
+.message { padding: 16px; margin: 0; }
+.message a { margin-top: 14px; }
+.pdf { display: block; width: 100%; height: min(75dvh, 820px); border: 0; }
+.image { display: grid; place-items: center; padding: 8px; }
+.image img { display: block; max-width: 100%; height: min(74dvh, 900px); object-fit: contain; }

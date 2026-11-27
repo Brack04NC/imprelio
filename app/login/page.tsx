@@ -41,7 +41,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
           <label>Password<input required type="password" name="password" minLength={8} maxLength={128} autoComplete="current-password" /></label>
           <button className="button primary">Accedi <ArrowRight size={17} /></button>
         </form>}
-      {errore === 'accesso' && <form action={signOut}><button className="button secondary">Esci</button></form>}
+      {errore === 'accesso' && <form action={signOut} data-pwa-signout=""><button className="button secondary">Esci</button></form>}
     </section>
   </main>;
 }

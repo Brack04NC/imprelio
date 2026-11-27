@@ -1,0 +1,19 @@
+import { dispatchPwaPush, isAuthorizedPwaDispatch, pwaPushCredentials } from '@/lib/pwa-push-backend';
+
+export const runtime = 'nodejs';
+export const maxDuration = 60;
+const headers = { 'Cache-Control': 'private, no-store' };
+
+export async function GET(request: Request) {
+  if (!isAuthorizedPwaDispatch(request.headers.get('authorization'))) {
+    return Response.json({ error: 'Accesso negato.' }, { status: 401, headers });
+  }
+  const credentials = pwaPushCredentials();
+  if (!credentials) return Response.json({ error: 'Notifiche push non configurate.' }, { status: 503, headers });
+  try {
+    const delivery = await dispatchPwaPush(credentials);
+    return Response.json(delivery, { headers, status: delivery.failed ? 503 : 200 });
+  } catch {
+    return Response.json({ error: 'Invio non completato.' }, { status: 503, headers });
+  }
+}

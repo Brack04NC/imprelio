@@ -6,3 +6,5 @@ next-env.d.ts
 *.tsbuildinfo
 supabase/.temp/
 /public/document-ocr/
+/public/sw.js
+/public/brand/imprelio-pwa-*.png

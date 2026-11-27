@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, LayoutGrid, Palette, Plus, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, LayoutGrid, Palette, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { dashboardStorageKey, defaultDashboardWidgets, parseDashboardWidgets, type DashboardWidget } from '@/lib/home-dashboard';
@@ -14,11 +14,15 @@ import { RegionalCatalogSettings } from './regional-catalog-settings';
 import { BackupSettings } from './backup-settings';
 import { orgLink } from './shell';
 import { appearancePreviewStyle, useWorkspacePreferences } from './workspace-preferences';
+import { PwaInstall } from './pwa-install';
+import { PwaOfflineSettings } from './pwa-offline-settings';
+import { PwaPushSettings } from './pwa-push-settings';
 import styles from './settings-page.module.css';
 
 const sections = [
   { id: 'aspetto', label: 'Aspetto', icon: Palette },
   { id: 'scorciatoie', label: 'Scorciatoie', icon: LayoutGrid },
+  { id: 'dispositivi', label: 'App e dispositivi', icon: Smartphone },
   { id: 'azienda', label: 'Azienda', icon: Building2, admin: true },
   { id: 'prezzari', label: 'Prezzari regionali', icon: Calculator, admin: true },
   { id: 'backup', label: 'Backup', icon: HardDriveDownload, admin: true },
@@ -35,6 +39,14 @@ export function SettingsPage({ identity, selected }: { identity: Identity; selec
     </nav>
     {selected === 'aspetto' && <AppearanceSettings/>}
     {selected === 'scorciatoie' && <DockSettings identity={identity}/>}
+    {selected === 'dispositivi' && <>
+      <section className={styles.panel} aria-labelledby="imprelio-install-title">
+        <header className={styles.panelHead}><h2 id="imprelio-install-title">Installa Imprelio</h2></header>
+        <div className={styles.editor}><PwaInstall/></div>
+      </section>
+      <PwaOfflineSettings key={identity.email + ':' + identity.org.id} identity={identity}/>
+      <PwaPushSettings key={'push:' + identity.email + ':' + identity.org.id} identity={identity}/>
+    </>}
     {selected === 'azienda' && <><OrganizationBrandingSettings identity={identity}/><CompanySettings identity={identity}/></>}
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}
     {selected === 'backup' && <WorkspaceBackup identity={identity}/>}

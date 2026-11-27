@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180032.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180035.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180032. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180035. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -38,6 +38,11 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.organization_branding', ''),
   ('tabella', 'public.organization_members', ''),
   ('tabella', 'public.organizations', ''),
+  ('tabella', 'public.pwa_offline_devices', ''),
+  ('tabella', 'public.pwa_offline_policies', ''),
+  ('tabella', 'public.pwa_push_deliveries', ''),
+  ('tabella', 'public.pwa_push_settings', ''),
+  ('tabella', 'public.pwa_push_subscriptions', ''),
   ('tabella', 'public.site_staff_assignments', ''),
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
@@ -166,7 +171,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
   ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687'),
   ('202611180031', '202611180031_organization_branding.sql', 669, '76d966d4b5277dc5c9f0e3bce5ebf8fc'),
-  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9')
+  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9'),
+  ('202611180033', '202611180033_dispositivi_offline.sql', 700, 'f2a9554c41484cd35c73788e80e12034'),
+  ('202611180034', '202611180034_pwa_push.sql', 752, 'f11c72cd63176caff1bfb9048672cbae'),
+  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -186,7 +194,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180032' then
+  if partenza = '202611180035' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -3075,9 +3083,384 @@ grant execute on function public.imprelio_save_member_profile(uuid,uuid,text,tex
 $imprelio_m202611180032$;
   end if;
 
+  if partenza < '202611180033' then
+    raise notice 'Applico %', '202611180033_dispositivi_offline.sql';
+    execute $imprelio_m202611180033$
+create table public.pwa_offline_policies (
+  organization_id uuid primary key references public.organizations(id) on delete cascade,
+  enabled boolean not null default false,
+  revision uuid not null default gen_random_uuid()
+);
+
+create table public.pwa_offline_devices (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null,
+  user_id uuid not null,
+  browser_hash text not null check (browser_hash ~ '^[0-9a-f]{64}$'),
+  label text not null check (char_length(label) between 1 and 80 and label !~ '[[:cntrl:]]'),
+  state text not null default 'pending' check (state in ('pending', 'approved', 'revoked')),
+  requested_at timestamptz not null default now(),
+  revision uuid not null default gen_random_uuid(),
+  foreign key (organization_id, user_id) references public.organization_members(organization_id, user_id) on delete cascade
+);
+
+create index pwa_offline_devices_company_user on public.pwa_offline_devices(organization_id, user_id);
+
+alter table public.pwa_offline_policies enable row level security;
+alter table public.pwa_offline_devices enable row level security;
+revoke all on public.pwa_offline_policies, public.pwa_offline_devices from public, anon, authenticated;
+grant select on public.pwa_offline_policies, public.pwa_offline_devices to authenticated;
+
+create policy pwa_offline_policy_read on public.pwa_offline_policies for select to authenticated
+  using (imprelio_private.has_access(organization_id, false));
+create policy pwa_offline_device_read on public.pwa_offline_devices for select to authenticated
+  using (imprelio_private.has_access(organization_id, false)
+    and (user_id = (select auth.uid()) or imprelio_private.has_access(organization_id, true)));
+
+create function public.imprelio_pwa_offline_manage(org uuid, operation text, device uuid default null,
+  device_label text default null, device_hash text default null)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  actor uuid := auth.uid();
+  admin boolean := imprelio_private.has_access(org, true);
+  enabled boolean;
+  affected uuid;
+begin
+  if not imprelio_private.has_access(org, false) then
+    raise exception 'Azienda non accessibile' using errcode = '42501';
+  end if;
+
+  if operation in ('enable', 'disable') then
+    if not admin then raise exception 'Operazione riservata agli amministratori' using errcode = '42501'; end if;
+    insert into public.pwa_offline_policies as p(organization_id, enabled)
+      values (org, operation = 'enable')
+      on conflict (organization_id) do update set enabled = excluded.enabled, revision = gen_random_uuid()
+        where p.enabled is distinct from excluded.enabled;
+    if operation = 'disable' then
+      update public.pwa_offline_devices set state = 'revoked', revision = gen_random_uuid()
+        where organization_id = org and state <> 'revoked';
+    end if;
+    return null;
+  end if;
+
+  select p.enabled into enabled from public.pwa_offline_policies as p where p.organization_id = org for update;
+  if operation in ('request', 'approve') and enabled is distinct from true then
+    raise exception 'Consultazione offline disattivata' using errcode = '42501';
+  end if;
+
+  if operation = 'request' then
+    select d.id into affected from public.pwa_offline_devices as d
+      where d.organization_id = org and d.user_id = actor and d.browser_hash = device_hash and d.state <> 'revoked';
+    if affected is not null then return affected; end if;
+    if (select count(*) from public.pwa_offline_devices where organization_id = org
+        and user_id = actor and state <> 'revoked') >= 10 then
+      raise exception 'Rimuovi un dispositivo prima di registrarne un altro' using errcode = '22023';
+    end if;
+    insert into public.pwa_offline_devices (organization_id, user_id, label, browser_hash)
+      values (org, actor, btrim(device_label), device_hash) returning id into affected;
+  elsif operation = 'approve' and admin then
+    update public.pwa_offline_devices as d set state = 'approved', revision = gen_random_uuid()
+      where d.organization_id = org and d.id = device and d.state = 'pending'
+        and exists (
+          select 1 from public.organization_members as m
+          where m.organization_id = org and m.user_id = d.user_id and m.active
+        )
+      returning d.id into affected;
+  elsif operation = 'revoke' then
+    update public.pwa_offline_devices as d set state = 'revoked', revision = gen_random_uuid()
+      where d.organization_id = org and d.id = device and d.state <> 'revoked' and (d.user_id = actor or admin)
+      returning d.id into affected;
+  else
+    raise exception 'Operazione non consentita' using errcode = '42501';
+  end if;
+
+  if affected is null then raise exception 'Dispositivo non disponibile' using errcode = 'P0002'; end if;
+  return affected;
+end;
+$$;
+
+revoke all on function public.imprelio_pwa_offline_manage(uuid,text,uuid,text,text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_pwa_offline_manage(uuid,text,uuid,text,text) to authenticated;
+$imprelio_m202611180033$;
+  end if;
+
+  if partenza < '202611180034' then
+    raise notice 'Applico %', '202611180034_pwa_push.sql';
+    execute $imprelio_m202611180034$
+create table public.pwa_push_settings (
+  organization_id uuid primary key references public.organizations on delete cascade,
+  enabled boolean not null default false
+);
+
+create table public.pwa_push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null,
+  user_id uuid not null,
+  device_id uuid not null,
+  endpoint text not null check (length(endpoint) <= 2048 and endpoint ~
+    '^https://(fcm[.]googleapis[.]com/fcm/send/|(updates[.])?push[.]services[.]mozilla[.]com/wpush/|web[.]push[.]apple[.]com/|[a-z0-9-]+[.]notify[.]windows[.]com/w/).+$'),
+  p256dh text not null check (p256dh ~ '^B[A-Za-z0-9_-]{86}$'),
+  auth_secret text not null check (auth_secret ~ '^[A-Za-z0-9_-]{22}$'),
+  categories text[] not null check (
+    cardinality(categories) between 1 and 4 and array_position(categories, null) is null
+    and categories <@ array['agenda','workers','vehicles','deadlines']
+  ),
+  revision uuid not null default gen_random_uuid(),
+  scan_after timestamptz not null default now(),
+  foreign key (organization_id, user_id) references public.organization_members on delete cascade,
+  unique (organization_id, user_id, device_id),
+  unique (organization_id, endpoint)
+);
+
+create index pwa_push_subscriptions_scan on public.pwa_push_subscriptions (scan_after, id);
+create index pwa_push_subscriptions_device on public.pwa_push_subscriptions (user_id, device_id);
+
+create table public.pwa_push_deliveries (
+  subscription_id uuid not null references public.pwa_push_subscriptions on delete cascade,
+  occurrence text not null check (length(occurrence) between 1 and 240),
+  last_attempt_at timestamptz not null default now(),
+  attempts smallint not null default 1 check (attempts between 1 and 3),
+  lease uuid not null,
+  available_at timestamptz not null,
+  sent_at timestamptz,
+  primary key (subscription_id, occurrence)
+);
+
+alter table public.pwa_push_settings enable row level security;
+alter table public.pwa_push_subscriptions enable row level security;
+alter table public.pwa_push_deliveries enable row level security;
+revoke all on public.pwa_push_settings, public.pwa_push_subscriptions, public.pwa_push_deliveries
+  from public, anon, authenticated, service_role;
+
+create function public.imprelio_pwa_push_preferences(org uuid, device uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  preferences text[];
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile' using errcode = '42501';
+  end if;
+  select sub.categories into preferences from public.pwa_push_subscriptions sub
+    where sub.organization_id = org and sub.user_id = auth.uid() and sub.device_id = device;
+  return jsonb_build_object(
+    'enabled', coalesce((select enabled from public.pwa_push_settings where organization_id = org), false),
+    'subscribed', preferences is not null,
+    'categories', coalesce(preferences, array['agenda','workers','vehicles','deadlines'])
+  );
+end;
+$$;
+
+create function public.imprelio_configure_pwa_push(org uuid, enabled boolean)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Operazione riservata agli amministratori' using errcode = '42501';
+  end if;
+  insert into public.pwa_push_settings (organization_id, enabled) values (org, enabled)
+    on conflict (organization_id) do update set enabled = excluded.enabled;
+end;
+$$;
+
+create function public.imprelio_subscribe_pwa_push(
+  org uuid, device uuid, endpoint text, p256dh text, auth_secret text, categories text[]
+)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  actor uuid := auth.uid();
+begin
+  if not imprelio_private.has_access(org) or
+    not exists (select 1 from public.pwa_push_settings where organization_id = org and enabled) then
+    raise exception 'Notifiche push non attive per questa azienda' using errcode = '42501';
+  end if;
+  if cardinality(categories) is distinct from (select count(distinct category) from unnest(categories) as category) then
+    raise exception 'Categorie non valide' using errcode = '22023';
+  end if;
+  -- Serialize device additions for a member so parallel requests cannot exceed the limit.
+  perform 1 from public.organization_members member
+    where member.organization_id = org and member.user_id = actor and member.active for update;
+  if not found then raise exception 'Azienda non accessibile' using errcode = '42501'; end if;
+  delete from public.pwa_push_subscriptions as sub
+    where sub.organization_id = org and sub.user_id = actor and sub.device_id <> device
+      and sub.endpoint = imprelio_subscribe_pwa_push.endpoint
+      and sub.p256dh = imprelio_subscribe_pwa_push.p256dh and sub.auth_secret = imprelio_subscribe_pwa_push.auth_secret;
+  if not exists (
+    select 1 from public.pwa_push_subscriptions where organization_id = org and user_id = actor and device_id = device
+  ) and (
+    select count(*) from public.pwa_push_subscriptions where organization_id = org and user_id = actor
+  ) >= 12 then
+    raise exception 'Numero massimo di dispositivi raggiunto' using errcode = 'PT409';
+  end if;
+  insert into public.pwa_push_subscriptions (organization_id, user_id, device_id, endpoint, p256dh, auth_secret, categories)
+    values (org, actor, device, endpoint, p256dh, auth_secret, categories)
+    on conflict (organization_id, user_id, device_id) do update
+      set endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth_secret = excluded.auth_secret,
+        categories = excluded.categories, revision = gen_random_uuid(), scan_after = now();
+end;
+$$;
+
+create function public.imprelio_unsubscribe_pwa_push(org uuid, device uuid)
+returns void language sql security definer set search_path = '' as $$
+  delete from public.pwa_push_subscriptions
+    where organization_id = org and user_id = auth.uid() and device_id = device;
+$$;
+
+create function public.imprelio_clear_pwa_push(device uuid)
+returns void language sql security definer set search_path = '' as $$
+  delete from public.pwa_push_subscriptions where user_id = auth.uid() and device_id = device;
+$$;
+
+create function public.imprelio_scan_pwa_push(maximum integer)
+returns table (id uuid, organization_id uuid, endpoint text, p256dh text, auth_secret text, categories text[], revision uuid)
+language sql security definer set search_path = '' as $$
+  with work as (
+    select sub.id from public.pwa_push_subscriptions sub
+    join public.pwa_push_settings settings using (organization_id)
+    join public.organization_members member using (organization_id, user_id)
+    where settings.enabled and member.active and member.role in ('admin','coordinator') and sub.scan_after <= now()
+    order by sub.scan_after, sub.id
+    limit greatest(1, least(maximum, 40))
+    for update of sub skip locked
+  )
+  update public.pwa_push_subscriptions sub set scan_after = now() + interval '5 minutes'
+    from work where work.id = sub.id
+    returning sub.id, sub.organization_id, sub.endpoint, sub.p256dh, sub.auth_secret, sub.categories, sub.revision;
+$$;
+
+create function public.imprelio_pwa_push_exclusions(org uuid)
+returns table (entity text, id uuid) language sql stable security definer set search_path = '' as $$
+  select record.entity, record.id from imprelio_private.trashed_records record
+    where record.organization_id = org and record.entity in ('site','operation','worker_deadline');
+$$;
+
+create function public.imprelio_claim_pwa_push(
+  subscription uuid, expected_revision uuid, dispatch_lease uuid, occurrences text[]
+)
+returns table (occurrence text) language plpgsql security definer set search_path = '' as $$
+begin
+  if cardinality(occurrences) not between 1 and 200 then
+    raise exception 'Numero di avvisi non valido' using errcode = '22023';
+  end if;
+  perform 1 from public.pwa_push_subscriptions sub
+  join public.pwa_push_settings settings using (organization_id)
+  join public.organization_members member using (organization_id, user_id)
+  where sub.id = subscription and sub.revision = expected_revision and settings.enabled
+    and member.active and member.role in ('admin','coordinator') for update of sub;
+  if not found then return; end if;
+
+  return query
+  insert into public.pwa_push_deliveries as delivery (subscription_id, occurrence, lease, available_at)
+    select subscription, notice, dispatch_lease, now() + interval '5 minutes'
+    from (select distinct unnest(occurrences) as notice order by notice) notices
+    on conflict on constraint pwa_push_deliveries_pkey do update set
+      lease = excluded.lease, available_at = excluded.available_at,
+      attempts = delivery.attempts + 1, last_attempt_at = now()
+    where delivery.sent_at is null and delivery.attempts < 3 and delivery.available_at <= now()
+    returning delivery.occurrence;
+end;
+$$;
+
+create function public.imprelio_finish_pwa_push(
+  subscription uuid, expected_revision uuid, dispatch_lease uuid, outcome text
+)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if outcome = 'expired' then
+    delete from public.pwa_push_subscriptions where id = subscription and revision = expected_revision;
+    return;
+  end if;
+  if outcome not in ('sent','retry','permanent') then
+    raise exception 'Esito non valido' using errcode = '22023';
+  end if;
+  update public.pwa_push_deliveries
+    set sent_at = case when outcome = 'sent' then now() else null end,
+      attempts = case when outcome = 'permanent' then 3 else attempts end,
+      available_at = now() + interval '20 minutes'
+    where subscription_id = subscription and lease = dispatch_lease;
+  update public.pwa_push_subscriptions
+    set scan_after = now() + case when outcome = 'retry' then interval '20 minutes' else interval '1 hour' end
+    where id = subscription and revision = expected_revision;
+end;
+$$;
+
+revoke all on function public.imprelio_pwa_push_preferences(uuid, uuid),
+  public.imprelio_configure_pwa_push(uuid, boolean), public.imprelio_subscribe_pwa_push(uuid, uuid, text, text, text, text[]),
+  public.imprelio_unsubscribe_pwa_push(uuid, uuid), public.imprelio_clear_pwa_push(uuid),
+  public.imprelio_scan_pwa_push(integer), public.imprelio_claim_pwa_push(uuid, uuid, uuid, text[]),
+  public.imprelio_finish_pwa_push(uuid, uuid, uuid, text), public.imprelio_pwa_push_exclusions(uuid)
+  from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_pwa_push_preferences(uuid, uuid),
+  public.imprelio_configure_pwa_push(uuid, boolean), public.imprelio_subscribe_pwa_push(uuid, uuid, text, text, text, text[]),
+  public.imprelio_unsubscribe_pwa_push(uuid, uuid), public.imprelio_clear_pwa_push(uuid) to authenticated;
+grant execute on function public.imprelio_scan_pwa_push(integer), public.imprelio_claim_pwa_push(uuid, uuid, uuid, text[]),
+  public.imprelio_finish_pwa_push(uuid, uuid, uuid, text), public.imprelio_pwa_push_exclusions(uuid) to service_role;
+$imprelio_m202611180034$;
+  end if;
+
+  if partenza < '202611180035' then
+    raise notice 'Applico %', '202611180035_prezzari_offline.sql';
+    execute $imprelio_m202611180035$
+-- The offline reader sees the same editions as the regional search for this company.
+create function public.imprelio_offline_regional_revision(org uuid)
+returns text language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if not imprelio_private.regional_pricing_enabled(org) then
+    return 'disabled';
+  end if;
+  return (
+    select pg_catalog.md5(coalesce(string_agg(c.id::text || ':' || c.sha256 || ':' || c.published_at::text, ',' order by c.id), ''))
+    from imprelio_private.published_regional_catalogs as c
+    where c.organization_id = org or c.organization_id is null
+  );
+end;
+$$;
+
+create function public.imprelio_offline_regional_catalogs(org uuid, after_id uuid default null)
+returns table (id uuid, region_code text, edition text, title text, decision text, valid_from date, valid_to date)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if not imprelio_private.regional_pricing_enabled(org) then return; end if;
+  return query
+    select c.id, c.region_code, c.edition, c.title, c.decision, c.valid_from, c.valid_to
+    from imprelio_private.published_regional_catalogs as c
+    where (c.organization_id = org or c.organization_id is null) and (after_id is null or c.id > after_id)
+    order by c.id limit 100;
+end;
+$$;
+
+create function public.imprelio_offline_regional_entries(org uuid, after_id uuid default null)
+returns table (id uuid, catalog_id uuid, code text, description text, unit text, price_cents bigint)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if not imprelio_private.regional_pricing_enabled(org) then return; end if;
+  return query
+    select e.id, e.catalog_id, e.code, e.description, e.unit, e.price_cents
+    from imprelio_private.regional_catalog_entries as e
+    join imprelio_private.published_regional_catalogs as c on c.id = e.catalog_id
+    where (c.organization_id = org or c.organization_id is null) and (after_id is null or e.id > after_id)
+    order by e.id limit 50;
+end;
+$$;
+
+revoke all on function public.imprelio_offline_regional_revision(uuid),
+  public.imprelio_offline_regional_catalogs(uuid,uuid), public.imprelio_offline_regional_entries(uuid,uuid)
+  from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_offline_regional_revision(uuid),
+  public.imprelio_offline_regional_catalogs(uuid,uuid), public.imprelio_offline_regional_entries(uuid,uuid) to authenticated;
+$imprelio_m202611180035$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180032' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180032. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180035' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180035. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -3111,6 +3494,11 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.organization_branding', ''),
   ('tabella', 'public.organization_members', ''),
   ('tabella', 'public.organizations', ''),
+  ('tabella', 'public.pwa_offline_devices', ''),
+  ('tabella', 'public.pwa_offline_policies', ''),
+  ('tabella', 'public.pwa_push_deliveries', ''),
+  ('tabella', 'public.pwa_push_settings', ''),
+  ('tabella', 'public.pwa_push_subscriptions', ''),
   ('tabella', 'public.site_staff_assignments', ''),
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
@@ -3239,7 +3627,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
   ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687'),
   ('202611180031', '202611180031_organization_branding.sql', 669, '76d966d4b5277dc5c9f0e3bce5ebf8fc'),
-  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9')
+  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9'),
+  ('202611180033', '202611180033_dispositivi_offline.sql', 700, 'f2a9554c41484cd35c73788e80e12034'),
+  ('202611180034', '202611180034_pwa_push.sql', 752, 'f11c72cd63176caff1bfb9048672cbae'),
+  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -3247,6 +3638,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180032' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180032' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180035' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180035' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

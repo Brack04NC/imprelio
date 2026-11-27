@@ -34,7 +34,7 @@ export default async function Aziende({ searchParams }: {
 
   return identity ? <Shell identity={identity} section="accessi">{overview}</Shell> :
     <main className="content">
-      <header className="page-header"><strong>Imprelio</strong><form action={signOut}>
+      <header className="page-header"><strong>Imprelio</strong><form action={signOut} data-pwa-signout="">
         <button className="button secondary"><LogOut size={16} aria-hidden="true"/> Esci</button>
       </form></header>
       {overview}

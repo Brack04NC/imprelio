@@ -1,9 +1,11 @@
 'use server';
 
 import { redirect } from 'next/navigation';
+import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { database, demoMode } from '@/lib/backend';
 import { internalDocumentReturnPath } from '@/lib/document-share';
+import { pwaPushDeviceCookie } from '@/lib/pwa-push';
 
 export async function signIn(form: FormData) {
   if (demoMode) redirect('/');
@@ -33,6 +35,12 @@ export async function signIn(form: FormData) {
 export async function signOut() {
   if (!demoMode) {
     const db = await database();
+    const jar = await cookies();
+    const pushDevice = z.uuid().safeParse(jar.get(pwaPushDeviceCookie)?.value);
+    if (pushDevice.success) {
+      await db.rpc('imprelio_clear_pwa_push', { device: pushDevice.data }).then(() => undefined, () => undefined);
+      jar.delete(pwaPushDeviceCookie);
+    }
     await db.auth.signOut({ scope: 'local' });
   }
   redirect('/login');

@@ -12,11 +12,13 @@ import { demoKey } from '@/lib/demo';
 import { formatDate, romeDate, type Identity } from '@/lib/domain';
 import type { SiteOption } from '@/lib/operation-types';
 import { demoSiteOptions } from '@/lib/operations-demo';
+import { forgetOfflineFile, offlineFileScope } from '@/lib/pwa-files';
 import { demoTrashKey } from '@/lib/trash-storage';
 import type { TrashAction } from '@/lib/trash';
 import { useArchiveFileActions } from './archive-file-actions';
 import { Drawer } from './editor';
 import { ContextActions, type ContextAction } from './context-actions';
+import { useArchiveFilePreview } from './session-file-preview';
 import { Shell } from './shell';
 import { useTrashRemoval } from './trash-removal';
 import styles from './document-intake.module.css';
@@ -66,7 +68,10 @@ function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentEntry; i
 }) {
   const [error, setError] = useState('');
   const label = `Apri file ${entry.file_name}`;
-  const content = <><DocumentIcon pdf={entry.mime_type === 'application/pdf'}/><span>Apri file</span><ArrowUpRight className={styles.external} size={14} aria-hidden="true"/></>;
+  const href = documentOpenHref(identity.org.id, entry);
+  const { open: previewFile, preview } = useArchiveFilePreview(identity, entry, href);
+  const content = <><DocumentIcon pdf={entry.mime_type === 'application/pdf'}/><span>Apri file</span>
+    {identity.demo && <ArrowUpRight className={styles.external} size={14} aria-hidden="true"/>}</>;
   function open(event: MouseEvent<HTMLButtonElement>) {
     if (event.detail > 1) return;
     const tab = window.open('about:blank', '_blank');
@@ -85,9 +90,10 @@ function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentEntry; i
 
   return <div className={styles.openOriginal}>
     {identity.demo ? <button ref={controlRef} type="button" className={`button secondary ${styles.openFile}`} aria-label={label} onClick={open}>{content}</button>
-      : <a ref={controlRef} className={`button secondary ${styles.openFile}`} href={documentOpenHref(identity.org.id, entry)} target="_blank"
-        rel="noopener noreferrer" aria-label={label} onClick={event => { if (event.detail > 1) event.preventDefault(); }}>{content}</a>}
+      : <a ref={controlRef} className={`button secondary ${styles.openFile}`} href={href} target="_blank"
+        rel="noopener noreferrer" aria-label={label} aria-haspopup="dialog" onClick={previewFile}>{content}</a>}
     {error && <p className={styles.fileError} role="alert">{error}</p>}
+    {preview}
   </div>;
 }
 
@@ -259,7 +265,10 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
   const current = Math.min(page, pages);
 
   function syncTrash(source: DocumentEntry['source'], action: TrashAction['action'], id: string) {
-    if (action === 'delete') setEntries(previous => previous.filter(entry => entry.source !== source || entry.id !== id));
+    if (action === 'delete') {
+      forgetOfflineFile(offlineFileScope(identity), source, id);
+      setEntries(previous => previous.filter(entry => entry.source !== source || entry.id !== id));
+    }
     setRevision(value => value + 1);
     requestAnimationFrame(() => { if (document.activeElement === document.body) listHeading.current?.focus(); });
   }

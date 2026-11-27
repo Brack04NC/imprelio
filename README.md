@@ -98,6 +98,19 @@ In **Impostazioni → Azienda → Logo e nome del menu laterale**, un amministra
 
 **Backup** scarica uno ZIP con dati operativi, anagrafica, preferenze del browser, allegati disponibili e un manifesto. Conserva il file insieme agli altri backup aziendali. Il manifesto elenca le sorgenti e gli allegati eventualmente assenti.
 
+## App installabile, consultazione offline e notifiche push
+
+Apri **Impostazioni → App e dispositivi** dal dominio HTTPS. Il pulsante di installazione compare sui browser che lo supportano. Su iPhone usa **Condividi → Aggiungi alla schermata Home**. In locale prova il service worker con `npm run build` e `npm start` su localhost.
+
+Per il pilota, applica [aggiorna-schema.sql](supabase/aggiorna-schema.sql) nell’ambiente di test e verifica la versione `202611180035` con [verifica-schema.sql](supabase/verifica-schema.sql). La consultazione offline e le notifiche push si abilitano separatamente per azienda.
+
+- Per l’offline, l’utente richiede l’autorizzazione dal dispositivo personale. L’amministratore approva la richiesta in **App e dispositivi**. L’utente sceglie una passphrase e prepara la copia cifrata. La copia resta consultabile per 24 ore dall’ultima preparazione e include i moduli autorizzati. Aggiornala prima di uscire dalla copertura.
+- Offline sono disponibili ricerca, filtri e dettagli in sola lettura. I PDF e le foto già aperti negli archivi restano visibili nella stessa scheda finché i file rimangono in memoria. Un ricaricamento o la chiusura della scheda svuota la memoria. Gli altri allegati appaiono disabilitati.
+- Tornando online, Imprelio verifica sessione, azienda e autorizzazione. Una revoca può raggiungere il dispositivo al successivo contatto col server. Disattivare la funzione per l’azienda revoca tutte le autorizzazioni. Disconnettersi da Imprelio elimina le copie locali.
+- Per i push, genera una coppia di chiavi con `npx web-push generate-vapid-keys --json` e un segreto con `openssl rand -hex 32`. Compila `IMPRELIO_VAPID_PUBLIC_KEY`, `IMPRELIO_VAPID_PRIVATE_KEY`, `IMPRELIO_VAPID_SUBJECT` e `CRON_SECRET` nelle variabili Vercel. Il mittente VAPID deve essere un contatto `mailto:` valido o un URL HTTPS. Conserva lato server la chiave privata e il segreto del cron.
+- L’amministratore abilita il push per l’azienda e ciascun utente conferma il permesso nel browser, poi sceglie le categorie da ricevere. Su iPhone la web app deve essere installata sulla Home e iOS deve supportare Web Push (16.4 o successivo).
+- Vercel verifica gli urgenti ogni giorno alle 07:00 UTC, cioè 08:00 in inverno e 09:00 in estate a Roma. Per una frequenza maggiore serve un piano Vercel compatibile o uno scheduler autorizzato che esegua `GET /api/pwa/push/dispatch` con `Authorization: Bearer <CRON_SECRET>`. Cambiare le chiavi VAPID richiede la riattivazione delle sottoscrizioni.
+
 ## Verifica del database Supabase
 
 Apri il progetto corretto in Supabase, entra in **SQL Editor → New query** ed esegui tutto il contenuto di [verifica-schema.sql](supabase/verifica-schema.sql). La query legge i cataloghi PostgreSQL e le impostazioni dei bucket. Riconosce gli schemi dalla migrazione 011 anche se hai applicato i file a mano dal SQL Editor.
