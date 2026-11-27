@@ -2,29 +2,18 @@
 
 import Image from 'next/image';
 import Link, { useLinkStatus } from 'next/link';
-import { Archive, Bell, Building2, CalendarCheck, CalendarDays, Calculator, ChartNoAxesCombined, ChevronDown, ChevronLeft, ChevronRight, HardHat, Hourglass, LayoutDashboard, Menu, Search, ShieldCheck, Trash2, X, LogOut, Users, BriefcaseBusiness, FileText, FileUp, Wallet, Warehouse, PanelTop, ArrowUpRight, type LucideIcon } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Search, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
+  PanelLeftClose, PanelLeftOpen, ArrowUpRight } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { signOut } from '@/app/login/actions';
 import type { Identity } from '@/lib/domain';
-import { areas } from '@/lib/operation-types';
+import { canVisitSection, managementSections, operationSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
+import { sidebarPreferenceKey } from '@/lib/workspace-preferences';
 import { NotificationBell } from './notification-bell';
 import { FeedbackHost } from './feedback-toast';
-
-const modules = [
-  { section: 'clienti', label: 'Clienti', href: '/clienti', icon: Building2 },
-  { section: 'magazzino', label: areas.magazzino.title, href: '/gestione/magazzino', icon: Warehouse },
-  { section: 'personale', label: areas.personale.title, href: '/gestione/personale', icon: Users },
-  { section: 'presenze', label: 'Presenze', href: '/gestione/presenze', icon: CalendarCheck },
-  { section: 'amministrazione', label: areas.amministrazione.title, href: '/gestione/amministrazione', icon: FileText },
-  { section: 'archivio-documenti', label: 'Archivio documenti', href: '/gestione/archivio-documenti', icon: Archive },
-  { section: 'computi-metrici', label: areas['computi-metrici'].title, href: '/gestione/computi-metrici', icon: Calculator },
-  { section: 'preventivi-computo', label: 'Preventivi da PDF', href: '/gestione/preventivi-computo', icon: FileUp },
-  { section: 'statistiche', label: 'Statistiche', href: '/gestione/statistiche', icon: ChartNoAxesCombined },
-  { section: 'bilanci', label: 'Bilanci e conti', href: '/gestione/bilanci', icon: Wallet },
-  { section: 'cestino', label: 'Cestino', href: '/gestione/cestino', icon: Trash2 },
-] as const;
-type ShellSection = 'dashboard' | 'cantieri' | 'agenda' | 'notifiche' | 'accessi' | typeof modules[number]['section'];
+import { FunctionDock } from './function-dock';
+import { usePreferenceStore, WorkspacePreferencesProvider } from './workspace-preferences';
 
 function NavigationHint({ label }: { label: string }) {
   const { pending } = useLinkStatus();
@@ -50,15 +39,21 @@ export function orgLink(path: string, identity: Identity) {
 }
 
 export function Shell({ identity, section, detail, onSearch, children }: {
-  identity: Identity; section: ShellSection; detail?: string;
+  identity: Identity; section: WorkspaceSection; detail?: string;
   onSearch?: () => void; children: ReactNode;
 }) {
+  const preferenceStore = usePreferenceStore(identity);
   const mobile = useRef<HTMLDialogElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
   const searchLink = useRef<HTMLAnchorElement>(null);
   const profile = useRef<HTMLDetailsElement>(null);
   const [shortcutLabel, setShortcutLabel] = useState('Ctrl K');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   useEffect(() => {
+    try {
+      setSidebarCollapsed(window.localStorage.getItem(sidebarPreferenceKey) === 'true');
+    } catch { /* The menu can still be toggled when storage is unavailable. */ }
     if (/Mac|iPhone|iPad/i.test(navigator.platform)) setShortcutLabel('⌘ K');
     function shortcut(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' || event.shiftKey || event.altKey
@@ -70,7 +65,9 @@ export function Shell({ identity, section, detail, onSearch, children }: {
     function closeMobileMenu() {
       if (desktop.matches && mobile.current?.open) {
         mobile.current.close();
-        desktopNav.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+        const currentLink = desktopNav.current?.querySelector<HTMLElement>('[aria-current="page"]');
+        currentLink?.focus();
+        if (!currentLink || document.activeElement !== currentLink) sidebarToggle.current?.focus();
       }
     }
     function dismissProfile(event: PointerEvent) {
@@ -85,18 +82,22 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       document.removeEventListener('pointerdown', dismissProfile);
     };
   }, []);
+  function toggleSidebar() {
+    const collapsed = !sidebarCollapsed;
+    setSidebarCollapsed(collapsed);
+    try {
+      window.localStorage.setItem(sidebarPreferenceKey, String(collapsed));
+    } catch { /* Keep the current page usable when storage is unavailable. */ }
+  }
+  const sidebarToggleLabel = sidebarCollapsed ? 'Mostra menu laterale' : 'Nascondi menu laterale';
   const initials = identity.name.split(/[ ._-]+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || 'IM';
-  const home = orgLink('/', identity);
-  const overview = orgLink('/cantieri', identity);
-  const agenda = orgLink('/agenda', identity);
-  const notifications = orgLink('/notifiche', identity);
-  const access = orgLink('/accessi', identity);
-  const sectionModule = modules.find(item => item.section === section);
-  const parentHref = section === 'cantieri' ? overview : section === 'agenda' ? agenda : sectionModule && orgLink(sectionModule.href, identity);
-  const sectionLabel = section === 'dashboard' ? 'Dashboard' : section === 'cantieri' ? 'Cantieri' : section === 'agenda' ? 'Agenda'
-    : section === 'notifiche' ? 'Notifiche' : section === 'accessi' ? 'Gestione accessi' : sectionModule?.label;
-  function navLink(page: ShellSection, label: string, href: string, Icon: LucideIcon) {
-    return <Link key={page} href={href} prefetch={false} onNavigate={() => mobile.current?.close()}
+  const home = orgLink(workspaceNavigation.dashboard.href, identity);
+  const access = orgLink(workspaceNavigation.accessi.href, identity);
+  const { label: sectionLabel, href: sectionPath } = workspaceNavigation[section];
+  const parentHref = section === 'cantieri' || section === 'agenda' || managementSections.includes(section) ? orgLink(sectionPath, identity) : undefined;
+  function navLink(page: WorkspaceSection) {
+    const { label, href, icon: Icon } = workspaceNavigation[page];
+    return <Link key={page} href={orgLink(href, identity)} prefetch={false} onNavigate={() => mobile.current?.close()}
       aria-current={section === page ? 'page' : undefined} className={'nav-link ' + (section === page ? 'nav-active' : '')}>
       <Icon size={18} aria-hidden="true"/> {label}<NavigationHint label={label}/>
     </Link>;
@@ -109,13 +110,9 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       </Link>
       <nav className="nav-main" aria-label="Menu principale">
         <p className="nav-label">OPERATIVITÀ</p>
-        {navLink('dashboard', 'Dashboard', home, LayoutDashboard)}
-        {navLink('cantieri', 'Cantieri', overview, HardHat)}
-        {navLink('agenda', 'Agenda', agenda, CalendarDays)}
-        {navLink('notifiche', 'Notifiche', notifications, Bell)}
-        {identity.org.role === 'admin' && navLink('accessi', 'Gestione accessi', access, ShieldCheck)}
+        {operationSections.filter(page => canVisitSection(page, identity)).map(navLink)}
         <p className="nav-label roadmap-label">GESTIONE</p>
-        {modules.map(item => navLink(item.section, item.label, orgLink(item.href, identity), item.icon))}
+        {managementSections.map(navLink)}
       </nav>
       <div className="sidebar-footer">
         <div className="org-icon"><BriefcaseBusiness size={17} /></div>
@@ -123,10 +120,10 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       </div>
     </>;
   }
-  return <div className="app-shell">
+  return <WorkspacePreferencesProvider store={preferenceStore}><div className="app-shell" data-sidebar-collapsed={sidebarCollapsed || undefined}>
     <div id="navigation-status" role="status" aria-atomic="true"/>
     <a className="skip" href="#contenuto">Vai al contenuto</a>
-    <aside ref={desktopNav} className="sidebar">{sidebar()}</aside>
+    <aside id="desktop-sidebar" ref={desktopNav} className="sidebar">{sidebar()}</aside>
     <dialog ref={mobile} className="mobile-nav" aria-label="Navigazione" onClick={event => {
       if (event.target === event.currentTarget) event.currentTarget.close();
     }}>
@@ -139,7 +136,10 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       <header className="topbar">
         <div className="breadcrumbs">
           <button className="icon-button menu-trigger" onClick={() => mobile.current?.showModal()} aria-haspopup="dialog" aria-label="Apri menu"><Menu size={21}/></button>
-          <PanelTop size={16} className="breadcrumb-icon" aria-hidden="true"/>
+          <button ref={sidebarToggle} type="button" className="icon-button sidebar-toggle" onClick={toggleSidebar}
+            aria-controls="desktop-sidebar" aria-expanded={!sidebarCollapsed} aria-label={sidebarToggleLabel} title={sidebarToggleLabel}>
+            {sidebarCollapsed ? <PanelLeftOpen size={21} aria-hidden="true"/> : <PanelLeftClose size={21} aria-hidden="true"/>}
+          </button>
           <span className="breadcrumb-root">Area di lavoro</span><ChevronRight size={14} className="breadcrumb-root" />
           {detail && parentHref ? <Link href={parentHref} prefetch={false} className="breadcrumb-parent">
             <ChevronLeft size={14} className="breadcrumb-back" aria-hidden="true"/><span>{sectionLabel}</span>
@@ -164,6 +164,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
               <strong>{identity.name}</strong>
               <small>{identity.demo ? 'Profilo dimostrativo' : identity.email}</small>
               {identity.orgs.length > 1 && identity.orgs.map(org => <Link key={org.id} prefetch={false} href={'/?azienda=' + org.id}><ArrowUpRight size={16}/> {org.name}</Link>)}
+              <Link href={orgLink(workspaceNavigation.impostazioni.href, identity)} prefetch={false}><Settings size={16} aria-hidden="true"/> Impostazioni</Link>
               {identity.org.role === 'admin' && <Link href={access} prefetch={false}><ShieldCheck size={16} /> Gestione accessi</Link>}
               {!identity.demo && <form action={signOut}><button><LogOut size={16} /> Esci</button></form>}
             </div>
@@ -171,7 +172,10 @@ export function Shell({ identity, section, detail, onSearch, children }: {
         </div>
       </header>
       <main id="contenuto" tabIndex={-1} className="content">{children}</main>
+      {preferenceStore.preferences.dock.enabled && <FunctionDock current={section} items={preferenceStore.preferences.dock.sections.map(id => ({
+        ...workspaceNavigation[id], id, href: orgLink(workspaceNavigation[id].href, identity),
+      }))}/>}
       <FeedbackHost/>
     </div>
-  </div>;
+  </div></WorkspacePreferencesProvider>;
 }

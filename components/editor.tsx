@@ -1,5 +1,7 @@
 'use client';
 
+import { italianRegionOptions } from '@/lib/italian-regions';
+
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
 import { actionSchema, jobKinds, jobLabels, jobStates, kindLabels, siteLabels, siteStates, type Action, type Client, type Job, type Site } from '@/lib/domain';
@@ -64,7 +66,8 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
     const form = Object.fromEntries(new FormData(event.currentTarget));
     stableId.current ||= crypto.randomUUID();
     const raw = editor.type === 'site'
-      ? { ...form, action: 'site', id: stableId.current, client_id: newClient ? null : form.client_id || null, new_client: form.new_client || '' }
+      ? { ...form, action: 'site', id: stableId.current, client_id: newClient ? null : form.client_id || null,
+        new_client: form.new_client || '', region_code: form.region_code || (site?.region_code ? null : undefined) }
       : { ...form, action: 'job', id: stableId.current, site_id: 'site' in editor ? editor.site.id : form.site_id, time: form.time || null };
     const result = actionSchema.safeParse(raw);
     if (!result.success) { setError('Controlla i dati inseriti e riprova.'); return; }
@@ -83,6 +86,9 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
           {prefill && <p className="editor-context">Verifica i dati del computo e completa i campi mancanti. Il cantiere verrà selezionato nella scheda.</p>}
           <label>Nome cantiere <input autoFocus name="name" required maxLength={120} defaultValue={site?.name ?? prefill?.name.slice(0, 120)} placeholder="Es. Palazzo Manzoni"/></label>
           <label>Comune <input name="city" required maxLength={100} defaultValue={site?.city ?? prefill?.city.slice(0, 100)} placeholder="Es. Milano"/></label>
+          <label>Regione <select name="region_code" aria-label="Regione" defaultValue={site?.region_code ?? ''}>
+            <option value="">Non impostata</option>{italianRegionOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select></label>
           <label>Indirizzo <input name="address" maxLength={200} defaultValue={site?.address ?? prefill?.address.slice(0, 200)} placeholder="Via e numero civico"/></label>
           <label>Stato <select name="status" defaultValue={site?.status ?? 'planned'}>{siteStates.map(value => <option key={value} value={value}>{siteLabels[value]}</option>)}</select></label>
           <label>Responsabile <input name="manager" maxLength={100} defaultValue={site?.manager} placeholder="Nome e cognome"/></label>

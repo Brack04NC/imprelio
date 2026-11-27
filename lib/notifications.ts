@@ -22,6 +22,7 @@ export type NotificationItem = {
 };
 export type NotificationHistoryEntry = { key: string; item: NotificationItem; recorded_at: string };
 export type NotificationFeed = { items: NotificationItem[]; unavailable: NotificationCategory[]; history?: NotificationItem[]; historyUnavailable?: boolean };
+export type UrgentNotificationCount = { count: number; partial: boolean };
 
 export type NotificationSources = {
   agenda: Pick<AgendaItem, 'id' | 'kind' | 'zone' | 'due_date' | 'time' | 'status' | 'site'>[];
@@ -46,6 +47,10 @@ const dateSchema = z.iso.date();
 
 function isDate(date: string | null | undefined): date is string {
   return typeof date === 'string' && date >= '0001-01-01' && dateSchema.safeParse(date).success;
+}
+
+export function isUrgentNotificationDate(date: string | null | undefined, today: string) {
+  return isDate(date) && date <= today;
 }
 
 function activityDate(timestamp: string) {
@@ -78,7 +83,7 @@ export function buildNotifications(sources: NotificationSources, today: string, 
   const deadlineUntil = plusDays(today, notificationDeadlineDays);
   const readySince = plusDays(today, -notificationReadyDays);
   const entries: NotificationItem[] = [];
-  const urgency = (date: string) => date <= today ? 'urgent' : 'soon';
+  const urgency = (date: string) => isUrgentNotificationDate(date, today) ? 'urgent' : 'soon';
   const recent = (date: string | null): date is string => date !== null && date >= readySince && date <= today;
 
   for (const job of sources.agenda) {

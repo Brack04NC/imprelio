@@ -5,6 +5,7 @@ import { Shell } from '@/components/shell';
 import { VehicleAssignments } from '@/components/vehicle-assignments';
 import { session } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
+import { romeTime } from '@/lib/vehicle-periods';
 import { operationSites } from '@/lib/operations-backend';
 import { demoSiteOptions } from '@/lib/operations-demo';
 import { vehicleAssignmentSamples, vehicleSubjectSamples } from '@/lib/vehicle-assignments';
@@ -18,7 +19,8 @@ export default async function VehicleAssignmentsPage({ searchParams }: {
   const query = await searchParams;
   const { identity, db, signedIn } = await session(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
-  const today = romeDate();
+  const now = new Date();
+  const today = romeDate(now);
   const result = db ? await Promise.all([
     readVehicleAssignmentList(db, identity.org.id), readVehicleSubjects(db, identity.org.id), operationSites(db, identity.org.id),
   ]).then(([list, subjects, sites]) => ({ ...list, subjects, sites })).catch((error: unknown) => {
@@ -29,7 +31,7 @@ export default async function VehicleAssignmentsPage({ searchParams }: {
   return <Shell identity={identity} section="magazzino" detail="Assegnazioni veicoli">
     {result ? <VehicleAssignments key={`${identity.org.id}:${query.veicolo ?? ''}:${query.nuovo ?? ''}`} identity={identity}
       initial={result.assignments} subjects={result.subjects} sites={result.sites} supportsSiteAssignment={result.supportsSiteAssignment}
-      today={today} requestedVehicle={query.veicolo} newVehicle={query.nuovo === '1'}/> :
+      today={today} initialTime={romeTime(now)} requestedVehicle={query.veicolo} newVehicle={query.nuovo === '1'}/> :
     <>
       <div className="page-header"><div><h1>Assegnazioni veicoli</h1></div></div>
       <section className="empty panel"><strong>Assegnazioni veicoli in attesa dell’aggiornamento del database</strong>

@@ -90,6 +90,12 @@ export function needsInvitationPassword(user: User) {
 }
 
 export async function write(db: Database, org: Organization, action: Action) {
+  if (action.action === 'site' && action.region_code !== undefined) {
+    const { error } = await db.from('sites').select('region_code').eq('organization_id', org.id).limit(0);
+    if (error) return ['42703', 'PGRST204'].includes(error.code)
+      ? 'Per salvare la regione del cantiere applica la migrazione 026 in Supabase.'
+      : 'Impossibile verificare la regione del cantiere. Riprova.';
+  }
   const { error } = await db.rpc('imprelio_write', { org: org.id, payload: action });
   if (error) {
     if (error.code === '23505' && action.action === 'invite') return 'Questa persona ha già accesso all’azienda.';

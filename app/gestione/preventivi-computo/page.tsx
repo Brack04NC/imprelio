@@ -24,7 +24,7 @@ export default async function PreventiviComputo({ searchParams }: {
   const pdfParam = z.uuid().safeParse(query.pdf);
   const requestedQuote = quoteParam.success ? quoteParam.data.toLowerCase() : undefined;
   const requestedPdf = pdfParam.success ? pdfParam.data.toLowerCase() : undefined;
-  const [sites, clients] = db ? await Promise.all([operationSites(db, identity.org.id), readClientOptions(db, identity.org.id)])
+  const [sites, clients] = db ? await Promise.all([operationSites(db, identity.org.id, true), readClientOptions(db, identity.org.id)])
     : [demoSiteOptions(today), demoSeed(today).clients];
   const selectedSite = sites.find(site => site.id === query.cantiere)?.id;
   const filters = new URLSearchParams();

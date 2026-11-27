@@ -10,6 +10,7 @@ import { Drawer, type SitePrefill } from './editor';
 import { EstimateClientEditor } from './estimate-client-editor';
 import { DownloadEstimatePdf, EstimatePdfArchive, useEstimatePdfArchive } from './estimate-pdf-archive';
 import { SiteFromEstimate } from './site-from-estimate';
+import { RegionalEstimateDrawer, RegionalEstimateSettings, useRegionalEstimate } from './regional-estimate';
 import { orgLink } from './shell';
 import { useTrashRemoval } from '@/components/trash-removal';
 import type { Client, Identity } from '@/lib/domain';
@@ -22,19 +23,22 @@ import { amount, duplicateEstimateCodes, itemBilling, matchEstimateRate, priceKi
   quoteLineTextSchema, rateSchema, reviseQuoteLineText, sourceAmountDisagrees,
   type EstimateQuote, type EstimateRate, type QuoteInput, type QuoteLine, type QuoteLineText, type QuoteSummary } from '@/lib/estimate-pricing';
 import type { ImportedItem } from '@/lib/estimate-import';
+import { italianRegions, type ItalianRegion } from '@/lib/italian-regions';
+import { regionalPriceDecimal, type RegionalCatalogEntry } from '@/lib/regional-pricing';
 import { estimatePricingKey as localKey, localPrices } from '@/lib/estimate-pricing-demo';
 import { isDemoTrashed } from '@/lib/trash-demo';
 import { demoTrashKey, isDemoTombstoned } from '@/lib/trash-storage';
 import styles from './estimate-pricing.module.css';
 
 type PricingAction = z.infer<typeof pricingAction>;
-type DraftItem = ImportedItem & Pick<QuoteLine, 'sourceTitle' | 'sourceDescription'> & {
+type DraftItem = ImportedItem & Pick<QuoteLine, 'sourceTitle' | 'sourceDescription' | 'regionalReference'> & {
   selected: boolean; manualPrice: string | null; saved?: boolean; sourceChecked?: boolean;
 };
 type Draft = { id: string; title: string; site: string; clientFilter?: string; siteDetails?: SitePrefill; createdSite?: string; importIssue?: string;
+  regionalRegion?: ItalianRegion | null; regionalEdition?: string;
   fileName: string; originalFile?: File; documentExtraction?: DocumentExtraction; items: DraftItem[]; warnings: string[]; warningsReviewed: boolean };
 type ReviewRow = { item: DraftItem; price: string; index: number; reason: string; line: QuoteLine | null; total: bigint | null;
-  sourceMismatch: boolean; appliedRate: EstimateRate | null };
+  sourceMismatch: boolean; appliedRate: EstimateRate | null; companyRate: EstimateRate | null; repeatedCode: boolean };
 const rowsPerPage = 12;
 const discardDraftMessage = 'Il preventivo contiene modifiche non salvate. Vuoi abbandonarle?';
 
@@ -81,6 +85,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
   const [siteEditor, setSiteEditor] = useState(false);
   const [clientEditor, setClientEditor] = useState(false);
   const [textEditor, setTextEditor] = useState<number | null>(null);
+  const [regionalEditor, setRegionalEditor] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [rateLoadWarning, setRateLoadWarning] = useState(false);
@@ -97,6 +102,9 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
   const dirty = Boolean(draft && draft !== savedDraft);
   const stableSite = availableSites.find(site => site.id === requestedSite)?.id ?? '';
   const draftSite = availableSites.find(site => site.id === draft?.site);
+  const regionalRegion = draft?.regionalRegion === undefined ? draftSite?.region_code ?? null : draft.regionalRegion;
+  const regional = useRegionalEstimate(identity, regionalRegion, draft?.regionalEdition, draft?.items ?? []);
+  const regionalCatalogName = regional.catalog && italianRegions[regional.catalog.region_code];
   const selectedClient = draft?.clientFilter ?? draftSite?.client_id ?? '';
   const sitesForClient = draft?.clientFilter
     ? availableSites.filter(site => site.client_id === draft.clientFilter)
@@ -197,9 +205,12 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
         : !item.unit.trim() ? 'Unità da verificare'
         : !amount(3, true).safeParse(item.quantity).success ? 'Quantità da verificare'
         : item.manualPrice !== null && !result.success ? 'Prezzo da verificare'
+        : item.regionalReference ? `Prezzo ${italianRegions[item.regionalReference.region_code]} confermato`
         : item.saved ? 'Prezzo salvato' : item.manualPrice !== null ? 'Prezzo manuale' : match.reason;
       const line = result.success && !sourceMismatch ? result.data : null;
-      return { item, index, price, reason, sourceMismatch, appliedRate, line, total: line ? quoteTotal(line) : null };
+      const code = item.code.toUpperCase().replace(/\s+/g, '').replace(/\.+$/, '');
+      return { item, index, price, reason, sourceMismatch, appliedRate, companyRate: match.rate, repeatedCode: duplicates.has(code),
+        line, total: line ? quoteTotal(line) : null };
     });
   }, [draft, rates]);
 
@@ -214,11 +225,39 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
     row.index === focusedRow || (row.item.selected && !row.line));
   const pages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
   const currentPage = Math.min(page, pages);
+  const regionalRow = regionalEditor === null ? undefined : review[regionalEditor];
   const ready = Boolean(draftSite && draft?.title.trim() && lines.length && !pending.length
     && (!draft.warnings.length || draft.warningsReviewed));
 
   function setItem(index: number, patch: Partial<DraftItem>) {
     setDraft(current => current && { ...current, items: current.items.map((item, i) => i === index ? { ...item, ...patch } : item) });
+  }
+
+  function closeRegional() {
+    setRegionalEditor(null);
+    requestAnimationFrame(() => {
+      if (focusBack.current?.isConnected) focusBack.current.focus();
+      else draftHeading.current?.focus();
+    });
+  }
+
+  function changeRegionalContext(region: ItalianRegion | null, edition?: string) {
+    if (!draft) return;
+    const withReferences = draft.items.some(item => item.regionalReference);
+    if (withReferences && !window.confirm('Cambiando regione o edizione, i prezzi regionali già applicati diventano prezzi manuali. Continuare?')) return;
+    setDraft({ ...draft, regionalRegion: region, regionalEdition: edition,
+      items: withReferences ? draft.items.map(item => ({ ...item, regionalReference: undefined })) : draft.items });
+  }
+
+  function applyRegional(entry: RegionalCatalogEntry) {
+    const catalog = regional.catalog;
+    if (!catalog || !draft || regionalEditor === null || entry.catalog_id !== catalog.id) return;
+    const price = regionalPriceDecimal(entry.price_cents);
+    setDraft({ ...draft, regionalRegion: catalog.region_code, regionalEdition: catalog.id, items: draft.items.map((item, index) =>
+      index !== regionalEditor ? item : { ...item, saved: false, manualPrice: price,
+        regionalReference: { edition_id: catalog.id, edition: catalog.edition, code: entry.code, price,
+          region_code: catalog.region_code, source_url: catalog.source_url } }) });
+    closeRegional();
   }
 
   async function remote(query: URLSearchParams, action?: PricingAction) {
@@ -340,7 +379,9 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
   async function saveQuote() {
     if (!draft || !ready) return;
     await transact(async () => {
-      const quote: QuoteInput = { id: draft.id, site_id: draft.site, title: draft.title.trim(), source_name: draft.fileName, lines };
+      const quote: QuoteInput = { id: draft.id, site_id: draft.site, title: draft.title.trim(), source_name: draft.fileName, lines,
+        ...(draft.regionalRegion !== undefined || regional.enabled && regionalRegion ? { region_code: regionalRegion } : {}),
+        ...(draft.regionalEdition || draft.regionalRegion !== undefined ? { regional_catalog_id: draft.regionalEdition ?? null } : {}) };
       if (draft.originalFile && !archivedOriginal && archive.state === 'ready'
         && !await archive.save(draft.id, draft.site, draft.originalFile, draft.documentExtraction)) return;
       let summary: QuoteSummary;
@@ -373,6 +414,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
         : await remote(new URLSearchParams({ id }));
       if (!quote || (site && quote.site_id !== site)) throw new Error('Preventivo non disponibile.');
       const saved = { id: quote.id, site: quote.site_id, title: quote.title, fileName: quote.source_name,
+        regionalRegion: quote.region_code ?? undefined, regionalEdition: quote.regional_catalog_id ?? undefined,
         warnings: [], warningsReviewed: true,
         items: quote.lines.map(line => ({ ...line, manualPrice: line.price, selected: true, saved: true, sourceChecked: true })) };
       setDraft(saved); setSavedDraft(saved);
@@ -520,7 +562,11 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
           {archive.state === 'error' && <p>Ricarica l’Archivio computi PDF per riprovare.</p>}
           {archiveError && <p role="alert" className="form-error">{archiveError}</p>}
         </div>}
-        {!draft.importIssue && <><div className={styles.toolbar}>
+        {!draft.importIssue && <>{regional.enabled && <RegionalEstimateSettings region={regionalRegion} catalog={regional.catalog}
+          catalogs={regional.catalogs} edition={draft.regionalEdition} disabled={busy} lookupError={regional.lookupError}
+          demo={identity.demo} loading={regional.loading} onRegion={region => changeRegionalContext(region)}
+          onEdition={edition => changeRegionalContext(regionalRegion, edition)}/>}
+        <div className={styles.toolbar}>
           <button className="button secondary" aria-pressed={draftFilter === 'all'} onClick={() => { setDraftFilter('all'); setPage(1); }}>Tutte ({review.length})</button>
           <button className="button secondary" aria-pressed={draftFilter === 'review'} onClick={() => { setDraftFilter('review'); setPage(1); }}>Da verificare ({pending.length})</button>
           {pending.length > 0 && lines.length > 0 && <button type="button" className="button text-button" disabled={busy} onClick={() => {
@@ -532,6 +578,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
         <div className={styles.review}>
           {filtered.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage).map(row => {
             const { item, index } = row;
+            const regionalOffer = !item.regionalReference && !row.repeatedCode ? regional.suggestion(item) : null;
             const scope = itemBilling(item);
             const term = scope.kind === 'rental' ? (scope.months === 1 ? '1 mese incluso' : scope.months + ' mesi inclusi')
               : scope.kind === 'extension' ? 'Mese aggiuntivo' : scope.kind === 'unknown' ? 'Durata da verificare' : '';
@@ -551,19 +598,26 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
                 <label>Quantità<input aria-label={'Quantità voce ' + item.reference} inputMode="decimal" maxLength={14} disabled={busy} value={item.quantity}
                   onChange={event => setItem(index, { quantity: event.target.value, sourceChecked: false })}/></label>
                 <label>Unità<input aria-label={'Unità voce ' + item.reference} maxLength={40} disabled={busy} value={item.unit}
-                  onChange={event => setItem(index, { unit: event.target.value })}/></label>
+                  onChange={event => setItem(index, { unit: event.target.value, regionalReference: undefined, saved: false })}/></label>
                 <label>Prezzo tuo (€)<input aria-label={'Prezzo voce ' + item.reference} inputMode="decimal" maxLength={12} disabled={busy} value={row.price}
-                  placeholder="Da inserire" onChange={event => setItem(index, { manualPrice: event.target.value, saved: false })}/></label>
+                  placeholder="Da inserire" onChange={event => setItem(index, { manualPrice: event.target.value, regionalReference: undefined, saved: false })}/></label>
                 <div className={styles.rowAmount}><small>Importo</small><strong>{row.total === null ? '—' : formatEuro(row.total)}</strong></div>
               </div>
               <div className={styles.rowFoot}>
                 <span className={item.selected && !row.line ? styles.unmatched : styles.matched}>{item.selected ? row.reason : 'Esclusa'}</span>
                 {row.appliedRate && <small>{row.appliedRate.label}</small>}
                 {item.sourcePrice && <small>Prezzo unitario PDF {euroOrDash(item.sourcePrice)}</small>}
+                {item.regionalReference && <small>{italianRegions[item.regionalReference.region_code]} {item.regionalReference.edition} · {item.regionalReference.code}</small>}
+                {regionalOffer && <small>Prezzo {regionalCatalogName} {formatEuro(BigInt(regionalOffer.price_cents))} / {regionalOffer.unit}</small>}
                 {item.sourceTotal && (!item.sourcePrice || row.sourceMismatch) && <small>Importo PDF {euroOrDash(item.sourceTotal)}</small>}
                 {row.sourceMismatch && <button className="button text-button" type="button" disabled={busy}
                   onClick={() => setItem(index, { sourceChecked: true })}>Conferma quantità</button>}
-                {item.manualPrice !== null && <button className="button text-button" type="button" disabled={busy} onClick={() => setItem(index, { manualPrice: null, saved: false })}>Usa listino</button>}
+                {item.manualPrice !== null && <button className="button text-button" type="button" disabled={busy} onClick={() => setItem(index, { manualPrice: null, regionalReference: undefined, saved: false })}>Usa listino</button>}
+                {regionalCatalogName && <button className="button text-button" type="button" disabled={busy}
+                  aria-label={`Confronta prezzo ${regionalCatalogName} per voce ${item.reference}`}
+                  onClick={event => { focusBack.current = event.currentTarget; setRegionalEditor(index); }}>
+                  Confronta prezzo {regionalCatalogName}
+                </button>}
                 <button className="button text-button" type="button" disabled={busy} aria-label={'Modifica testo voce ' + item.reference}
                   onClick={event => { focusBack.current = event.currentTarget; setTextEditor(index); }}><Pencil size={15}/> Modifica testo</button>
                 <button className="button text-button" type="button" disabled={busy}
@@ -597,6 +651,10 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
         setItem(textEditor, reviseQuoteLineText(editingItem, updated));
         closeText();
       }}/>}
+      {regionalRow && regional.catalog && <RegionalEstimateDrawer identity={identity} catalog={regional.catalog} item={regionalRow.item}
+        suggestion={regionalRow.repeatedCode ? null : regional.suggestion(regionalRow.item)}
+        companyPrice={regionalRow.companyRate?.price ?? ''} currentPrice={regionalRow.price}
+        onApply={applyRegional} onClose={closeRegional}/>}
       {rateEditor && <RateEditor key={rateEditor.id} rate={rateEditor} existing={rates.some(rate => rate.id === rateEditor.id)} onClose={closeRate}
         onSave={saveRate} onRemove={removeRate}/>}
     </div>

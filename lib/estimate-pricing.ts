@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { normalizeUnit, type ImportedItem } from './estimate-import.ts';
+import { regionalCatalogSourceUrlSchema, regionalRegionCodeSchema } from './regional-pricing.ts';
 
 export const priceKinds = ['standard', 'rental', 'extension'] as const;
 type PriceKind = typeof priceKinds[number];
@@ -26,17 +27,28 @@ export const quoteLineTextSchema = z.object({
 });
 export type QuoteLineText = z.infer<typeof quoteLineTextSchema>;
 
+export const regionalReferenceSchema = z.strictObject({
+  edition_id: identifier, edition: text(100).min(1), code: text(120).min(1),
+  price: amount(2, true), region_code: regionalRegionCodeSchema,
+  source_url: regionalCatalogSourceUrlSchema,
+});
+export type RegionalPriceReference = z.infer<typeof regionalReferenceSchema>;
+
 export const quoteLineSchema = quoteLineTextSchema.extend({
   reference: text(40), code: text(80), page: z.number().int().min(1).max(100),
   unit: text(40).min(1).transform(normalizeUnit), quantity: amount(3, true), price: amount(2),
   sourcePrice: z.union([z.literal(''), amount(3)]), sourceTotal: z.union([z.literal(''), amount(3)]),
   sourceTitle: quoteLineTextSchema.shape.title.optional(),
   sourceDescription: quoteLineTextSchema.shape.description.optional(),
-});
+  regionalReference: regionalReferenceSchema.optional(),
+}).refine(line => !line.regionalReference || Number(line.price) === Number(line.regionalReference.price),
+  { message: 'Il prezzo applicato deve corrispondere al riferimento regionale.' });
 
 export const quoteSchema = z.object({
   id: identifier, title: text(160).min(1), site_id: identifier, source_name: text(250).min(1),
   lines: z.array(quoteLineSchema).min(1).max(350),
+  region_code: regionalRegionCodeSchema.nullish(),
+  regional_catalog_id: identifier.nullish(),
 });
 export type EstimateRate = z.infer<typeof rateSchema>;
 export type QuoteInput = z.infer<typeof quoteSchema>;

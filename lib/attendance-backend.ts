@@ -1,6 +1,6 @@
 import 'server-only';
 import type { database } from './backend';
-import type { AttendanceAction, AttendanceEntry, AttendancePerson } from './attendance';
+import type { AttendanceAction, AttendanceBatch, AttendanceEntry, AttendancePerson } from './attendance';
 
 type Database = Awaited<ReturnType<typeof database>>;
 const pageSize = 500;
@@ -50,4 +50,11 @@ export async function writeAttendance(db: Database, organization: string, action
   const { data, error } = await db.rpc('imprelio_attendance_write', { org: organization, payload: action });
   if (error) throw error;
   return data ? normalize(data as AttendanceEntry) : null;
+}
+
+export async function createAttendanceBatch(db: Database, organization: string, batch: AttendanceBatch): Promise<AttendanceEntry[]> {
+  const { data, error } = await db.rpc('imprelio_attendance_create_batch', { org: organization, payload: batch.entries });
+  if (error) throw error;
+  if (!Array.isArray(data) || data.length !== batch.entries.length) throw new Error('Risposta incompleta dal registro presenze.');
+  return (data as AttendanceEntry[]).map(normalize);
 }

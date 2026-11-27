@@ -1,0 +1,102 @@
+.workspace { max-inline-size: 1100px; margin-inline: auto; }
+
+.sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  margin-block: 0 20px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+}
+
+.sections a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  padding-inline: 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: min(900, calc(650 + var(--reading-weight-increase, 0)));
+}
+.sections a:hover { background: var(--bg); color: var(--ink); }
+.sections a[aria-current='page'] { background: var(--accent-tint, #eaf0fc); border-color: var(--line); color: var(--brand); }
+
+.panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.panelHead { border-block-end: 1px solid var(--line); padding: clamp(16px, 3vw, 25px); }
+.panelHead h2 { margin-block-end: 5px; font-size: 1.25rem; }
+.panelHead p, .empty { color: var(--muted); line-height: 1.5; }
+.editor { display: grid; gap: 20px; padding: clamp(16px, 3vw, 25px); }
+.appearanceGrid, .dockEditor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+.fields { display: grid; gap: 14px; }
+.fields > label { display: grid; gap: 6px; min-inline-size: 0; color: var(--ink); }
+.fields select, .colorField {
+  width: 100%;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding-inline: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.colorField { display: flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.colorField input { inline-size: 44px; block-size: 40px; padding: 5px; border: 0; background: transparent; cursor: pointer; }
+.editor .check { display: flex; align-items: center; gap: 9px; min-block-size: 44px; width: fit-content; }
+.check input { inline-size: 18px; block-size: 18px; margin: 0; accent-color: var(--brand); }
+.preview {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  min-inline-size: 0;
+  color: #18253a;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--workspace-background);
+  font-family: var(--workspace-font);
+  font-size: var(--preview-size);
+  font-weight: calc(400 + var(--workspace-bold));
+  overflow-wrap: anywhere;
+}
+.previewNav { border-radius: 11px 0 0 11px; background: var(--workspace-sidebar); }
+.previewBody { display: grid; gap: 9px; padding: clamp(13px, 3vw, 23px); }
+.previewBody > p { color: #455975; font-size: .88em; }
+.previewCard { display: grid; min-inline-size: 0; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--workspace-surface); }
+.previewCard strong { font-size: 1.12em; }
+.previewCard span { inline-size: fit-content; max-inline-size: 100%; padding: 7px 9px; border-radius: 6px; color: white; background: var(--workspace-brand); }
+
+.dockEditor { grid-template-columns: minmax(0, 1.4fr) minmax(0, .75fr); }
+.dockEditor h3 { margin-block-end: 8px; font-size: 1rem; }
+.dockList, .available { display: grid; gap: 5px; list-style: none; padding: 0; margin: 0; }
+.dockList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-inline-size: 0;
+  padding-inline: 10px 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.dockList li > span { display: flex; min-inline-size: 0; align-items: center; gap: 7px; overflow-wrap: anywhere; }
+.dockList li > span svg { color: var(--brand); }
+.reorder { display: flex; flex-shrink: 0; }
+.available { display: flex; flex-wrap: wrap; }
+.available button, .actions button { min-inline-size: 0; white-space: normal; text-align: center; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.status { color: var(--muted); }
+.status:empty { margin-block-start: -20px; }
+
+@media (max-width: 640px) {
+  .appearanceGrid, .dockEditor { grid-template-columns: 1fr; }
+  .sections { margin-block-end: 14px; }
+  .sections a { padding-inline: 8px; }
+}
+
+@media (max-width: 360px) {
+  .dockList li > span svg { display: none; }
+  .dockList li { padding-inline-start: 7px; }
+}

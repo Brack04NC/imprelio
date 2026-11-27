@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyUrgentChanges } from '@/lib/notification-changes';
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -182,6 +183,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         }
         if (!returnToVehicle) router.refresh();
       }
+      if (['article', 'worker', 'order', 'invoice'].includes(record.kind)) notifyUrgentChanges(identity.org.id);
       setRecords(previous => [record, ...previous.filter(item => item.id !== record.id)]);
       if (action.action === 'save' && action.kind === kind) {
         setArchive(false);

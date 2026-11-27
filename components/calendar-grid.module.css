@@ -9,20 +9,20 @@
 .month { overflow: hidden; }
 .weekdays, .monthDays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .weekdays { color: var(--muted); background: #f7f9fc; }
-.weekdays span { padding: 11px 6px; text-align: center; font-size: 12px; font-weight: 720; text-transform: capitalize; }
+.weekdays span { padding: 11px 6px; text-align: center; font-size: .75rem; font-weight: min(900, calc(720 + var(--reading-weight-increase, 0))); text-transform: capitalize; }
 .monthDays { list-style: none; margin: 0; padding: 0; }
 .monthDay { min-width: 0; min-height: 112px; padding: 5px 6px 7px; border-block-start: 1px solid var(--line); border-inline-end: 1px solid var(--line); }
 .monthDay:nth-child(7n) { border-inline-end: 0; }
 .monthDay[data-outside='true'] { background: #f7f9fc; }
 .monthDayHeader { display: flex; justify-content: space-between; align-items: center; gap: 3px; margin-bottom: 4px; }
 .monthDate, .monthAdd { display: grid; place-items: center; min-width: 29px; min-height: 30px; padding: 0 4px; border: 0; border-radius: 7px; }
-.monthDate { color: var(--ink); font-weight: 750; font-variant-numeric: tabular-nums; }
+.monthDate { color: var(--ink); font-weight: min(900, calc(750 + var(--reading-weight-increase, 0))); font-variant-numeric: tabular-nums; }
 .monthDay[data-outside='true'] .monthDate { color: var(--muted); }
 .monthDate:hover, .monthAdd:hover { color: var(--brand); background: #eef2fc; }
 .monthDate[aria-current='date'] { color: #fff; background: var(--brand); }
 .monthAdd { color: var(--muted); background: transparent; }
 .monthEvents { display: grid; gap: 3px; min-width: 0; }
-.more { width: fit-content; padding: 2px 3px; border-radius: 4px; color: var(--brand); font-size: 11px; font-weight: 700; }
+.more { width: fit-content; padding: 2px 3px; border-radius: 4px; color: var(--brand); font-size: .6875rem; font-weight: min(900, calc(700 + var(--reading-weight-increase, 0))); }
 .more:hover { text-decoration: underline; }
 
 .eventActions { display: flex; flex-wrap: wrap; align-items: start; min-width: 0; gap: 2px; }
@@ -42,12 +42,12 @@
 .event[data-kind='adjustment'] { --event-color: #7255a0; --event-fill: #f2eefb; }
 .event[data-kind='dismantling'] { --event-color: #93521d; --event-fill: #fcf1df; }
 .event[data-status='done'] { --event-color: #526078; --event-fill: #eef1f5; }
-.eventTime { color: var(--event-color); font-size: 11px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.eventSite { font-size: 12px; font-weight: 710; overflow-wrap: anywhere; }
-.eventDetail { color: var(--muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.eventTime { color: var(--event-color); font-size: .6875rem; font-weight: min(900, calc(750 + var(--reading-weight-increase, 0))); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.eventSite { font-size: .75rem; font-weight: min(900, calc(710 + var(--reading-weight-increase, 0))); overflow-wrap: anywhere; }
+.eventDetail { color: var(--muted); font-size: .6875rem; line-height: 1.35; overflow-wrap: anywhere; }
 .compactEvent { display: flex; align-items: baseline; gap: 4px; min-height: 20px; padding: 3px 4px; }
-.compactEvent .eventSite { font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.compactEvent .eventTime { font-size: 10px; }
+.compactEvent .eventSite { font-size: .65625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compactEvent .eventTime { font-size: .625rem; }
 
 .scheduleScroll {
   max-height: min(68vh, 680px); overflow: auto;
@@ -61,9 +61,9 @@
 .hourLabel {
   position: sticky; left: 0; z-index: 1; align-self: stretch;
   color: var(--muted); padding: 5px; border-inline-end: 1px solid var(--line);
-  text-align: center; font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums;
+  text-align: center; font-size: .625rem; font-weight: min(900, calc(700 + var(--reading-weight-increase, 0))); font-variant-numeric: tabular-nums;
 }
-.scheduleDayLabel { padding: 8px; border-inline-end: 1px solid var(--line); font-weight: 750; text-transform: capitalize; }
+.scheduleDayLabel { padding: 8px; border-inline-end: 1px solid var(--line); font-weight: min(900, calc(750 + var(--reading-weight-increase, 0))); text-transform: capitalize; }
 a.scheduleDayLabel:hover { color: var(--brand); background: #eef2fc; }
 .scheduleDayLabel[aria-current='date'] { color: var(--brand); background: #eaf0ff; }
 .day .scheduleDayLabel { justify-content: start; padding-inline-start: 14px; }
@@ -93,12 +93,12 @@ a.scheduleDayLabel:hover { color: var(--brand); background: #eef2fc; }
 }
 
 @media (max-width: 640px) {
-  .weekdays span { padding-inline: 3px; font-size: 11px; }
+  .weekdays span { padding-inline: 3px; font-size: .6875rem; }
   .monthDay { min-height: 94px; padding: 4px 2px; }
   .monthDayHeader { flex-wrap: wrap; gap: 0; }
   .monthDate, .monthAdd { flex: 1 0 24px; min-width: 24px; min-height: 29px; padding-inline: 3px; }
   .monthAdd > svg { width: 12px; height: 12px; }
   .compactEvent { border-inline-start-width: 2px; padding-inline: 2px; }
   .compactEvent .eventTime, .more span { display: none; }
-  .more { display: inline-grid; place-items: center; min-width: 24px; min-height: 24px; font-size: 10px; }
+  .more { display: inline-grid; place-items: center; min-width: 24px; min-height: 24px; font-size: .625rem; }
 }

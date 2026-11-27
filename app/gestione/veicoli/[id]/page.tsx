@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { VehicleWorkspace } from '@/components/vehicle-workspace';
 import { session } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
+import { romeTime } from '@/lib/vehicle-periods';
 import { demoSiteOptions, operationSamples } from '@/lib/operations-demo';
 import { operationSites } from '@/lib/operations-backend';
 import { isTrashListMigrationMissing, readTrashLabels } from '@/lib/trash-backend';
@@ -25,10 +26,11 @@ export default async function VehiclePage({ params, searchParams }: {
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   if (db && organization && identity.org.id !== organization) notFound();
   const org = identity.org.id;
-  const today = romeDate();
+  const now = new Date();
+  const today = romeDate(now);
   if (!db) {
     const vehicle = operationSamples(today).find(record => record.id === vehicleId && record.fields.category === 'vehicles') ?? null;
-    return <VehicleWorkspace key={org + ':' + vehicleId} identity={identity} id={vehicleId} serverToday={today}
+    return <VehicleWorkspace key={org + ':' + vehicleId} identity={identity} id={vehicleId} serverToday={today} serverTime={romeTime(now)}
       initial={{ vehicle, subjects: vehicleSubjectSamples(today), sites: demoSiteOptions(today),
         assignments: vehicleAssignmentSamples(today).filter(row => row.vehicle_id === vehicleId), deletedTargets: [], entries: [] }}/>;
   }
@@ -51,6 +53,6 @@ export default async function VehiclePage({ params, searchParams }: {
     if (isTrashListMigrationMissing(error)) return [];
     throw error;
   });
-  return <VehicleWorkspace key={org + ':' + vehicleId} identity={identity} id={vehicleId} serverToday={today}
+  return <VehicleWorkspace key={org + ':' + vehicleId} identity={identity} id={vehicleId} serverToday={today} serverTime={romeTime(now)}
     initial={{ vehicle, entries, assignments, subjects, sites, deletedTargets }}/>;
 }

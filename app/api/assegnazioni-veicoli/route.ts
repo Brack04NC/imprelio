@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { session } from '@/lib/backend';
-import { validateVehicleAssignment } from '@/lib/vehicle-assignments';
+import { validateVehicleAssignment, VehicleAssignmentConflict } from '@/lib/vehicle-assignments';
 import { writeVehicleAssignment } from '@/lib/vehicle-assignments-backend';
 
 export async function POST(request: NextRequest) {
@@ -18,6 +18,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ assignment });
   } catch (error) {
     return NextResponse.json({ error: error instanceof SyntaxError ? 'Richiesta non valida.' :
-      error instanceof Error ? error.message : 'Salvataggio non riuscito.' }, { status: 400 });
+      error instanceof Error ? error.message : 'Salvataggio non riuscito.' }, { status: error instanceof VehicleAssignmentConflict ? 409 : 400 });
   }
 }

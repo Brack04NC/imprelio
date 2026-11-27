@@ -3,6 +3,7 @@ import type { database } from './backend';
 import { vehicleStockConversionError, vehicleStockMovementError } from './operation-resources';
 import { areas, type OperationArea, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types';
 import { maintenanceScheduleError, vehicleMaintenance } from './vehicle-maintenance';
+import { isItalianRegion } from './italian-regions';
 
 type Database = Awaited<ReturnType<typeof database>>;
 const pageSize = 500;
@@ -20,15 +21,19 @@ export async function readOperations(db: Database, organization: string, area: O
   }
 }
 
-export async function operationSites(db: Database, organization: string): Promise<SiteOption[]> {
+export async function operationSites(db: Database, organization: string, withRegion = false): Promise<SiteOption[]> {
   const sites: SiteOption[] = [];
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await db.from('sites').select('id,name,city,client_id,clients(name)')
-      .eq('organization_id', organization).order('name').order('id').range(offset, offset + pageSize - 1);
+    const { data, error } = await db.from('sites').select(withRegion ? 'id,name,city,client_id,region_code,clients(name)' : 'id,name,city,client_id,clients(name)')
+      .eq('organization_id', organization).order('name').order('id').range(offset, offset + pageSize - 1)
+      .overrideTypes<Array<Omit<SiteOption, 'client'> & { clients: { name: string } | null }>, { merge: false }>();
+    if (withRegion && error && ['42703', 'PGRST204'].includes(error.code)) return operationSites(db, organization);
     if (error) throw error;
     for (const entry of data) {
-      const client = entry.clients as unknown as {name: string} | null;
-      sites.push({ id: entry.id, name: entry.name, city: entry.city, client_id: entry.client_id, client: client?.name ?? '' });
+      const client = entry.clients;
+      const region = 'region_code' in entry ? entry.region_code : null;
+      sites.push({ id: entry.id, name: entry.name, city: entry.city, client_id: entry.client_id, client: client?.name ?? '',
+        ...(withRegion && typeof region === 'string' && isItalianRegion(region) ? { region_code: region } : {}) });
     }
     if (data.length < pageSize) return sites;
   }

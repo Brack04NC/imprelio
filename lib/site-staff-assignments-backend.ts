@@ -1,0 +1,49 @@
+import 'server-only';
+import type { database } from './backend';
+import { siteStaffAssignee, siteStaffAssignmentSchema, type SiteStaffAssignment, type SiteStaffAssignmentAction, type SiteStaffAssignee, type SiteStaffData } from './site-staff-assignments';
+
+type Database = Awaited<ReturnType<typeof database>>;
+const pageSize = 500;
+
+async function readAssignments(db: Database, org: string, site: string) {
+  const assignments: SiteStaffAssignment[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.from('site_staff_assignments')
+      .select('id,site_id,assignee_id,periods,updated_at')
+      .eq('organization_id', org).eq('site_id', site).order('id').range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    assignments.push(...siteStaffAssignmentSchema.array().parse(data));
+    if (data.length < pageSize) return assignments;
+  }
+}
+
+async function readAssignees(db: Database, org: string) {
+  const assignees: SiteStaffAssignee[] = [];
+  const columns = 'id,title,kind,archived,role:fields->>role,qualification:fields->>qualification,specialty:fields->>specialty,team_type:fields->>team_type';
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.from('operation_records').select(columns)
+      .eq('organization_id', org).in('kind', ['employee', 'worker', 'crew'])
+      .order('title').order('id').range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    for (const row of data) {
+      const fields = { role: row.role ?? '', qualification: row.qualification ?? '', specialty: row.specialty ?? '', team_type: row.team_type ?? '' };
+      const subject = siteStaffAssignee({ id: row.id, title: row.title, kind: row.kind, archived: row.archived, fields });
+      if (subject) assignees.push(subject);
+    }
+    if (data.length < pageSize) return assignees;
+  }
+}
+
+export async function readSiteStaffAssignments(db: Database, org: string, site: string): Promise<SiteStaffData> {
+  const { data, error } = await db.from('sites').select('id').eq('organization_id', org).eq('id', site).maybeSingle();
+  if (error) throw error;
+  if (!data) throw Object.assign(new Error('Cantiere non disponibile.'), { code: 'P0002' });
+  const [assignments, assignees] = await Promise.all([readAssignments(db, org, site), readAssignees(db, org)]);
+  return { assignments, assignees };
+}
+
+export async function writeSiteStaffAssignment(db: Database, org: string, action: SiteStaffAssignmentAction) {
+  const { data, error } = await db.rpc('imprelio_site_staff_assignment_write', { org, payload: action });
+  if (error) throw error;
+  return action.action === 'remove' ? null : siteStaffAssignmentSchema.parse(data);
+}

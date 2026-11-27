@@ -19,6 +19,7 @@ import { AttendanceReport, formatWorkDuration } from './attendance-report';
 import { BusinessReportView, StatisticsResources } from './business-report-view';
 import { orgLink } from './shell';
 import { StatisticsCharts } from './statistics-charts';
+import { useRomeMinute } from './use-rome-minute';
 import styles from './report-workspace.module.css';
 
 type Report = ReturnType<typeof buildBusinessReport>;
@@ -45,9 +46,9 @@ function StatisticsIndicators({ activity, workMinutes }: { activity: Report['act
   </dl>;
 }
 
-export function ReportWorkspace({ identity, mode, initial, initialAttendance, sites, filters, today }: {
+export function ReportWorkspace({ identity, mode, initial, initialAttendance, sites, filters, today, initialTime }: {
   identity: Identity; mode: Mode; initial: Report; sites: ReportSite[]; filters: ReportFilters; today: string;
-  initialAttendance?: AttendanceState;
+  initialAttendance?: AttendanceState; initialTime: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -57,7 +58,16 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
   const [filterError, setFilterError] = useState('');
   const scope = useRef<HTMLParagraphElement>(null);
   const focusResult = useRef(false);
-  const report = useMemo(() => local ? buildBusinessReport(local, filters, today) : initial, [local, filters, today, initial]);
+  const clock = useRomeMinute(today, initialTime);
+  const report = useMemo(() => local ? buildBusinessReport(local, filters, clock.today, clock.time) : initial, [local, filters, clock, initial]);
+  const refreshedAt = useRef('');
+  useEffect(() => {
+    if (identity.demo || mode !== 'statistics') return;
+    const boundary = clock.today !== today ? clock.today : initial.nextVehicleChange;
+    if (!boundary || clock.today + 'T' + clock.time < boundary || refreshedAt.current === boundary) return;
+    refreshedAt.current = boundary;
+    router.refresh();
+  }, [clock, today, identity.demo, mode, initial.nextVehicleChange, router]);
   const filterScope = `${filters.from}/${filters.to}/${filters.site}`;
   const attendance: AttendanceState | undefined = mode !== 'statistics' ? undefined : identity.demo
     ? localAttendance?.scope === filterScope ? localAttendance.value : undefined

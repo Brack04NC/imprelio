@@ -1,0 +1,18 @@
+.verification { display: grid; gap: 13px; min-width: 0; }
+.verification > button { justify-self: start; }
+.verification > p { line-height: 1.5; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px 12px; }
+.form label { display: grid; gap: 5px; min-width: 0; color: var(--ink); font-weight: 640; }
+.form input {
+  width: 100%; min-width: 0; min-height: 44px; padding: 0 10px;
+  border: 1px solid #aebbd0; border-radius: 8px; color: var(--ink); background: #fff;
+  font-size: 16px; font-variant-numeric: tabular-nums; letter-spacing: .08em;
+}
+.hint { grid-column: 1 / -1; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.notice:empty { position: absolute; }
+.notice:not(:empty) { color: var(--brand); font-weight: 630; }
+@media (max-width: 450px) {
+  .form { grid-template-columns: minmax(0, 1fr); }
+  .form .hint { grid-row: 2; }
+  .form button { justify-self: start; }
+}

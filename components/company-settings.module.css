@@ -1,0 +1,28 @@
+.body {
+  padding: 0 19px 18px;
+}
+.fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  align-items: start;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.fieldError {
+  color: #8b2a24;
+  font-size: .84rem;
+}
+.fields input[aria-invalid="true"] {
+  border-color: #a73c32;
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+@media (max-width: 600px) {
+  .body { padding: 0 15px 15px; }
+  .actions > button { flex: 1 1 auto; }
+}

@@ -1,6 +1,7 @@
 import 'server-only';
 import type { database } from './backend';
 import type { VehicleAssignment, VehicleAssignmentAction, VehicleSubject } from './vehicle-assignments';
+import { VehicleAssignmentConflict } from './vehicle-assignments';
 import { maintenanceBookingError } from './vehicle-maintenance';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -70,12 +71,13 @@ export function readVehicleAssignees(db: Database, organization: string) {
 }
 
 export async function writeVehicleAssignment(db: Database, organization: string, action: VehicleAssignmentAction) {
-  const { data, error } = await db.rpc('imprelio_vehicle_assignment_write', { org: organization, payload: action });
+  const { data, error } = await db.rpc('imprelio_vehicle_assignment_write_v2', { org: organization, payload: action });
   if (!error) return data ? normalizeAssignment(data as AssignmentRow) : null;
-  if (isVehicleAssignmentsMigrationMissing(error)) throw new Error('Aggiorna il database con la migrazione Assegnazioni veicoli.');
+  if (isVehicleAssignmentsMigrationMissing(error) || error.code === '42883') throw new Error('Applica la migrazione 024 in Supabase per salvare i periodi dei veicoli.');
+  if (error.code === 'PT409') throw new VehicleAssignmentConflict();
   if (error.code === '23P01') throw new Error(/manutenzione/i.test(error.message)
     ? maintenanceBookingError
-    : 'Il veicolo è già assegnato per almeno una delle date selezionate.');
+    : 'Il veicolo è già assegnato in una delle fasce selezionate.');
   if (error.code === 'P0002' || error.code === '23503') throw new Error('Il veicolo o il destinatario selezionato non è più disponibile.');
   if (error.code === '42501') throw new Error('L’azienda non è accessibile con questo profilo.');
   if (error.code === '22023') {

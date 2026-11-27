@@ -15,8 +15,12 @@ export async function GET(request: NextRequest) {
     if (isRateList) return json(await readRates(db, identity.org.id), { headers: { 'Cache-Control': 'no-store' } });
     const id = z.uuid().safeParse(request.nextUrl.searchParams.get('id'));
     if (!id.success) return json({ error: 'Preventivo non valido.' }, { status: 400 });
-    const { data, error } = await db.from('estimate_quotes').select('id,site_id,title,source_name,created_at,lines')
+    const fields = 'id,site_id,title,source_name,created_at,lines' as const;
+    const result = await db.from('estimate_quotes').select(`${fields},region_code,regional_catalog_id`)
       .eq('organization_id', identity.org.id).eq('id', id.data).maybeSingle();
+    const { data, error } = result.error && ['42703', 'PGRST204'].includes(result.error.code)
+      ? await db.from('estimate_quotes').select(fields).eq('organization_id', identity.org.id).eq('id', id.data).maybeSingle()
+      : result;
     if (error) throw error;
     if (!data) return json({ error: 'Preventivo non disponibile.' }, { status: 404 });
     return json(data);
@@ -51,6 +55,8 @@ export async function POST(request: NextRequest) {
     return json(data);
   } catch (failure) {
     const code = (failure as { code?: string } | null)?.code;
+    if (code === '42703' || code === 'PGRST204') return json({ error: 'Applica la migrazione 026 per il prezzario regionale.' }, { status: 503 });
+    if (code === '23514' || code === '22023') return json({ error: 'Controlla i prezzi applicati e l’edizione del prezzario.' }, { status: 400 });
     if (code === '23503') return json({ error: 'Il cantiere selezionato non è disponibile.' }, { status: 400 });
     if (code === 'P0002') return json({ error: 'Il preventivo è stato eliminato.' }, { status: 409 });
     return json({ error: 'Salvataggio non riuscito. Riprova.' }, { status: 500 });

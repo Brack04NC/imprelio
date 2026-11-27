@@ -9,6 +9,7 @@ import {
   assigneeGroups, isSelectableVehicle, vehicleAssigneeGroup, type VehicleAssignment, type VehicleSubject,
 } from '@/lib/vehicle-assignments';
 import { vehicleMaintenance, vehicleMaintenanceState } from '@/lib/vehicle-maintenance';
+import { describeVehiclePeriod, vehiclePeriodStart, vehiclePeriodEnd, vehiclePeriodState } from '@/lib/vehicle-periods';
 import { workerDeadlineState, workerDeadlineStateLabels } from '@/lib/worker-deadlines';
 import { orgLink } from './shell';
 import styles from './vehicle-profile.module.css';
@@ -16,6 +17,7 @@ import styles from './vehicle-profile.module.css';
 type ProfileProps = {
   identity: Identity;
   today: string;
+  time: string;
   vehicle: OperationRecord;
   assignments: VehicleAssignment[] | null;
   subjects: VehicleSubject[];
@@ -44,7 +46,7 @@ function PeriodDates({ start, end }: { start: string; end: string }) {
     : <>Dal <DisplayDate value={start} /> al <DisplayDate value={end} /></>;
 }
 
-export function VehicleProfile({ identity, today, vehicle, assignments, subjects, sites, deletedTargets, lastLocation }: ProfileProps) {
+export function VehicleProfile({ identity, today, time, vehicle, assignments, subjects, sites, deletedTargets, lastLocation }: ProfileProps) {
   const { fields } = vehicle;
   const maintenance = vehicleMaintenance(vehicle);
   const maintenanceState = maintenance ? vehicleMaintenanceState(maintenance, today) : null;
@@ -59,12 +61,12 @@ export function VehicleProfile({ identity, today, vehicle, assignments, subjects
     .flatMap(assignment => assignment.periods.map(period => ({
       assignment,
       period,
-      state: vehicleMaintenanceState(period, today),
+      state: vehiclePeriodState(period, today, time),
     })))
     .sort((first, second) => assignmentOrder[first.state] - assignmentOrder[second.state]
       || (first.state === 'past'
-        ? second.period.end_date.localeCompare(first.period.end_date)
-        : first.period.start_date.localeCompare(second.period.start_date)));
+        ? vehiclePeriodEnd(second.period).localeCompare(vehiclePeriodEnd(first.period))
+        : vehiclePeriodStart(first.period).localeCompare(vehiclePeriodStart(second.period))));
   const currentPeriods = periods?.filter(period => period.state !== 'past') ?? [];
   const pastPeriods = periods?.filter(period => period.state === 'past') ?? [];
   const details = [
@@ -85,14 +87,14 @@ export function VehicleProfile({ identity, today, vehicle, assignments, subjects
         const targetType = assignment.site_id
           ? 'Cantiere'
           : assigneeGroups.find(item => item.value === group)?.singular ?? 'Persona o squadra';
-        return <li key={`${assignment.id}-${period.start_date}-${period.end_date}`}>
+        return <li key={assignment.id + vehiclePeriodStart(period)}>
           <div className={styles.rowData}>
             <small>{targetType}</small>
             {site
               ? <Link className={styles.siteLink} href={orgLink(`/cantieri/${site.id}`, identity)}>{site.name}</Link>
               : <strong>{subject?.title || deletedLabel || 'Destinatario non disponibile'}</strong>}
             {deletedLabel && !site && !subject && <small>Nel cestino</small>}
-            <span><PeriodDates start={period.start_date} end={period.end_date} /></span>
+            <span>{describeVehiclePeriod(period)}</span>
           </div>
           <span className={styles.badge} data-tone={state}>{assignmentLabels[state]}</span>
         </li>;

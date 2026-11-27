@@ -133,7 +133,8 @@ function CalendarWidget({ widget, data, identity, today, limit }: WidgetProps & 
   const days = Array.from({ length: 7 }, (_, offset) => plusDays(today, offset));
   const selected = widget.target ? items[0]?.due_date : days.includes(day) ? day : '';
   const daysWithEvents = new Set(items.map(item => item.due_date));
-  const rows = (selected ? items.filter(item => item.due_date === selected) : items).slice(0, limit).map((item: DashboardAgendaItem) => ({
+  const filtered = selected ? items.filter(item => item.due_date === selected) : items;
+  const rows = filtered.slice(0, limit).map((item: DashboardAgendaItem) => ({
     ...jobRow(item, today), detail: item.site.name, href: `/cantieri/${item.site.id}`,
   }));
 
@@ -156,6 +157,7 @@ function CalendarWidget({ widget, data, identity, today, limit }: WidgetProps & 
       </>}
       {rows.length > 0 ? <Rows rows={rows} identity={identity}/>
         : <Empty>{widget.target ? 'L’intervento selezionato non è nei prossimi sette giorni.' : selected ? 'Nessun intervento per questo giorno.' : 'Nessun intervento nei prossimi sette giorni.'}</Empty>}
+      {filtered.length > rows.length && <p className={styles.caption}>Mostrati {rows.length} di {filtered.length} interventi.</p>}
     </>}
   </WidgetContent>;
 }

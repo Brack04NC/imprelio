@@ -1,5 +1,5 @@
 .ledgerHeader { align-items: center; }
-.ledgerHeader h2 { font-size: clamp(21px, 3vw, 26px); letter-spacing: -.03em; }
+.ledgerHeader h2 { font-size: clamp(1.3125rem, calc(3vw * var(--reading-size-scale, 1)), 1.625rem); letter-spacing: -.03em; }
 
 .headerActions {
   display: flex;
@@ -17,7 +17,7 @@
 .filters label { min-width: 0; }
 .accountSelect { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 6px; }
 .accountSelect button { min-height: 42px; }
-.filterError { grid-column: 1 / -1; color: #8b2a24; font-size: 13px; }
+.filterError { grid-column: 1 / -1; color: #8b2a24; font-size: .8125rem; }
 .totals {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -26,12 +26,12 @@
 }
 
 .total { padding: 15px; }
-.total dt { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; }
+.total dt { display: flex; align-items: center; gap: 8px; font-size: .8125rem; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .total dt svg { flex: none; }
 .total dd {
   margin: 8px 0 0;
-  font-size: clamp(17px, 2vw, 24px);
-  font-weight: 740;
+  font-size: clamp(1.0625rem, calc(2vw * var(--reading-size-scale, 1)), 1.5rem);
+  font-weight: min(900, calc(740 + var(--reading-weight-increase, 0)));
   font-variant-numeric: tabular-nums;
   letter-spacing: -.035em;
   overflow-wrap: anywhere;
@@ -44,15 +44,15 @@
 .final dt { color: var(--brand); }
 
 .statementHeader { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 16px; }
-.statementHeader h3 { font-size: 17px; letter-spacing: -.015em; }
-.statementHeader span, .pagination span, .hint { color: var(--muted); font-size: 13px; }
+.statementHeader h3 { font-size: 1.0625rem; letter-spacing: -.015em; }
+.statementHeader span, .pagination span, .hint { color: var(--muted); font-size: .8125rem; }
 .table { width: 100%; border-collapse: collapse; }
 .table th, .table td { padding: 11px 13px; border-top: 1px solid var(--line); text-align: start; }
-.table th { background: #f7f9fd; color: var(--muted); font-size: 12px; font-weight: 650; }
+.table th { background: #f7f9fd; color: var(--muted); font-size: .75rem; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .table th:first-child, .table td:first-child { padding-inline-start: 16px; }
 .table th:last-child, .table td:last-child { padding-inline-end: 16px; }
-.table .number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 640; }
-.dateCell { white-space: nowrap; color: var(--muted); font-size: 13px; }
+.table .number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: min(900, calc(640 + var(--reading-weight-increase, 0))); }
+.dateCell { white-space: nowrap; color: var(--muted); font-size: .8125rem; }
 .descriptionCell { width: 100%; overflow-wrap: anywhere; }
 .descriptionCell strong, .descriptionCell small { display: block; }
 .descriptionCell small { margin-top: 3px; color: var(--muted); }
@@ -69,10 +69,10 @@
 }
 
 .voided { padding: 11px 16px 12px; border-top: 1px solid var(--line); }
-.voided summary { min-height: 33px; align-content: center; color: var(--muted); font-weight: 650; }
+.voided summary { min-height: 33px; align-content: center; color: var(--muted); font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .voided ul { display: grid; gap: 8px; list-style: none; padding: 0; margin: 7px 0 0; }
 .voided li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 16px; padding: 9px 11px; background: #f7f9fd; border-radius: 8px; overflow-wrap: anywhere; }
-.voided li span { color: var(--muted); font-size: 13px; }
+.voided li span { color: var(--muted); font-size: .8125rem; }
 .movementPair label { min-width: 0; }
 .hint { margin: 0; line-height: 1.5; }
 .drawerFooter { flex-wrap: wrap; }
@@ -98,7 +98,7 @@
   .table .number { text-align: start; white-space: normal; overflow-wrap: anywhere; }
   .amountCell, .balanceCell { grid-row: 3; }
   .table .actionCell { grid-column: 3; grid-row: 1; }
-  .mobileLabel { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; font-weight: 570; }
+  .mobileLabel { display: block; margin-bottom: 2px; color: var(--muted); font-size: .6875rem; font-weight: min(900, calc(570 + var(--reading-weight-increase, 0))); }
 }
 
 @media (max-width: 355px) {

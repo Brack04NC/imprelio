@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 
 export const siteStates = ['active', 'planned', 'paused', 'closed'] as const;
 export const jobStates = ['scheduled', 'progress', 'done'] as const;
@@ -22,6 +23,7 @@ export type Client = { id: string; name: string };
 export type Site = {
   id: string; code: string; name: string; city: string; address: string;
   client_id: string | null; manager: string; status: SiteState;
+  region_code?: ItalianRegion | null;
 };
 export type Job = {
   id: string; site_id: string; kind: JobKind; zone: string; due_date: string;
@@ -50,7 +52,8 @@ const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable();
 export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('site'), id, name: text(120).min(1), city: text(100).min(1),
     address: text(200), manager: text(100), status: z.enum(siteStates), client_id: id.nullable(),
-    new_client: text(140) }).refine(data => Boolean(data.client_id || data.new_client), { message: 'Seleziona il cliente.' }),
+    new_client: text(140), region_code: z.custom<ItalianRegion>(value => typeof value === 'string' && isItalianRegion(value)).nullish(),
+  }).refine(data => Boolean(data.client_id || data.new_client), { message: 'Seleziona il cliente.' }),
   z.object({ action: z.literal('job'), id, site_id: id, kind: z.enum(jobKinds), zone: text(120),
     due_date: date, time, notes: text(2000), status: z.enum(jobStates) }),
   z.object({ action: z.literal('jobStatus'), id, site_id: id, status: z.enum(jobStates) }),

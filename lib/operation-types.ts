@@ -1,3 +1,5 @@
+import type { ItalianRegion } from './italian-regions.ts';
+
 export const operationKinds = ['article', 'movement', 'employee', 'worker', 'crew', 'invoice', 'order', 'ddt', 'estimate'] as const;
 export type OperationKind = typeof operationKinds[number];
 export type Values = Record<string, string>;
@@ -48,7 +50,7 @@ export type Definition = {
 export type OperationWrite =
   | { action: 'save' } & Omit<OperationRecord, 'archived' | 'updated_at'>
   | { action: 'archive' | 'restore'; id: string; kind: OperationKind };
-export type SiteOption = { id: string; name: string; city: string; client_id: string | null; client: string };
+export type SiteOption = { id: string; name: string; city: string; client_id: string | null; client: string; region_code?: ItalianRegion | null };
 
 export const areas = {
   magazzino: { title: 'Magazzino', kinds: ['article', 'movement'], description: 'Materiali, attrezzature, veicoli e movimenti di carico e scarico.' },

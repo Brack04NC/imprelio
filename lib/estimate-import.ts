@@ -127,7 +127,8 @@ export function readEstimatePages(pages: PdfPage[]): ImportedItem[] {
         if (newItem) {
           flush();
           const rawCode = newItem[2].trim();
-          active = /^[\w.\/-]{2,60}$/.test(rawCode)
+          const catalogCode = /^\d[\w.*\/-]*\s+bis[\w.*\/-]*$/i.test(rawCode) && rawCode.length <= 80;
+          active = /^[\w.*\/-]{2,80}$/.test(rawCode) || catalogCode
             ? makeDraft(page.number, newItem[1], rawCode)
             : makeDraft(page.number, newItem[1], '', rawCode);
           if (active.title) active.body.push(active.title);

@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyUrgentChanges } from '@/lib/notification-changes';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
@@ -12,6 +13,7 @@ import { demoTrashKey } from '@/lib/trash-storage';
 import { Shell, orgLink } from './shell';
 import { Editor } from './editor';
 import { OperationLinks } from './operation-links';
+import { SiteStaffAssignments } from './site-staff-assignments';
 import { AgendaRow, interventionActions, interventionMenuLabel, interventionName, jobIcons } from './agenda-row';
 import { ContextActions } from './context-actions';
 import { useTrashRemoval } from '@/components/trash-removal';
@@ -221,6 +223,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
       pendingRefresh.current = true;
       setRevision(value => value + 1);
     }
+    if (action.action === 'job' || action.action === 'jobStatus') notifyUrgentChanges(identity.org.id);
   }
 
   async function save(action: Action) {
@@ -323,6 +326,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
           </ContextActions>;
         })}</ul> : <div className="empty"><CalendarDays size={26}/><strong>Nessun intervento programmato</strong><p>Aggiungi un sopralluogo, un montaggio o un altro lavoro.</p></div>}
       </section>
+      <SiteStaffAssignments key={current.site.id} identity={identity} siteId={current.site.id} today={today}/>
       <OperationLinks identity={identity} site={current.site}/>
     </> : <div className="panel empty" role="status">
       {loading || (!identity.demo && workspace === initial && !readError) ? 'Caricamento cantiere…' : 'Cantiere non disponibile.'}

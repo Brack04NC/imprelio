@@ -2,20 +2,23 @@
 
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { ArrowLeft, CalendarDays, Pencil, Plus, Search, Trash2, Truck, Wrench, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Drawer } from './editor';
 import { orgLink } from './shell';
-import { useRomeToday } from './use-rome-today';
+import { useRomeMinute } from './use-rome-minute';
 import { demoKey } from '@/lib/demo';
 import { demoTrashKey } from '@/lib/trash-storage';
-import { formatDate, type Identity } from '@/lib/domain';
+import type { Identity } from '@/lib/domain';
 import { demoSiteOptions, operationsKey, updateLocalOperation } from '@/lib/operations-demo';
 import { validateOperation } from '@/lib/operations';
 import type { SiteOption } from '@/lib/operation-types';
 import { assigneeGroups, hasVehicleConflict, isSelectableAssignee, isSelectableVehicle, localVehicleAssignments, localVehicleSubjects,
   maxVehiclePeriods, updateLocalVehicleAssignment, validateVehicleAssignment, vehicleAssigneeGroup, vehicleAssignmentState, vehicleAssignmentsKey,
+  repeatVehiclePeriod, describeVehiclePeriod, VehicleAssignmentConflict,
   type VehicleAssignment, type VehicleAssignmentAction, type VehiclePeriod, type VehicleSubject } from '@/lib/vehicle-assignments';
+import { validateVehiclePeriod, vehiclePeriodStart } from '@/lib/vehicle-periods';
 import { maintenanceBookingError, overlapsVehicleMaintenance, vehicleMaintenance, vehicleMaintenanceState } from '@/lib/vehicle-maintenance';
 import styles from './vehicle-assignments.module.css';
 
@@ -28,10 +31,11 @@ const statusFilters = [
 const pageSize = 12;
 
 type Filter = typeof statusFilters[number]['value'];
-type PeriodDraft = VehiclePeriod & { key: string };
+type PeriodDraft = VehiclePeriod & { key: string; mode: 'day' | 'continuous' | 'repeat'; weekdays: number[] };
+const weekdays = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
 type VehicleDraft = { id: string; name: string; plate: string; serial_number: string };
 type AssignmentDraft = {
-  id: string; vehicle_id: string; destination: string; periods: PeriodDraft[];
+  id: string; expected_updated_at: string | null; vehicle_id: string; destination: string; periods: PeriodDraft[];
   createVehicle: boolean; vehicleDraft: VehicleDraft | null;
 };
 
@@ -39,8 +43,15 @@ function createVehicleDraft(): VehicleDraft {
   return { id: crypto.randomUUID(), name: '', plate: '', serial_number: '' };
 }
 
-function createPeriod(start = '', end = ''): PeriodDraft {
-  return { key: crypto.randomUUID(), start_date: start, end_date: end };
+function createPeriod(start = '', end = '', times?: VehiclePeriod): PeriodDraft {
+  return { key: crypto.randomUUID(), start_date: start, end_date: end, weekdays: [1, 2, 3, 4, 5],
+    mode: times?.start_time ? 'continuous' : 'day', start_time: times?.start_time ?? '08:00', end_time: times?.end_time ?? '17:00' };
+}
+
+function expandPeriod(draft: PeriodDraft): VehiclePeriod[] {
+  const { start_date, end_date, start_time, end_time } = draft;
+  if (draft.mode === 'repeat') return repeatVehiclePeriod(start_date, end_date, start_time ?? '', end_time ?? '', draft.weekdays);
+  return [validateVehiclePeriod(draft.mode === 'day' ? { start_date, end_date } : { start_date, end_date, start_time, end_time })];
 }
 
 function describeVehicle(subject: VehicleSubject) {
@@ -55,26 +66,23 @@ function compareSubjects(a: VehicleSubject, b: VehicleSubject) {
   return a.title.localeCompare(b.title, 'it');
 }
 
-function describePeriod({ start_date, end_date }: VehiclePeriod) {
-  const date = (value: string) => formatDate(value, { day: 'numeric', month: 'short', year: 'numeric' });
-  return start_date === end_date ? date(start_date) : `${date(start_date)} – ${date(end_date)}`;
-}
-
 async function submitJson(path: string, organization: string, payload: unknown): Promise<unknown> {
   const response = await fetch(path + '?' + new URLSearchParams({ azienda: organization }), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   });
   const result = await response.json().catch(() => null);
+  if (response.status === 409 && path === '/api/assegnazioni-veicoli') throw new VehicleAssignmentConflict();
   if (!response.ok || !result) throw new Error(result?.error || 'Operazione non riuscita. Riprova.');
   return result;
 }
 
-export function VehicleAssignments({ identity, initial, subjects, sites, today: initialToday, requestedVehicle, newVehicle,
+export function VehicleAssignments({ identity, initial, subjects, sites, today: initialToday, initialTime, requestedVehicle, newVehicle,
   supportsSiteAssignment = true }: {
   identity: Identity; initial: VehicleAssignment[]; subjects: VehicleSubject[]; sites: SiteOption[]; today: string;
-  requestedVehicle?: string; newVehicle?: boolean; supportsSiteAssignment?: boolean;
+  initialTime: string; requestedVehicle?: string; newVehicle?: boolean; supportsSiteAssignment?: boolean;
 }) {
-  const today = useRomeToday(initialToday);
+  const { today, time } = useRomeMinute(initialToday, initialTime);
+  const router = useRouter();
   const [assignments, setAssignments] = useState(initial);
   const [availableSubjects, setAvailableSubjects] = useState(subjects);
   const [availableSites, setAvailableSites] = useState(sites);
@@ -84,7 +92,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
   const [draft, setDraft] = useState<AssignmentDraft | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ text: string } | null>(null);
+  const [error, setError] = useState<{ text: string; conflict?: boolean } | null>(null);
   const [notice, setNotice] = useState('');
   const inFlight = useRef(false);
   const fromLink = useRef(false);
@@ -122,7 +130,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
     fromLink.current = true;
     const choices = (identity.demo ? localVehicleSubjects(today) : subjects).filter(isSelectableVehicle);
     const vehicle = choices.find(subject => subject.id === requestedVehicle);
-    setDraft({ id: crypto.randomUUID(), vehicle_id: vehicle?.id ?? '', destination: '', periods: [createPeriod(today, today)],
+    setDraft({ id: crypto.randomUUID(), expected_updated_at: null, vehicle_id: vehicle?.id ?? '', destination: '', periods: [createPeriod(today, today)],
       createVehicle: Boolean(newVehicle) || choices.length === 0, vehicleDraft: null });
     if (requestedVehicle && !vehicle) setError({ text: choices.length
       ? 'Il veicolo collegato non è disponibile. Seleziona un altro veicolo.'
@@ -156,12 +164,20 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
     compareSubjects(a.vehicle, b.vehicle)), [availableSubjects, today]);
   const selectedVehicle = draft && !draft.createVehicle ? subjectMap.get(draft.vehicle_id) : undefined;
   const selectedMaintenance = selectedVehicle ? vehicleMaintenance(selectedVehicle) : null;
-  const conflictingPeriods = new Set(draft?.periods.filter(period => selectedVehicle && period.start_date && period.end_date &&
-    period.start_date <= period.end_date && overlapsVehicleMaintenance(selectedVehicle, [period])).map(period => period.key));
+  const previews = useMemo(() => {
+    const byPeriod = new Map<string, { periods: VehiclePeriod[]; message: string }>();
+    for (const period of draft?.periods ?? []) {
+      try { byPeriod.set(period.key, { periods: expandPeriod(period), message: '' }); }
+      catch (failure) { byPeriod.set(period.key, { periods: [], message: failure instanceof Error ? failure.message : 'Controlla il periodo.' }); }
+    }
+    return byPeriod;
+  }, [draft?.periods]);
+  const periodCount = [...previews.values()].reduce((total, value) => total + value.periods.length, 0);
+  const conflictingPeriods = new Set([...previews].filter(([, value]) => selectedVehicle && overlapsVehicleMaintenance(selectedVehicle, value.periods)).map(([key]) => key));
   const counts = { all: assignments.length, active: 0, scheduled: 0, past: 0 };
   const needle = query.trim().toLocaleLowerCase('it');
   const visible = assignments.filter(assignment => {
-    const status = vehicleAssignmentState(assignment, today);
+    const status = vehicleAssignmentState(assignment, today, time);
     counts[status]++;
     if (filter !== 'all' && filter !== status) return false;
     const vehicle = subjectMap.get(assignment.vehicle_id);
@@ -180,10 +196,10 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
     const siteId = assignment?.site_id;
     const assigneeId = assignment?.assignee_id;
     setDraft({
-      id: assignment?.id ?? crypto.randomUUID(),
+      id: assignment?.id ?? crypto.randomUUID(), expected_updated_at: assignment?.updated_at ?? null,
       vehicle_id: vehicles.some(vehicle => vehicle.id === assignment?.vehicle_id) ? assignment!.vehicle_id : '',
       destination: siteId && siteMap.has(siteId) ? `site:${siteId}` : assigneeId && assignees.some(person => person.id === assigneeId) ? assigneeId : '',
-      periods: assignment ? assignment.periods.map(period => createPeriod(period.start_date, period.end_date)) : [createPeriod(today, today)],
+      periods: assignment ? assignment.periods.map(period => createPeriod(period.start_date, period.end_date, period)) : [createPeriod(today, today)],
       createVehicle: vehicles.length === 0, vehicleDraft: null,
     });
   }
@@ -196,7 +212,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
     });
   }
 
-  function editPeriod(key: string, field: keyof VehiclePeriod, value: string) {
+  function editPeriod<K extends keyof PeriodDraft>(key: string, field: K, value: PeriodDraft[K]) {
     setDraft(current => current && { ...current, periods: current.periods.map(period => period.key === key ? { ...period, [field]: value } : period) });
   }
 
@@ -226,7 +242,8 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
 
   async function persist(action: VehicleAssignmentAction) {
     if (identity.demo) {
-      const saved = updateLocalVehicleAssignment(today, action);
+      const saved = navigator.locks ? await navigator.locks.request(vehicleAssignmentsKey, () => updateLocalVehicleAssignment(today, action))
+        : updateLocalVehicleAssignment(today, action);
       setAssignments(localVehicleAssignments(today));
       return saved;
     }
@@ -245,21 +262,21 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
     let storedVehicle = false;
     try {
       if (confirmRemove) {
-        await persist({ action: 'remove', id: draft.id });
+        await persist({ action: 'remove', id: draft.id, expected_updated_at: draft.expected_updated_at });
         setNotice('Assegnazione rimossa.');
         close();
         return;
       }
       const creating = draft.createVehicle ? draft.vehicleDraft : null;
       const siteId = draft.destination.startsWith('site:') ? draft.destination.slice(5) : null;
-      const action = validateVehicleAssignment({ action: 'save', id: draft.id,
+      const action = validateVehicleAssignment({ action: 'save', id: draft.id, expected_updated_at: draft.expected_updated_at,
         vehicle_id: creating?.id ?? draft.vehicle_id,
         assignee_id: siteId ? null : draft.destination, site_id: siteId,
-        periods: draft.periods.map(({ start_date, end_date }) => ({ start_date, end_date })) });
+        periods: draft.periods.flatMap(expandPeriod) });
       if (action.action !== 'save') return;
       if (selectedVehicle && overlapsVehicleMaintenance(selectedVehicle, action.periods)) throw new Error(maintenanceBookingError);
       const fresh = identity.demo ? localVehicleAssignments(today) : assignments;
-      if (hasVehicleConflict(action, fresh)) throw new Error('Il veicolo è già assegnato per almeno una delle date selezionate.');
+      if (hasVehicleConflict(action, fresh)) throw new Error('Il veicolo è già assegnato in almeno una delle fasce selezionate.');
       if (creating) {
         if (!creating.plate.trim() && !creating.serial_number.trim()) throw new Error('Inserisci la targa o la matricola del veicolo.');
         const record = validateOperation({ action: 'save', id: creating.id, kind: 'article', title: creating.name,
@@ -279,7 +296,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
       close();
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : 'Operazione non riuscita. Riprova.';
-      setError({ text: (storedVehicle ? 'Il veicolo è stato salvato in magazzino. ' : '') + message });
+      setError({ text: (storedVehicle ? 'Il veicolo è stato salvato in magazzino. ' : '') + message, conflict: failure instanceof VehicleAssignmentConflict });
     } finally { setBusy(false); inFlight.current = false; }
   }
 
@@ -309,7 +326,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
         const assignee = assignment.assignee_id ? subjectMap.get(assignment.assignee_id) : undefined;
         const site = assignment.site_id ? siteMap.get(assignment.site_id) : undefined;
         const group = assignee && assigneeGroups.find(item => item.value === vehicleAssigneeGroup(assignee));
-        const status = vehicleAssignmentState(assignment, today);
+        const status = vehicleAssignmentState(assignment, today, time);
         return <li key={assignment.id} className={styles.record}>
           <span className={styles.recordIcon}><Truck size={20}/></span>
           <div className={styles.details}>
@@ -319,7 +336,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
               : 'Cantiere non disponibile'
               : [assignee?.title ?? 'Assegnatario non disponibile', group?.singular].filter(Boolean).join(' · ')}</p>
             <ul className={styles.periodTags} aria-label="Periodi assegnati">
-              {assignment.periods.map(period => <li key={period.start_date}><CalendarDays size={14}/>{describePeriod(period)}</li>)}
+              {assignment.periods.map(period => <li key={vehiclePeriodStart(period)}><CalendarDays size={14}/>{describeVehiclePeriod(period)}</li>)}
             </ul>
           </div>
           <div className={styles.assignmentActions}>
@@ -349,7 +366,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
         <span className={`${styles.recordIcon} ${styles.maintenanceIcon}`}><Wrench size={19} aria-hidden="true"/></span>
         <div className={styles.details}>
           <strong>{describeVehicle(vehicle)}</strong>
-          <p>{describePeriod(period)}</p>
+          <p>{describeVehiclePeriod(period)}</p>
         </div>
         <div className={styles.assignmentActions}>
           <span className={`badge ${state === 'active' ? 'badge-paused' : state === 'scheduled' ? 'badge-planned' : ''}`}><i/>{stateLabels[state]}</span>
@@ -396,21 +413,26 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
               </div>
             </div>}
             <section className={styles.periods} aria-labelledby="vehicle-periods-title">
-              <div><h3 id="vehicle-periods-title">Periodi di utilizzo</h3><p className={styles.hint}>I giorni di inizio e fine sono inclusi.</p></div>
+              <div><h3 id="vehicle-periods-title">Periodi di utilizzo</h3><p className={styles.hint}>Orari locali italiani. Alla fine di una fascia il veicolo torna disponibile.</p></div>
               {selectedMaintenance && <div className={styles.maintenanceNotice}>
                 <Wrench size={18} aria-hidden="true"/>
                 <div><strong>Manutenzione · {stateLabels[vehicleMaintenanceState(selectedMaintenance, today)]}</strong>
-                  <p>{describePeriod(selectedMaintenance)}</p></div>
+                  <p>{describeVehiclePeriod(selectedMaintenance)}</p></div>
               </div>}
               <div role="status" className="sr-only">{conflictingPeriods.size > 0 && maintenanceBookingError}</div>
               {draft.periods.map((period, index) => {
                 const conflict = conflictingPeriods.has(period.key);
                 const conflictId = `vehicle-period-conflict-${period.key}`;
+                const preview = previews.get(period.key);
                 return <div key={period.key} className={`${styles.period} ${conflict ? styles.conflictingPeriod : ''}`}>
                   <header><strong>Periodo {index + 1}</strong>
                     {draft.periods.length > 1 && <button type="button" className="icon-button" aria-label={`Rimuovi periodo ${index + 1}`}
                       onClick={() => removePeriod(period.key, index)}><X size={17}/></button>}
                   </header>
+                  <label>Tipo di periodo<select value={period.mode} onChange={event => editPeriod(period.key, 'mode', event.target.value as PeriodDraft['mode'])}>
+                    <option value="day">Giornate intere</option><option value="continuous">Intervallo con orari</option>
+                    <option value="repeat">Fascia ripetuta</option>
+                  </select></label>
                   <div className={`form-pair ${styles.periodDates}`}>
                     <label>Data di inizio<input id={'vehicle-period-' + period.key} type="date" aria-label={`Data di inizio periodo ${index + 1}`} required value={period.start_date}
                       aria-invalid={conflict || undefined} aria-describedby={conflict ? conflictId : undefined}
@@ -419,21 +441,45 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
                       aria-invalid={conflict || undefined} aria-describedby={conflict ? conflictId : undefined}
                       onChange={event => editPeriod(period.key, 'end_date', event.target.value)}/></label>
                   </div>
+                  {period.mode !== 'day' && <div className={`form-pair ${styles.periodDates}`}>
+                    <label>Ora di inizio<input type="time" required value={period.start_time ?? ''} onChange={event => editPeriod(period.key, 'start_time', event.target.value)}/></label>
+                    <label>Ora di fine<input type="time" required value={period.end_time ?? ''} onChange={event => editPeriod(period.key, 'end_time', event.target.value)}/></label>
+                  </div>}
+                  {period.mode === 'repeat' && <>
+                    <fieldset className={styles.weekdays}><legend>Ripeti nei giorni</legend>
+                      {weekdays.map((label, weekday) => {
+                        const day = (weekday + 1) % 7;
+                        return <label key={day}><input type="checkbox" checked={period.weekdays.includes(day)} onChange={event =>
+                          editPeriod(period.key, 'weekdays', event.target.checked ? [...period.weekdays, day] : period.weekdays.filter(item => item !== day))}/>
+                          {label}</label>;
+                      })}
+                    </fieldset>
+                    {period.start_time && period.end_time && period.end_time < period.start_time && <p className={styles.hint}>La fascia termina il giorno seguente.</p>}
+                    {!!preview?.periods.length && <details><summary>Anteprima delle fasce ({preview.periods.length})</summary>
+                      <ul className={styles.occurrences}>{preview.periods.map(slot => <li key={vehiclePeriodStart(slot)}>{describeVehiclePeriod(slot)}</li>)}</ul>
+                    </details>}
+                  </>}
+                  {preview?.message && period.start_date && period.end_date && <p className={styles.hint}>{preview.message}</p>}
                   {conflict && <p id={conflictId} className={styles.conflictMessage}>Scegli date al di fuori della manutenzione.</p>}
                 </div>;
               })}
+              {periodCount > maxVehiclePeriods && <p role="alert" className={styles.conflictMessage}>Hai selezionato {periodCount} periodi. Il massimo è {maxVehiclePeriods}.</p>}
               <button type="button" className={`button secondary ${styles.alignStart}`} disabled={draft.periods.length >= maxVehiclePeriods}
                 onClick={addPeriod}><Plus size={16}/> Aggiungi periodo</button>
             </section>
           </>}
           {error && <p ref={errorRef} tabIndex={-1} className={`form-error ${styles.formAlert}`} role="alert">{error.text}</p>}
+          {error?.conflict && <button type="button" className="button secondary" onClick={() => {
+            close();
+            if (identity.demo) setAssignments(localVehicleAssignments(today)); else router.refresh();
+          }}>Scarta questa modifica e ricarica</button>}
         </fieldset>
         <footer className={`drawer-footer ${styles.drawerFooter}`}>
           {editing && !confirmRemove && <button type="button" className={`button secondary ${styles.remove}`} disabled={busy}
             onClick={() => { setError(null); setConfirmRemove(true); }}><Trash2 size={16}/> Rimuovi</button>}
           <button ref={cancelRemove} type="button" className="button secondary" disabled={busy} onClick={confirmRemove ? () => { setConfirmRemove(false); setError(null); } : close}>{confirmRemove ? 'Indietro' : 'Annulla'}</button>
           <button type="submit" className={`button ${confirmRemove ? styles.danger : 'primary'}`}
-            disabled={busy || (!confirmRemove && (!hasDestinations || conflictingPeriods.size > 0))}>
+            disabled={busy || (!confirmRemove && (!hasDestinations || periodCount > maxVehiclePeriods || conflictingPeriods.size > 0))}>
             {busy ? 'Attendi…' : confirmRemove ? 'Conferma rimozione' : 'Salva assegnazione'}</button>
         </footer>
       </form>

@@ -7,6 +7,7 @@ import { demoBusinessReportData } from '@/lib/business-reports-demo';
 import type { database } from '@/lib/backend';
 import type { Identity } from '@/lib/domain';
 import { ReportWorkspace } from './report-workspace';
+import { romeTime } from '@/lib/vehicle-periods';
 
 export async function BusinessReportSection({ identity, db, today, mode, query }: {
   identity: Identity; db: Awaited<ReturnType<typeof database>> | null; today: string;
@@ -33,6 +34,7 @@ export async function BusinessReportSection({ identity, db, today, mode, query }
   const initialAttendance = attendance?.state === 'ready'
     ? { state: 'ready' as const, report: buildAttendanceReport(attendance.data, filters, data.sites) }
     : attendance;
-  return <ReportWorkspace key={org} identity={identity} mode={mode} today={today} sites={data.sites}
-    filters={filters} initial={buildBusinessReport(data, filters, today)} initialAttendance={initialAttendance}/>;
+  const time = romeTime();
+  return <ReportWorkspace key={org} identity={identity} mode={mode} today={today} initialTime={time} sites={data.sites}
+    filters={filters} initial={buildBusinessReport(data, filters, today, time)} initialAttendance={initialAttendance}/>;
 }

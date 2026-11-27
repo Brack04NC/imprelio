@@ -21,12 +21,12 @@
   align-items: center;
   gap: 7px;
   color: var(--brand);
-  font-weight: 620;
+  font-weight: min(900, calc(620 + var(--reading-weight-increase, 0)));
 }
 
 .back:hover, .siteLink:hover { text-decoration: underline; }
 .heading > svg { color: var(--brand); }
-.heading h1 { font-size: clamp(23px, 3vw, 32px); line-height: 1.2; overflow-wrap: anywhere; }
+.heading h1 { font-size: clamp(1.4375rem, calc(3vw * var(--reading-size-scale, 1)), 2rem); line-height: 1.2; overflow-wrap: anywhere; }
 
 .grid {
   display: grid;
@@ -35,7 +35,7 @@
 }
 
 .panel { padding: clamp(13px, 2.5vw, 20px); }
-.panel h2 { font-size: 17px; }
+.panel h2 { font-size: 1.0625rem; }
 
 .fields {
   display: grid;
@@ -47,14 +47,14 @@
 .fields dt, .rowData small {
   margin-bottom: 3px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: .75rem;
 }
 
 .fields dd, .deadlines dd { margin: 0; overflow-wrap: anywhere; }
-.fields dd { font-weight: 610; }
-.fields .locationDate { margin-top: 3px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.fields dd { font-weight: min(900, calc(610 + var(--reading-weight-increase, 0))); }
+.fields .locationDate { margin-top: 3px; color: var(--muted); font-size: .75rem; font-weight: min(900, calc(400 + var(--reading-weight-increase, 0))); }
 .notes { grid-column: 1 / -1; }
-.notes dd { font-weight: 400; white-space: pre-wrap; }
+.notes dd { font-weight: min(900, calc(400 + var(--reading-weight-increase, 0))); white-space: pre-wrap; }
 
 .deadlines { margin: 7px 0 0; }
 .deadlines > div, .periods > li {
@@ -68,9 +68,9 @@
 }
 
 .deadlines > div:last-child, .periods > li:last-child { border-bottom: 0; padding-bottom: 0; }
-.deadlines dt { font-weight: 610; }
+.deadlines dt { font-weight: min(900, calc(610 + var(--reading-weight-increase, 0))); }
 .deadlines dd { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.deadlines time, .rowData > span { color: var(--muted); font-size: 13px; }
+.deadlines time, .rowData > span { color: var(--muted); font-size: .8125rem; }
 
 .badge, .maintenance {
   --tone-ink: #3e506b;
@@ -85,8 +85,8 @@
   min-height: 24px;
   padding: 3px 8px;
   border-radius: 20px;
-  font-size: 12px;
-  font-weight: 680;
+  font-size: .75rem;
+  font-weight: min(900, calc(680 + var(--reading-weight-increase, 0)));
   line-height: 1.25;
 }
 
@@ -105,14 +105,14 @@
   border-radius: 10px;
 }
 
-.maintenance p { margin-top: 3px; font-size: 13px; }
+.maintenance p { margin-top: 3px; font-size: .8125rem; }
 .periods { margin: 8px 0 0; list-style: none; padding: 0; }
 .rowData { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .rowData small { margin: 0; }
-.siteLink { width: fit-content; color: var(--brand); font-weight: 640; }
+.siteLink { width: fit-content; color: var(--brand); font-weight: min(900, calc(640 + var(--reading-weight-increase, 0))); }
 .empty { color: var(--muted); margin-top: 12px; }
 .history { margin-top: 14px; border-top: 1px solid var(--line); }
-.history summary { min-height: 44px; padding: 12px 0; font-weight: 620; }
+.history summary { min-height: 44px; padding: 12px 0; font-weight: min(900, calc(620 + var(--reading-weight-increase, 0))); }
 .history .periods { margin-top: 0; }
 
 @media (max-width: 760px) {

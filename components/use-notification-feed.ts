@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { romeDate, type Identity } from '@/lib/domain';
+import { urgentChangesEvent } from '@/lib/notification-changes';
 import type { NotificationFeed } from '@/lib/notifications';
 
 export function useNotificationFeed(identity: Identity, { enabled, includeHistory = false }: { enabled: boolean; includeHistory?: boolean }) {
@@ -62,6 +63,10 @@ export function useNotificationFeed(identity: Identity, { enabled, includeHistor
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible' && romeDate() !== day) visible();
     }, 30_000);
+    const changed = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === organization) visible();
+    };
+    window.addEventListener(urgentChangesEvent, changed);
     window.addEventListener('storage', storage);
     document.addEventListener('visibilitychange', visible);
     return () => {
@@ -70,9 +75,10 @@ export function useNotificationFeed(identity: Identity, { enabled, includeHistor
       request.current?.abort();
       request.current = null;
       window.removeEventListener('storage', storage);
+      window.removeEventListener(urgentChangesEvent, changed);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [enabled, identity.demo, refresh]);
+  }, [enabled, identity.demo, organization, refresh]);
 
   return { feed: snapshot?.scope === scope ? snapshot.feed : null, loading: enabled && loading, error, refresh };
 }

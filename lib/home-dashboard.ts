@@ -21,6 +21,7 @@ const widgetSchema = z.strictObject({
   target: z.uuid().nullable(),
   width: z.literal([1, 2]),
   height: z.literal([1, 2]),
+  mobileHeight: z.literal([1, 2]).optional(),
 });
 
 export type DashboardWidget = z.infer<typeof widgetSchema>;

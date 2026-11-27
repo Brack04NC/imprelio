@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { formatDate, type Identity } from '@/lib/domain';
 import { orgLink } from './shell';
 import { useNotificationFeed } from './use-notification-feed';
+import { useUrgentNotificationCount } from './use-urgent-notification-count';
 import { notificationPriorities } from './notification-priority';
 import tones from './notice-tones.module.css';
 import styles from './notification-bell.module.css';
@@ -17,6 +18,12 @@ export function NotificationBell({ identity }: { identity: Identity }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const id = useId();
   const { feed, loading, error, refresh } = useNotificationFeed(identity, { enabled: open });
+  const urgent = useUrgentNotificationCount(identity, feed);
+  const count = urgent?.count ?? 0;
+  const countDescription = count > 0
+    ? `${urgent?.partial ? 'Almeno ' : ''}${count} ${count === 1 ? 'avviso urgente' : 'avvisi urgenti'}`
+    : urgent === null ? 'Conteggio degli avvisi urgenti non disponibile'
+      : urgent?.partial ? 'Conteggio parziale degli avvisi urgenti' : urgent ? 'Nessun avviso urgente' : '';
 
   function close(restore = true) {
     dialog.current?.close();
@@ -42,7 +49,9 @@ export function NotificationBell({ identity }: { identity: Identity }) {
   const partial = Boolean(feed?.unavailable.length);
   const href = orgLink('/notifiche?vista=cronologia', identity);
   return <>
-    <button ref={trigger} type="button" className={`icon-button ${styles.trigger}`} aria-label="Notifiche" title="Notifiche"
+    <button ref={trigger} type="button" className={`icon-button ${styles.trigger}`} aria-label="Notifiche"
+      title={countDescription ? `Notifiche · ${countDescription}` : 'Notifiche'}
+      aria-describedby={countDescription ? id + '-count' : undefined}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={event => {
         const panel = dialog.current;
         if (!panel || panel.open) return;
@@ -52,7 +61,10 @@ export function NotificationBell({ identity }: { identity: Identity }) {
         panel.showModal();
         setOpen(true);
         closeButton.current?.focus();
-      }}><Bell size={20} aria-hidden="true"/></button>
+      }}><Bell size={20} aria-hidden="true"/>
+      {count > 0 && <span aria-hidden="true" className={`${styles.counter} ${tones.danger}`}>{count > 99 ? '99+' : count + (urgent?.partial ? '+' : '')}</span>}
+    </button>
+    {countDescription && <span className="sr-only" id={id + '-count'}>{countDescription}</span>}
     <dialog ref={dialog} id={id} aria-labelledby={id + '-title'} className={styles.dialog} data-notification-dialog=""
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target !== event.currentTarget) return;

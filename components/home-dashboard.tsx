@@ -23,12 +23,14 @@ const icons = {
 } satisfies Record<DashboardWidgetKind, typeof CalendarDays>;
 const kinds = Object.keys(icons) as DashboardWidgetKind[];
 const defaultLayout = () => [...defaultDashboardWidgets];
-type Dimensions = Pick<DashboardWidget, 'width' | 'height'>;
+type Dimensions = Partial<Pick<DashboardWidget, 'width' | 'height' | 'mobileHeight'>>;
+const singleColumn = '(max-width: 780px)';
 
 export function HomeDashboard({ identity, today: serverToday, initial }: { identity: Identity; today: string; initial: DashboardData }) {
   const key = dashboardStorageKey(identity);
   const today = useRomeToday(serverToday, identity.demo);
   const [widgets, setWidgets] = useState(defaultLayout);
+  const [mobile, setMobile] = useState(false);
   const [data, setData] = useState(initial);
   const [customizing, setCustomizing] = useState(false);
   const [focused, setFocused] = useState<string | null>(null);
@@ -43,6 +45,14 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
   const dialogTrigger = useRef<HTMLButtonElement>(null);
   const selected = widgets.find(widget => widget.id === focused);
   const modified = JSON.stringify(widgets) !== JSON.stringify(defaultDashboardWidgets);
+
+  useEffect(() => {
+    const viewport = window.matchMedia(singleColumn);
+    const change = () => setMobile(viewport.matches);
+    change();
+    viewport.addEventListener('change', change);
+    return () => viewport.removeEventListener('change', change);
+  }, []);
 
   useEffect(() => {
     function load() {
@@ -158,8 +168,9 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
     const title = dashboardWidgetLabels[widget.kind];
     const Icon = icons[widget.kind];
     const titleId = `imprelio-widget-title-${widget.id}`;
+    const previewHeight = mobile ? widget.mobileHeight ?? 2 : widget.height;
     return <section className={`panel ${styles.card}`} data-widget-kind={widget.kind} data-width={widget.width} data-height={widget.height}
-      data-expanded={expanded || undefined} aria-labelledby={titleId} key={widget.id}>
+      data-mobile-height={widget.mobileHeight ?? 'auto'} data-expanded={expanded || undefined} aria-labelledby={titleId} key={widget.id}>
       <header className={styles.cardHeader}>
         <span className={styles.cardIcon}><Icon size={20} aria-hidden="true"/></span>
         <h2 id={titleId} ref={expanded ? focusTitle : undefined} tabIndex={expanded ? -1 : undefined}>{title}</h2>
@@ -177,10 +188,11 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
             aria-label={`Espandi ${title}`} onClick={() => expand(widget)}><Maximize2 size={18} aria-hidden="true"/></button>}
         </div>}
       </header>
-      <div className={styles.widgetBody}><HomeDashboardWidget widget={expanded ? { ...widget, width: 2, height: 2 } : widget}
+      <div className={styles.widgetBody}><HomeDashboardWidget widget={expanded ? { ...widget, width: 2, height: 2 } : { ...widget, height: previewHeight }}
         data={data} identity={identity} today={today}/></div>
       {customizing && !expanded && <footer className={styles.cardFooter}>
-        <span>{widget.width === 2 ? 'Largo' : 'Metà larghezza'} · {widget.height === 2 ? 'Alto' : 'Altezza standard'}</span>
+        <span>{mobile ? (widget.mobileHeight === 2 ? 'Altezza doppia' : widget.mobileHeight === 1 ? 'Altezza standard' : 'Altezza automatica')
+          : `${widget.width === 2 ? 'Largo' : 'Metà larghezza'} · ${widget.height === 2 ? 'Alto' : 'Altezza standard'}`}</span>
         <ResizeGrip title={title} widget={widget} onOpen={trigger => openEditor(widget, trigger)} onResize={size => {
           saveLayout(widgets.map(item => item.id === widget.id ? { ...item, ...size } : item), `Dimensioni di ${title} aggiornate.`);
         }}/>
@@ -242,13 +254,15 @@ function WidgetEditor({ widget, data, onSave, onClose, onRemove }: { widget: Das
   const [target, setTarget] = useState(widget?.target ?? '');
   const [width, setWidth] = useState<DashboardWidget['width']>(widget?.width ?? 1);
   const [height, setHeight] = useState<DashboardWidget['height']>(widget?.height ?? 1);
+  const [mobileHeight, setMobileHeight] = useState<DashboardWidget['mobileHeight']>(widget?.mobileHeight);
   const targetLabel = dashboardTargetLabel(kind);
   const options = dashboardTargetOptions(kind, data);
   const missing = Boolean(target && !options.some(option => option.value === target));
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onSave({ id: widget?.id ?? crypto.randomUUID(), kind, target: targetLabel && target ? target : null, width, height });
+    onSave({ id: widget?.id ?? crypto.randomUUID(), kind, target: targetLabel && target ? target : null, width, height,
+      ...(mobileHeight && { mobileHeight }) });
   }
 
   return <Drawer title={widget ? 'Configura widget' : 'Aggiungi widget'} onClose={onClose}>
@@ -262,15 +276,20 @@ function WidgetEditor({ widget, data, onSave, onClose, onRemove }: { widget: Das
           {missing && <option value={target}>Elemento non disponibile</option>}
           {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select></label>}
-        <div className={`form-pair ${styles.dimensions}`}>
+        <fieldset className={styles.desktopDimensions}><legend>Su desktop</legend><div className={`form-pair ${styles.dimensions}`}>
           <label>Larghezza<select value={width} onChange={event => setWidth(event.target.value === '2' ? 2 : 1)}>
             <option value="1">Metà larghezza</option><option value="2">Tutta larghezza</option>
           </select></label>
           <label>Altezza<select value={height} onChange={event => setHeight(event.target.value === '2' ? 2 : 1)}>
             <option value="1">Standard</option><option value="2">Doppia</option>
           </select></label>
-        </div>
-        <p className={styles.editorHint}>Su schermi piccoli i widget occupano tutta la larghezza.</p>
+        </div></fieldset>
+        <label>Altezza su telefono<select value={mobileHeight ?? 'auto'} onChange={event => {
+          const value = event.target.value;
+          setMobileHeight(value === 'auto' ? undefined : value === '2' ? 2 : 1);
+        }}>
+          <option value="auto">Automatica in base al contenuto</option><option value="1">Standard</option><option value="2">Doppia</option>
+        </select></label>
       </fieldset>
       <footer className={`drawer-footer ${styles.editorFooter}`}>
         {onRemove && <button type="button" className={`button secondary ${styles.remove}`} onClick={onRemove}><Trash2 size={16} aria-hidden="true"/> Rimuovi widget</button>}
@@ -301,8 +320,12 @@ function ResizeGrip({ title, widget, onOpen, onResize }: { title: string; widget
     const threshold = 38;
     moved.current = Math.abs(dx) >= threshold || Math.abs(dy) >= threshold;
     if (!moved.current) return;
-    const columns = window.matchMedia('(min-width: 781px)').matches;
-    const width = columns && Math.abs(dx) >= threshold ? dx > 0 ? 2 : 1 : widget.width;
+    if (window.matchMedia(singleColumn).matches) {
+      const mobileHeight = dy > 0 ? 2 : 1;
+      if (Math.abs(dy) >= threshold && widget.mobileHeight !== mobileHeight) onResize({ mobileHeight });
+      return;
+    }
+    const width = Math.abs(dx) >= threshold ? dx > 0 ? 2 : 1 : widget.width;
     const height = Math.abs(dy) >= threshold ? dy > 0 ? 2 : 1 : widget.height;
     if (width !== widget.width || height !== widget.height) onResize({ width, height });
   }

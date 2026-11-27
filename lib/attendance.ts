@@ -27,6 +27,14 @@ const actionSchema = z.discriminatedUnion('action', [
 export const attendanceEntrySchema = z.object({ ...fields, updated_at: z.iso.datetime({ offset: true }) });
 export type AttendanceEntry = z.infer<typeof attendanceEntrySchema>;
 export type AttendanceAction = z.infer<typeof actionSchema>;
+export type AttendanceSave = Extract<AttendanceAction, { action: 'save' }>;
+export type AttendanceBatch = { action: 'create_batch'; entries: AttendanceSave[] };
+export type AttendanceMutation = AttendanceAction | AttendanceBatch;
+
+export const maxAttendanceBatchEntries = 400;
+const batchSchema = z.strictObject({
+  action: z.literal('create_batch'), entries: z.array(z.unknown()).min(1).max(maxAttendanceBatchEntries),
+});
 
 export const attendanceOverlapError = 'Questa persona ha già una registrazione che si sovrappone alla fascia scelta.';
 
@@ -52,7 +60,29 @@ export function validateAttendanceAction(raw: unknown): AttendanceAction {
   return entry;
 }
 
-export function attendanceOverlaps(first: AttendanceEntry | (AttendanceAction & { action: 'save' }), second: AttendanceEntry) {
+export function validateAttendanceBatch(raw: unknown): AttendanceBatch {
+  const result = batchSchema.safeParse(raw);
+  if (!result.success) throw new Error(`Inserisci da 1 a ${maxAttendanceBatchEntries} registrazioni per salvataggio.`);
+  const ids = new Set<string>();
+  const entries = result.data.entries.map(candidate => {
+    const entry = validateAttendanceAction(candidate);
+    if (entry.action !== 'save') throw new Error('Il salvataggio multiplo accetta solo nuove registrazioni.');
+    const id = entry.id.toLowerCase();
+    if (ids.has(id)) throw new Error('Lo stesso identificativo di registrazione compare più volte.');
+    ids.add(id);
+    return { ...entry, id, person_id: entry.person_id.toLowerCase(), site_id: entry.site_id?.toLowerCase() ?? null };
+  });
+  const chronological = [...entries].sort((a, b) => a.person_id.localeCompare(b.person_id)
+    || a.work_date.localeCompare(b.work_date) || (a.start_time ?? '').localeCompare(b.start_time ?? ''));
+  if (chronological.some((entry, index) => index > 0 && attendanceOverlaps(chronological[index - 1], entry))) {
+    throw new Error('Le fasce inserite per la stessa persona e lo stesso giorno si sovrappongono.');
+  }
+  return { action: 'create_batch', entries };
+}
+
+type AttendanceSlot = Pick<AttendanceEntry, 'id' | 'person_id' | 'work_date' | 'start_time' | 'end_time'>;
+
+export function attendanceOverlaps(first: AttendanceSlot, second: AttendanceSlot) {
   if (first.id === second.id || first.person_id !== second.person_id || first.work_date !== second.work_date) return false;
   if (first.start_time === null || first.end_time === null || second.start_time === null || second.end_time === null) return true;
   return first.start_time < second.end_time && second.start_time < first.end_time;

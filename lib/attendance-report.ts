@@ -25,7 +25,7 @@ function registerAbsence(tally: Absence, minutes: number | null) {
   }
 }
 
-function workPlace(entry: AttendanceEntry, sites: ReadonlyMap<string, string>) {
+export function attendanceReportPlace(entry: AttendanceEntry, sites: ReadonlyMap<string, string>) {
   if (entry.workplace === 'site') return {
     key: `site:${entry.site_id ?? ''}`,
     label: entry.site_id ? sites.get(entry.site_id) || 'Cantiere non disponibile' : 'Cantiere non specificato',
@@ -70,7 +70,7 @@ export function buildAttendanceReport(data: AttendanceReportData, filters: Repor
     }
     if (minutes === null) continue;
 
-    const place = workPlace(entry, siteNames);
+    const place = attendanceReportPlace(entry, siteNames);
     const samePlace = placeRows.get(place.key) ?? { ...place, ...emptyPresence() };
     placeRows.set(place.key, samePlace);
     samePlace.workMinutes += minutes;

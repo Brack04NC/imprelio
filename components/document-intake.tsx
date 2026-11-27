@@ -14,6 +14,7 @@ import type { SiteOption } from '@/lib/operation-types';
 import { demoSiteOptions } from '@/lib/operations-demo';
 import { demoTrashKey } from '@/lib/trash-storage';
 import type { TrashAction } from '@/lib/trash';
+import { useArchiveFileActions } from './archive-file-actions';
 import { Drawer } from './editor';
 import { ContextActions, type ContextAction } from './context-actions';
 import { Shell } from './shell';
@@ -95,10 +96,12 @@ function DocumentRow({ entry, identity, site, showDetails, remove }: { entry: Do
   remove: (entry: DocumentEntry, trigger: HTMLElement | null) => void;
 }) {
   const original = useRef<HTMLAnchorElement | HTMLButtonElement | null>(null);
+  const fileActions = useArchiveFileActions(identity, entry, () => readDemoDocument(entry));
   const activeTrigger = () => document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const actions: ContextAction[] = [
     { label: 'Dati del documento', icon: FileText, onSelect: () => showDetails(entry, activeTrigger()) },
     { label: 'Apri file originale', icon: ArrowUpRight, onSelect: () => original.current?.click() },
+    ...fileActions.actions,
     { label: 'Elimina documento', icon: Trash2, tone: 'danger', onSelect: () => remove(entry, activeTrigger()) },
   ];
   const { fields, status } = entry.extraction;
@@ -128,11 +131,14 @@ function DocumentRow({ entry, identity, site, showDetails, remove }: { entry: Do
         <Trash2 size={17} aria-hidden="true"/>
       </button>
       {trigger}
+      {fileActions.printFeedback}
     </div>
+    {fileActions.shareDialog}
   </li>}</ContextActions>;
 }
 
 function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEntry; identity: Identity; site?: SiteOption; onClose: () => void }) {
+  const fileActions = useArchiveFileActions(identity, entry, () => readDemoDocument(entry));
   const { fields, status } = entry.extraction;
   const values = [
     ['Tipo di documento', documentKindLabels[entry.kind]], ['Numero', fields.number], ['Data documento', fields.date && formatDate(fields.date, dateFormat)],
@@ -140,7 +146,7 @@ function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEn
     ['Cantiere', site?.name ?? (entry.site_id ? 'Cantiere non disponibile' : '')],
     ['Importato il', formatDate(romeDate(new Date(entry.created_at)), dateFormat)],
   ];
-  return <Drawer title="Dati del documento" onClose={onClose}>
+  return <><Drawer title="Dati del documento" onClose={onClose}>
     <div className={`drawer-fields ${styles.details}`}>
       <div className={styles.detailsTitle}><ExtractedStatus status={status}/><h3>{documentTitle(entry)}</h3></div>
       <dl className={styles.facts}>{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
@@ -148,14 +154,17 @@ function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEn
         <span className={styles.attachmentIcon}><DocumentIcon pdf={entry.mime_type === 'application/pdf'}/></span>
         <div><strong>{entry.file_name}</strong><small>{formatSize(entry.size_bytes)}</small></div>
         <OpenOriginal identity={identity} entry={entry}/>
+        {fileActions.printControl}
+        {fileActions.shareControl}
       </div>
+      {fileActions.printFeedback}
       <details className={styles.transcript}>
         <summary>Testo riconosciuto</summary>
         <p>{fields.text || 'Nessun testo disponibile.'}</p>
       </details>
     </div>
     <footer className="drawer-footer"><button type="button" className="button secondary" onClick={onClose}>Chiudi dettagli</button></footer>
-  </Drawer>;
+  </Drawer>{fileActions.shareDialog}</>;
 }
 
 export function DocumentIntake({ identity, sites, initialKind, initialSite, initialImport = false }: {

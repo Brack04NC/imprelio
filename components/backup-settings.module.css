@@ -1,0 +1,13 @@
+.panel { display: grid; justify-items: start; gap: 12px; padding: clamp(16px, 2.4vw, 23px); min-width: 0; }
+.intro { display: flex; gap: 12px; align-items: flex-start; }
+.intro > div { min-width: 0; }
+.intro h2 { font-size: 1.125rem; letter-spacing: -.025em; }
+.intro p, .info { color: var(--muted); line-height: 1.45; }
+.intro p { margin-top: 4px; }
+.icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 9px; background: #e9effd; color: var(--brand); }
+.info, .status { font-size: .8125rem; }
+.status:empty { position: absolute; }
+.status:not(:empty) { color: var(--brand); font-weight: min(900, calc(630 + var(--reading-weight-increase, 0))); }
+.spinner { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }

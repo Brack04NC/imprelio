@@ -41,7 +41,7 @@ function apiUrl(organization: string, params?: Record<string, string>) {
   return '/api/archivio-documenti?' + new URLSearchParams({ azienda: organization, ...params });
 }
 
-export function documentOpenHref(organization: string, entry: DocumentEntry) {
+export function documentOpenHref(organization: string, entry: Pick<DocumentEntry, 'id' | 'source'>) {
   return apiUrl(organization, { id: entry.id, source: entry.source });
 }
 
@@ -171,7 +171,7 @@ export async function saveImportedDocument(identity: Identity, upload: DocumentU
   return entry;
 }
 
-export async function readDemoDocument(entry: DocumentEntry): Promise<Blob> {
+export async function readDemoDocument(entry: Pick<DocumentEntry, 'id' | 'source' | 'site_id'>): Promise<Blob> {
   if (entry.source === 'estimate-pdf') {
     if (entry.site_id && isDemoTombstoned('site', entry.site_id)) throw new DocumentIntakeError('Il cantiere non è disponibile.');
     const { blob } = await readDemoEstimatePdfBlob(entry.id);

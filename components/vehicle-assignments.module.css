@@ -10,15 +10,15 @@
 .assignmentActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .recordIcon { display: grid; place-items: center; width: 42px; height: 42px; color: var(--brand); background: #eaf0fd; border-radius: 10px; }
 .details { min-width: 0; overflow-wrap: anywhere; }
-.details strong { display: block; margin: 1px 0 5px; font-size: 15px; }
+.details strong { display: block; margin: 1px 0 5px; font-size: .9375rem; }
 .details p { margin: 0; color: var(--muted); }
 .siteLink { color: var(--brand); text-decoration: underline; text-underline-offset: 2px; }
 .periodTags { list-style: none; padding: 0; margin: 9px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.periodTags li { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); font-size: 12px; }
+.periodTags li { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); font-size: .75rem; }
 .periodTags svg { flex: none; }
 .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
 .pagination span, .hint { color: var(--muted); }
-.hint { font-size: 13px; line-height: 1.5; margin: 0; }
+.hint { font-size: .8125rem; line-height: 1.5; margin: 0; }
 .maintenancePanel { margin-bottom: 24px; scroll-margin-block-start: 16px; }
 .maintenanceIcon { color: #8a4313; background: #fff1df; }
 .prerequisite { display: grid; justify-items: start; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #f9fbff; }
@@ -28,10 +28,10 @@
 .periods h3 { margin: 0 0 3px; }
 .maintenanceNotice { display: flex; align-items: start; gap: 9px; padding: 10px 12px; border: 1px solid #ecd8b9; border-radius: 9px; color: #77400d; background: #fff7e8; }
 .maintenanceNotice svg { flex: none; margin-top: 2px; }
-.maintenanceNotice p { margin: 3px 0 0; font-size: 13px; }
+.maintenanceNotice p { margin: 3px 0 0; font-size: .8125rem; }
 .period { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 12px; background: #f9fbff; }
 .conflictingPeriod { border-color: #bf6962; }
-.conflictMessage { margin: 8px 0 0; color: #8b2a24; font-size: 13px; line-height: 1.4; }
+.conflictMessage { margin: 8px 0 0; color: #8b2a24; font-size: .8125rem; line-height: 1.4; }
 .period header { min-height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 5px; }
 .periodDates label { min-width: 0; }
 .alignStart { justify-self: start; }
@@ -51,3 +51,8 @@
 @media (max-width: 360px) {
   .periodDates { grid-template-columns: 1fr; }
 }
+.weekdays { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem .9rem; }
+.weekdays legend { margin-bottom: .35rem; font-weight: min(900, calc(600 + var(--reading-weight-increase, 0))); }
+.weekdays label { display: inline-flex; flex-direction: row; align-items: center; gap: .35rem; min-height: 36px; }
+.weekdays input[type=checkbox] { inline-size: 1rem; block-size: 1rem; min-height: 0; margin: 0; }
+.occurrences { max-height: 12rem; overflow-y: auto; padding-inline-start: 1.3rem; }

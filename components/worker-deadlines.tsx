@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyUrgentChanges } from '@/lib/notification-changes';
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -117,6 +118,7 @@ export function WorkerDeadlines({ identity, today: initialToday, worker, initial
 
   async function persist(action: WorkerDeadlineAction) {
     const saved = identity.demo ? writeLocalWorkerDeadline(today, action) : await saveCloud(identity, action);
+    notifyUrgentChanges(identity.org.id);
     setSnapshot(current => ({ ...current, entries: [saved, ...current.entries.filter(entry => entry.id !== saved.id)] }));
     close();
     setNotice(({ save: 'Scadenza salvata.', archive: 'Scadenza archiviata.', restore: 'Scadenza ripristinata.' })[action.action]);

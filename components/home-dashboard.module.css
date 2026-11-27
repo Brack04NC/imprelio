@@ -8,7 +8,7 @@
 }
 
 .heading h1 {
-  font-size: clamp(29px, 3vw, 40px);
+  font-size: clamp(1.8125rem, calc(3vw * var(--reading-size-scale, 1)), 2.5rem);
   letter-spacing: -.045em;
   line-height: 1.12;
 }
@@ -19,7 +19,7 @@
   gap: 7px;
   margin-top: 9px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: .8125rem;
   line-height: 1.4;
 }
 
@@ -56,8 +56,8 @@
 
 .cardHeader h2 {
   min-width: 0;
-  font-size: 17px;
-  font-weight: 720;
+  font-size: 1.0625rem;
+  font-weight: min(900, calc(720 + var(--reading-weight-increase, 0)));
   letter-spacing: -.025em;
   line-height: 1.2;
   overflow-wrap: anywhere;
@@ -102,8 +102,8 @@
   border-radius: 0 0 var(--radius) var(--radius);
   color: var(--muted);
   background: #f7f9fd;
-  font-size: 12px;
-  font-weight: 560;
+  font-size: .75rem;
+  font-weight: min(900, calc(560 + var(--reading-weight-increase, 0)));
   line-height: 1.35;
 }
 
@@ -112,17 +112,23 @@
 .focusView .card { min-height: min(620px, calc(100dvh - 160px)); }
 .focusView .widgetBody { overflow: visible; }
 .empty { min-height: 240px; display: grid; place-content: center; justify-items: center; gap: 11px; padding: 22px; text-align: center; }
-.empty h2 { font-size: 18px; }
+.empty h2 { font-size: 1.125rem; }
 .empty p, .empty svg { color: var(--muted); }
 .notice { margin-bottom: 14px; padding: 11px 14px; color: #654415; background: #fff3df; border-radius: 8px; line-height: 1.45; }
-.editorHint, .resetCopy { color: var(--muted); line-height: 1.5; font-size: 13px; }
+.resetCopy { color: var(--muted); line-height: 1.5; font-size: .8125rem; }
+.desktopDimensions { border: 0; margin: 0; padding: 0; min-width: 0; }
+.desktopDimensions legend { padding: 0; margin-bottom: 8px; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .editorFooter { flex-wrap: wrap; }
 .remove { color: #8b2a24; margin-inline-end: auto; }
 .remove:hover { background: #fff4f1 !important; border-color: #f0cbc6 !important; }
 
 @media (max-width: 780px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 325px; gap: 13px; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; gap: 13px; }
+  .card[data-height='2'] { grid-row: auto; }
   .card[data-width='2'] { grid-column: auto; }
+  .grid .card[data-mobile-height='1'] { height: 325px; }
+  .grid .card[data-mobile-height='2'] { height: 663px; }
+  .card[data-mobile-height='auto'] .widgetBody { flex: auto; overflow: visible; }
   .cardHeader { min-height: 62px; padding: 7px 9px; }
   .widgetBody { padding-top: 12px; }
   .heading { margin-bottom: 17px; }
@@ -130,7 +136,7 @@
 
 @media (max-width: 375px) {
   .cardHeader { gap: 7px; }
-  .cardHeader h2 { font-size: 16px; }
+  .cardHeader h2 { font-size: 1rem; }
   .cardIcon { width: 32px; height: 32px; }
   .cardIcon svg { width: 17px; }
   .dimensions { grid-template-columns: minmax(0, 1fr); }

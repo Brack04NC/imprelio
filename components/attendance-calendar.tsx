@@ -3,10 +3,12 @@
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type KeyboardEvent } from 'react';
-import { attendanceKindLabels, attendancePlaceLabels, validateAttendanceAction, type AttendanceAction, type AttendanceEntry, type AttendancePerson } from '@/lib/attendance';
-import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance } from '@/lib/attendance-demo';
+import { attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
+  type AttendanceAction, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
+import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance, writeLocalAttendanceBatch } from '@/lib/attendance-demo';
+import { timesheetHref } from '@/lib/attendance-timesheet';
 import { calendarDays, calendarLabel, shiftCalendar } from '@/lib/calendar';
 import { demoKey } from '@/lib/demo';
 import { demoTrashKey } from '@/lib/trash-storage';
@@ -25,7 +27,7 @@ const arrowOffsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, Arr
 
 type EditorSelection = { date: string; entry?: AttendanceEntry };
 type AttendanceData = { month: string; entries: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
-type CalendarProps = { identity: Identity; today: string; month: string; person: string; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
+type CalendarProps = { identity: Identity; today: string; month: string; person: string; initialDay?: string; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
 
 function monthLink(identity: Identity, month: string, person: string) {
   const params = new URLSearchParams({ mese: month });
@@ -41,19 +43,32 @@ function registrationCount(count: number) {
   return count === 1 ? '1 registrazione' : `${count} registrazioni`;
 }
 
+function AttendanceBadge({ kind }: { kind: AttendanceEntry['kind'] }) {
+  return <span className={`badge ${kind === 'work' ? 'badge-active' : 'badge-paused'}`}>{attendanceKindLabels[kind]}</span>;
+}
+
 function readDemo(today: string, month: string): AttendanceData {
   return { month, entries: localAttendance(today, month), people: localAttendancePeople(today), sites: demoSiteOptions(today, true) };
 }
 
-async function saveCloud(identity: Identity, action: AttendanceAction) {
+async function saveCloud(identity: Identity, action: AttendanceMutation, people: Map<string, AttendancePerson>): Promise<AttendanceEntry[]> {
   const response = await fetch('/api/presenze?' + new URLSearchParams({ azienda: identity.org.id }), {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
   });
-  const result = await response.json().catch(() => null) as { entry?: AttendanceEntry | null; error?: string } | null;
+  const result = await response.json().catch(() => null) as { entry?: AttendanceEntry | null; entries?: AttendanceEntry[]; error?: string; entry_id?: string } | null;
   if (!response.ok || !result || (action.action === 'save' && !result.entry)) {
-    throw new Error(result?.error || 'Operazione non riuscita. Riprova.');
+    const row = action.action === 'create_batch' ? action.entries.find(entry => entry.id === result?.entry_id) : undefined;
+    const name = row && people.get(row.person_id)?.name;
+    throw new Error((name ? name + ' · ' : '') + (result?.error || 'Operazione non riuscita. Riprova.'));
   }
-  return result.entry ?? null;
+  if (action.action === 'create_batch') {
+    const ids = new Set(result.entries?.map(entry => entry.id));
+    if (!result.entries || result.entries.length !== action.entries.length || !action.entries.every(entry => ids.has(entry.id))) {
+      throw new Error('Conferma del salvataggio incompleta. Riprova con gli stessi dati.');
+    }
+    return result.entries;
+  }
+  return result.entry ? [result.entry] : [];
 }
 
 function PersonOptions({ people }: { people: AttendancePerson[] }) {
@@ -65,7 +80,7 @@ function PersonOptions({ people }: { people: AttendancePerson[] }) {
   });
 }
 
-export function AttendanceCalendar({ identity, today: initialToday, month, person, initial, people, sites }: CalendarProps) {
+export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay = '', initial, people, sites }: CalendarProps) {
   const today = useRomeToday(initialToday);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -73,7 +88,7 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const [snapshot, setData] = useState(fallback);
   const data = snapshot.month === month ? snapshot : fallback;
   const defaultDay = today.startsWith(month) ? today : month + '-01';
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(initialDay);
   const [editor, setEditor] = useState<EditorSelection | null>(null);
   const [notice, setNotice] = useState('');
   const [syncError, setSyncError] = useState('');
@@ -114,7 +129,8 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const peopleById = useMemo(() => new Map(orderedPeople.map(item => [item.id, item])), [orderedPeople]);
   const siteById = useMemo(() => new Map(data.sites.map(item => [item.id, item])), [data.sites]);
   const onlyPerson = peopleById.get(person);
-  const availablePeople = orderedPeople.filter(item => !item.archived && (!person || item.id === person));
+  const availablePeople = orderedPeople.filter(item => !item.archived);
+  const canCreate = person ? onlyPerson && !onlyPerson.archived : availablePeople.length > 0;
   const entriesByDay = useMemo(() => {
     const result = new Map<string, AttendanceEntry[]>();
     for (const entry of data.entries) {
@@ -125,8 +141,22 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     }
     return result;
   }, [data.entries, person]);
-  const selectedEntries = [...(entriesByDay.get(date) ?? [])].sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? '') ||
-    (peopleById.get(a.person_id)?.name ?? '').localeCompare(peopleById.get(b.person_id)?.name ?? '', 'it') || a.id.localeCompare(b.id));
+  const selectedEntries = entriesByDay.get(date) ?? [];
+  const personGroups = useMemo(() => {
+    const groups = new Map<string, AttendanceEntry[]>();
+    for (const entry of entriesByDay.get(date) ?? []) {
+      const entries = groups.get(entry.person_id);
+      if (entries) entries.push(entry);
+      else groups.set(entry.person_id, [entry]);
+    }
+    return Array.from(groups, ([personId, entries]) => {
+      const participant = peopleById.get(personId);
+      return {
+        personId, participant, name: participant?.name ?? 'Persona non disponibile',
+        entries: entries.sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? '') || a.id.localeCompare(b.id)),
+      };
+    }).sort((a, b) => a.name.localeCompare(b.name, 'it') || a.personId.localeCompare(b.personId));
+  }, [date, entriesByDay, peopleById]);
 
   function chooseDate(day: string, revealDetails: boolean) {
     setSelected(day);
@@ -163,15 +193,26 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     });
   }
 
-  async function save(action: AttendanceAction) {
-    const entry = identity.demo ? writeLocalAttendance(today, action) : await saveCloud(identity, action);
-    setData(current => ({ ...current, entries: [...current.entries.filter(item => item.id !== action.id),
-      ...(entry && entry.work_date.startsWith(month) ? [entry] : [])] }));
+  async function save(action: AttendanceMutation) {
+    let saved: AttendanceEntry[];
+    if (!identity.demo) saved = await saveCloud(identity, action, peopleById);
+    else if (action.action === 'create_batch') saved = writeLocalAttendanceBatch(today, action);
+    else {
+      const entry = writeLocalAttendance(today, action);
+      saved = entry ? [entry] : [];
+    }
+    const replaced = new Set(action.action === 'remove' ? [action.id] : saved.map(entry => entry.id));
+    setData(current => ({ ...current, entries: [...current.entries.filter(item => !replaced.has(item.id)),
+      ...saved.filter(entry => entry.work_date.startsWith(month))] }));
     closeEditor();
-    if (entry && !entry.work_date.startsWith(month)) goTo(entry.work_date.slice(0, 7), person);
+    const date = saved[0]?.work_date;
+    if (date && !date.startsWith(month)) goTo(date.slice(0, 7), person);
     else if (!identity.demo) router.refresh();
-    if (entry) setSelected(entry.work_date);
-    setNotice(entry ? 'Registrazione salvata.' : 'Registrazione rimossa.');
+    if (date) setSelected(date);
+    const visible = person ? saved.filter(entry => entry.person_id === person).length : saved.length;
+    let message = action.action === 'remove' ? 'Registrazione rimossa.' : saved.length === 1 ? 'Registrazione salvata.' : `${saved.length} registrazioni salvate.`;
+    if (visible < saved.length) message += ` Con il filtro attivo ne vedi ${visible} di ${saved.length}.`;
+    setNotice(message);
   }
 
   return <>
@@ -181,7 +222,12 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     <div className="page-header"><div>
       <h1>Presenze</h1>
       <p>{onlyPerson ? <>{onlyPerson.name}{onlyPerson.archived && ' · Profilo archiviato'}</> : 'Registra presenze e assenze di dipendenti e operai.'}</p>
-    </div></div>
+    </div>
+      <Link className="button secondary" prefetch={false}
+        href={orgLink(timesheetHref({ period: 'mese', date, person, place: '' }), identity)}>
+        <FileSpreadsheet size={16} aria-hidden="true"/> Esporta o stampa presenze
+      </Link>
+    </div>
     {syncError && <p className="form-error" role="alert">{syncError}</p>}
     <div className={styles.workspace} aria-busy={pending || undefined}>
       <section className={`panel ${styles.calendar}`} aria-labelledby="attendance-month-title">
@@ -238,48 +284,206 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
         <header className={styles.detailHeader}>
           <div><h2 id="attendance-day-title">{formatDate(date, dayOptions)}</h2>
             <p>{registrationCount(selectedEntries.length)}</p></div>
-          {availablePeople.length > 0 && <button type="button" className="button primary" disabled={Boolean(syncError)} onClick={() => openEditor()}><Plus size={17}/> Nuova registrazione</button>}
+          {canCreate && <button type="button" className="button primary" disabled={Boolean(syncError)} onClick={() => openEditor()}><Plus size={17}/> Nuova registrazione</button>}
         </header>
         <StatusToast text={notice} onClose={() => setNotice('')}/>
-        {selectedEntries.length ? <ul className={styles.entries}>{selectedEntries.map(entry => {
-          const participant = peopleById.get(entry.person_id);
-          const site = entry.site_id ? siteById.get(entry.site_id) : undefined;
-          const place = entry.workplace === 'site' ? site?.name ?? 'Cantiere non disponibile' : entry.workplace ? attendancePlaceLabels[entry.workplace] : '';
-          return <li className={styles.entry} key={entry.id}>
-            <div className={styles.entryTop}>
-              <strong>{participant?.name ?? 'Persona non disponibile'}</strong>
-              <span className={`badge ${entry.kind === 'work' ? 'badge-active' : 'badge-paused'}`}>{attendanceKindLabels[entry.kind]}</span>
+        {personGroups.length ? <ul className={styles.entries} role="list">{personGroups.map(({ personId, participant, name, entries }) => {
+          const sharedKind = entries.every(entry => entry.kind === entries[0].kind) ? entries[0].kind : null;
+          return <li className={styles.personGroup} key={personId}>
+            <div className={styles.personHeading}>
+              <h3>{name}</h3>
+              {sharedKind && <AttendanceBadge kind={sharedKind}/>}
             </div>
-            <p className={styles.entryMeta}><Clock3 size={15} aria-hidden="true"/>{entry.start_time && entry.end_time
-              ? <><time>{entry.start_time.slice(0, 5)}</time>–<time>{entry.end_time.slice(0, 5)}</time></> : 'Giornata intera'}</p>
-            {place && <p className={styles.entryMeta}><MapPin size={15} aria-hidden="true"/>{site
-              ? <Link href={orgLink(`/cantieri/${site.id}`, identity)}>{place}</Link> : place}</p>}
-            {participant && !participant.archived && <button className="button secondary" type="button" disabled={Boolean(syncError)} onClick={() => openEditor(entry)}
-              aria-label={`Modifica ${attendanceKindLabels[entry.kind].toLowerCase()} di ${participant.name}${entry.start_time ? ` alle ${entry.start_time.slice(0, 5)}` : ''}`}><Pencil size={15}/> Modifica</button>}
+            <ul className={styles.slots} role="list">{entries.map(entry => {
+              const site = entry.site_id ? siteById.get(entry.site_id) : undefined;
+              const place = entry.workplace === 'site' ? site?.name ?? 'Cantiere non disponibile' : entry.workplace ? attendancePlaceLabels[entry.workplace] : '';
+              const start = entry.start_time?.slice(0, 5);
+              const end = entry.end_time?.slice(0, 5);
+              return <li className={styles.slot} key={entry.id}>
+                <div className={styles.slotDetails}>
+                  <span className={`${styles.slotMeta} ${styles.slotTime}`}><Clock3 size={15} aria-hidden="true"/>
+                    {start && end ? <span><time dateTime={start}>{start}</time>–<time dateTime={end}>{end}</time></span> : 'Giornata intera'}
+                  </span>
+                  {place && <span className={styles.slotMeta}><MapPin size={15} aria-hidden="true"/>
+                    {site ? <Link href={orgLink(`/cantieri/${site.id}`, identity)}>{place}</Link> : place}
+                  </span>}
+                  {!sharedKind && <AttendanceBadge kind={entry.kind}/>}
+                </div>
+                {participant && !participant.archived && <button className="icon-button" type="button" disabled={Boolean(syncError)}
+                  onClick={() => openEditor(entry)} title="Modifica registrazione"
+                  aria-label={`Modifica ${attendanceKindLabels[entry.kind].toLowerCase()} di ${name}${start ? ` alle ${start}` : ''}`}>
+                  <Pencil size={17} aria-hidden="true"/>
+                </button>}
+              </li>;
+            })}</ul>
           </li>;
         })}</ul> : <div className={`empty ${styles.empty}`}><CalendarDays size={25}/><strong>Nessuna registrazione per questo giorno</strong></div>}
         {onlyPerson?.archived && <p className={styles.readOnly}>Il profilo è archiviato. Puoi consultare le registrazioni salvate.</p>}
         {!onlyPerson?.archived && !person && !orderedPeople.length && <p className={styles.readOnly}>Aggiungi un dipendente o un operaio in Personale e squadre per iniziare.</p>}
       </section>
     </div>
-    {editor && <AttendanceEditor selection={editor} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>}
+    {editor && (editor.entry
+      ? <AttendanceEditor entry={editor.entry} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>
+      : <AttendanceBatchEditor date={editor.date} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>)}
   </>;
 }
 
-type AttendanceDraft = Pick<AttendanceEntry, 'person_id' | 'work_date' | 'kind'> & {
-  startTime: string; endTime: string; workplace: NonNullable<AttendanceEntry['workplace']> | ''; siteId: string; allDay: boolean;
+type SlotFields = {
+  startTime: string; endTime: string; workplace: NonNullable<AttendanceEntry['workplace']> | ''; siteId: string;
 };
+type AttendanceDraft = Pick<AttendanceEntry, 'person_id' | 'work_date' | 'kind'> & SlotFields & { allDay: boolean };
 
-function AttendanceEditor({ selection, people, sites, filterPerson, onClose, onSave }: {
-  selection: EditorSelection; people: AttendancePerson[]; sites: SiteOption[]; filterPerson?: AttendancePerson;
+function TimePlaceFields({ slot, work, sites, onChange, startId }: {
+  slot: SlotFields; work: boolean; sites: SiteOption[]; onChange: (patch: Partial<SlotFields>) => void; startId?: string;
+}) {
+  return <>
+    <div className={`form-pair ${styles.times}`}>
+      <label>Ora di inizio<input id={startId} type="time" required value={slot.startTime} onChange={event => onChange({ startTime: event.target.value })}/></label>
+      <label>Ora di fine<input type="time" required value={slot.endTime} onChange={event => onChange({ endTime: event.target.value })}/></label>
+    </div>
+    {work && <label>Luogo di lavoro<select aria-label="Luogo di lavoro" required value={slot.workplace} onChange={event =>
+      onChange({ workplace: event.target.value as SlotFields['workplace'] })}>
+      <option value="">Seleziona un luogo</option>
+      {Object.entries(attendancePlaceLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+    </select></label>}
+    {work && slot.workplace === 'site' && <label>Cantiere<select aria-label="Cantiere" required value={slot.siteId} onChange={event => onChange({ siteId: event.target.value })}>
+      <option value="">{sites.length ? 'Seleziona un cantiere' : 'Nessun cantiere disponibile'}</option>
+      {sites.map(site => <option value={site.id} key={site.id}>{siteLabel(site)}</option>)}
+    </select></label>}
+  </>;
+}
+
+function newSlot(previous?: SlotFields) {
+  return { key: crypto.randomUUID(), startTime: '', endTime: '', workplace: previous?.workplace ?? '', siteId: previous?.siteId ?? '' };
+}
+
+function AttendanceBatchEditor({ date, people, sites, filterPerson, onClose, onSave }: {
+  date: string; people: AttendancePerson[]; sites: SiteOption[]; filterPerson?: AttendancePerson;
+  onClose: () => void; onSave: (action: AttendanceMutation) => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<string[]>(() => filterPerson ? [filterPerson.id] : people.length === 1 ? [people[0].id] : []);
+  const [search, setSearch] = useState('');
+  const [workDate, setWorkDate] = useState(date);
+  const [kind, setKind] = useState<AttendanceEntry['kind']>('work');
+  const [allDay, setAllDay] = useState(false);
+  const [slots, setSlots] = useState(() => [newSlot()]);
+  const [error, setError] = useState<{ text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
+  const entryIds = useRef(new Map<string, string>());
+  const focusSlot = useRef('');
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const work = kind === 'work';
+  const timed = work || !allDay;
+  const count = selected.length * (timed ? slots.length : 1);
+  const needle = search.trim().toLocaleLowerCase('it');
+  const found = people.filter(person => person.name.toLocaleLowerCase('it').includes(needle));
+  const activeIds = new Set(people.map(p => p.id));
+  const missing = selected.some(id => !activeIds.has(id));
+  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
+  useEffect(() => {
+    if (focusSlot.current) document.getElementById(focusSlot.current)?.focus();
+    focusSlot.current = '';
+  }, [slots]);
+
+  function entryId(person: string, slot: string) {
+    const key = person + '/' + slot;
+    const previous = entryIds.current.get(key);
+    if (previous) return previous;
+    const id = crypto.randomUUID();
+    entryIds.current.set(key, id);
+    return id;
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true); setError(null);
+    try {
+      if (!selected.length || missing) throw new Error('Seleziona almeno una persona disponibile.');
+      if (count > maxAttendanceBatchEntries) throw new Error(`Puoi salvare al massimo ${maxAttendanceBatchEntries} registrazioni alla volta.`);
+      const activeSlots = timed ? slots : [slots[0]];
+      const entries = selected.flatMap(person => activeSlots.map(slot => ({
+        action: 'save', id: entryId(person, timed ? slot.key : 'all-day'), person_id: person, work_date: workDate, kind,
+        start_time: timed ? slot.startTime : null, end_time: timed ? slot.endTime : null,
+        workplace: work ? slot.workplace : null, site_id: work && slot.workplace === 'site' ? slot.siteId : null,
+      })));
+      await onSave(validateAttendanceBatch({ action: 'create_batch', entries }));
+    } catch (failure) {
+      setError({ text: failure instanceof Error ? failure.message : 'Operazione non riuscita. Riprova.' });
+    } finally { locked.current = false; setBusy(false); }
+  }
+
+  return <Drawer title="Nuova registrazione" busy={busy} onClose={onClose}>
+    <form className="editor-form" onSubmit={submit}>
+      <fieldset className="drawer-fields form-grid" disabled={busy}>
+        <fieldset className={styles.batchGroup}>
+          <legend>Persone</legend>
+          <label><span className="sr-only">Cerca persone</span><input type="search" placeholder="Cerca persone" value={search}
+            onChange={event => setSearch(event.target.value)}/></label>
+          <div className={styles.peopleList}>
+            {found.map(person => <label className={styles.personCheck} key={person.id}>
+              <input type="checkbox" checked={selected.includes(person.id)} aria-labelledby={`presenza-nome-${person.id}`}
+                aria-describedby={`presenza-ruolo-${person.id}`} onChange={event => {
+                setSelected(event.target.checked ? [...selected, person.id] : selected.filter(id => id !== person.id)); setError(null);
+              }}/>
+              <span><span id={`presenza-nome-${person.id}`}>{person.name}</span>
+                <small id={`presenza-ruolo-${person.id}`}>{person.kind === 'worker' ? 'Operaio' : 'Dipendente'}</small></span>
+            </label>)}
+            {!found.length && <p className={styles.hint}>Nessuna persona corrisponde alla ricerca.</p>}
+          </div>
+          <p className={styles.hint} role="status">{selected.length === 1 ? '1 persona selezionata' : `${selected.length} persone selezionate`}</p>
+          {missing && <button type="button" className="button text-button" onClick={() => setSelected(ids => ids.filter(id => activeIds.has(id)))}>
+            Deseleziona le persone non più disponibili
+          </button>}
+        </fieldset>
+        <label>Data<input type="date" required min="0001-01-01" max="9999-12-31" value={workDate} onChange={event => setWorkDate(event.target.value)}/></label>
+        <label>Tipo<select aria-label="Tipo" value={kind} onChange={event => {
+          const next = event.target.value as AttendanceEntry['kind'];
+          setKind(next); setAllDay(next !== 'work' && (work || allDay)); setError(null);
+        }}>{Object.entries(attendanceKindLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label>
+        {!work && <label className={styles.allDay}><input type="checkbox" checked={allDay} onChange={event => { setAllDay(event.target.checked); setError(null); }}/>Giornata intera</label>}
+        <p className={styles.hint}>{timed ? 'Ogni fascia' : 'La giornata intera'} si applica a tutte le persone selezionate.
+          In caso di sovrapposizione nessuna registrazione del gruppo viene salvata.</p>
+        {timed && <>
+          {slots.map((slot, index) => <fieldset className={styles.batchGroup} key={slot.key}>
+            <legend>Fascia {index + 1}</legend>
+            <TimePlaceFields slot={slot} startId={slot.key} work={work} sites={sites}
+              onChange={patch => { setSlots(rows => rows.map(row => row.key === slot.key ? { ...row, ...patch } : row)); setError(null); }}/>
+            {slots.length > 1 && <button type="button" className="button text-button" aria-label={`Rimuovi fascia ${index + 1}`} onClick={() => {
+              const next = slots.filter(row => row.key !== slot.key);
+              focusSlot.current = next[Math.min(index, next.length - 1)].key;
+              setSlots(next); setError(null);
+            }}>Rimuovi fascia</button>}
+          </fieldset>)}
+          <button type="button" className={`button secondary ${styles.addSlot}`} disabled={(slots.length + 1) * Math.max(selected.length, 1) > maxAttendanceBatchEntries} onClick={() => {
+            const slot = newSlot(slots.at(-1));
+            focusSlot.current = slot.key;
+            setSlots([...slots, slot]); setError(null);
+          }}><Plus size={16} aria-hidden="true"/> Aggiungi fascia</button>
+        </>}
+        {count >= maxAttendanceBatchEntries && <p role="status" className={styles.hint}>Il limite per salvataggio è di {maxAttendanceBatchEntries} registrazioni.</p>}
+        {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error.text}</p>}
+      </fieldset>
+      <footer className={`drawer-footer ${styles.drawerFooter}`}>
+        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>Annulla</button>
+        <button type="submit" className="button primary" disabled={busy || !count || missing || count > maxAttendanceBatchEntries}>
+          {busy ? 'Salvataggio…' : count > 1 ? `Salva ${count} registrazioni` : 'Salva registrazione'}
+        </button>
+      </footer>
+    </form>
+  </Drawer>;
+}
+
+function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave }: {
+  entry: AttendanceEntry; people: AttendancePerson[]; sites: SiteOption[]; filterPerson?: AttendancePerson;
   onClose: () => void; onSave: (action: AttendanceAction) => Promise<void>;
 }) {
-  const { date, entry } = selection;
-  const [id] = useState(() => entry?.id ?? crypto.randomUUID());
+  const id = entry.id;
   const [draft, setDraft] = useState<AttendanceDraft>({
-    person_id: entry?.person_id ?? filterPerson?.id ?? (people.length === 1 ? people[0].id : ''), work_date: entry?.work_date ?? date,
-    kind: entry?.kind ?? 'work', startTime: entry?.start_time?.slice(0, 5) ?? '', endTime: entry?.end_time?.slice(0, 5) ?? '',
-    workplace: entry?.workplace ?? '', siteId: entry?.site_id ?? '', allDay: Boolean(entry && !entry.start_time),
+    person_id: entry.person_id, work_date: entry.work_date, kind: entry.kind, startTime: entry.start_time?.slice(0, 5) ?? '',
+    endTime: entry.end_time?.slice(0, 5) ?? '', workplace: entry.workplace ?? '', siteId: entry.site_id ?? '', allDay: !entry.start_time,
   });
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -289,7 +493,7 @@ function AttendanceEditor({ selection, people, sites, filterPerson, onClose, onS
   const back = useRef<HTMLButtonElement>(null);
   const work = draft.kind === 'work';
   const timed = work || !draft.allDay;
-  const personName = people.find(person => person.id === entry?.person_id)?.name;
+  const personName = people.find(person => person.id === entry.person_id)?.name;
 
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (confirmRemove) back.current?.focus(); }, [confirmRemove]);
@@ -312,10 +516,10 @@ function AttendanceEditor({ selection, people, sites, filterPerson, onClose, onS
     } finally { inFlight.current = false; setBusy(false); }
   }
 
-  return <Drawer title={confirmRemove ? 'Rimuovi registrazione' : entry ? 'Modifica registrazione' : 'Nuova registrazione'} onClose={onClose} busy={busy}>
+  return <Drawer title={confirmRemove ? 'Rimuovi registrazione' : 'Modifica registrazione'} onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
       <fieldset className="drawer-fields form-grid" disabled={busy}>
-        {confirmRemove && entry ? <p className={styles.hint}>Vuoi rimuovere la registrazione di {personName ?? 'questa persona'} del {formatDate(entry.work_date, dayOptions)}?</p> : <>
+        {confirmRemove ? <p className={styles.hint}>Vuoi rimuovere la registrazione di {personName ?? 'questa persona'} del {formatDate(entry.work_date, dayOptions)}?</p> : <>
           {filterPerson ? <p className="editor-context">{filterPerson.name}</p> : <label>Persona<select autoFocus aria-label="Persona" required value={draft.person_id}
             onChange={event => setDraft({ ...draft, person_id: event.target.value })}>
             <option value="">Seleziona una persona</option><PersonOptions people={people}/>
@@ -328,24 +532,12 @@ function AttendanceEditor({ selection, people, sites, filterPerson, onClose, onS
           }}>{Object.entries(attendanceKindLabels).map(([kind, label]) => <option value={kind} key={kind}>{label}</option>)}</select></label>
           {!work && <label className={styles.allDay}><input type="checkbox" checked={draft.allDay}
             onChange={event => setDraft({ ...draft, allDay: event.target.checked })}/>Giornata intera</label>}
-          {timed && <div className={`form-pair ${styles.times}`}>
-            <label>Ora di inizio<input type="time" required value={draft.startTime} onChange={event => setDraft({ ...draft, startTime: event.target.value })}/></label>
-            <label>Ora di fine<input type="time" required value={draft.endTime} onChange={event => setDraft({ ...draft, endTime: event.target.value })}/></label>
-          </div>}
-          {work && <label>Luogo di lavoro<select aria-label="Luogo di lavoro" required value={draft.workplace} onChange={event =>
-            setDraft({ ...draft, workplace: event.target.value as AttendanceDraft['workplace'] })}>
-            <option value="">Seleziona un luogo</option>
-            {Object.entries(attendancePlaceLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
-          </select></label>}
-          {work && draft.workplace === 'site' && <label>Cantiere<select aria-label="Cantiere" required value={draft.siteId} onChange={event => setDraft({ ...draft, siteId: event.target.value })}>
-            <option value="">{sites.length ? 'Seleziona un cantiere' : 'Nessun cantiere disponibile'}</option>
-            {sites.map(site => <option value={site.id} key={site.id}>{siteLabel(site)}</option>)}
-          </select></label>}
+          {timed && <TimePlaceFields slot={draft} work={work} sites={sites} onChange={patch => setDraft({ ...draft, ...patch })}/>}
         </>}
         {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error}</p>}
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>
-        {entry && !confirmRemove && <button type="button" className="button secondary drawer-delete" disabled={busy} onClick={() => {
+        {!confirmRemove && <button type="button" className="button secondary drawer-delete" disabled={busy} onClick={() => {
           setError(''); setConfirmRemove(true);
         }}><Trash2 size={16}/> Rimuovi</button>}
         <button ref={back} type="button" className="button secondary" disabled={busy} onClick={confirmRemove ? () => {

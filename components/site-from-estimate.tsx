@@ -33,10 +33,10 @@ export function SiteFromEstimate({ prefill, clientId, identity, today, onClose, 
       const next = updateDemo(getDemoBacking(today), action);
       const site = next.sites.find(item => item.id === action.id);
       if (!site) throw new Error('Il cantiere non è disponibile.');
-      const { id, name, city, client_id } = site;
+      const { id, name, city, client_id, region_code } = site;
       const client = next.clients.find(item => item.id === client_id)?.name ?? '';
       localStorage.setItem(demoKey, JSON.stringify(next));
-      onCreated({ id, name, city, client_id, client });
+      onCreated({ id, name, city, client_id, client, region_code });
       return;
     }
 
@@ -45,8 +45,8 @@ export function SiteFromEstimate({ prefill, clientId, identity, today, onClose, 
     const { current } = await requestWorkspace<Workspace>(new URLSearchParams({ azienda: org, cantiere: action.id }))
       .catch(() => { throw new Error(pendingSelection); });
     if (!current || current.site.id !== action.id) throw new Error(pendingSelection);
-    const { id, name, city, client_id, client } = current.site;
-    onCreated({ id, name, city, client_id, client });
+    const { id, name, city, client_id, client, region_code } = current.site;
+    onCreated({ id, name, city, client_id, client, region_code });
   }
 
   if (clients) return <Editor editor={{ type: 'site', prefill, clientId }} clients={clients} today={today} onClose={onClose} save={save}/>;

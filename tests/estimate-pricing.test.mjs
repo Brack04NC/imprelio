@@ -80,6 +80,9 @@ test('Il lettore distingue quantità, prezzo unitario e importo e gestisce le un
   ];
   const rows = readEstimatePages(pages);
   assert.equal(rows.length, 2);
+  const withMarcheCode = { ...pages[0], items: pages[0].items.map(value =>
+    value.text === 'PON.01' ? { ...value, text: '04.03 bis.01.*001' } : value) };
+  assert.equal(readEstimatePages([withMarcheCode])[0].code, '04.03 bis.01.*001');
   assert.deepEqual(rows.map(row => [row.quantity, row.unit, row.sourcePrice, row.sourceTotal]), [
     ['1900', 'm²', '19', '36100'], ['1008', 'm²', '', ''],
   ]);

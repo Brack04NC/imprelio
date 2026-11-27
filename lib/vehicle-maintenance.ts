@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { OperationRecord, Values } from './operation-types.ts';
+import { periodsOverlap, type VehiclePeriod } from './vehicle-periods.ts';
+export { periodsOverlap } from './vehicle-periods.ts';
 
 type DatePeriod = { start_date: string; end_date: string };
 type Subject = Pick<OperationRecord, 'kind' | 'fields'>;
@@ -35,11 +37,7 @@ export function vehicleMaintenanceState(period: DatePeriod, today: string): 'sch
   return today <= period.end_date ? 'active' : 'past';
 }
 
-export function periodsOverlap(first: DatePeriod, second: DatePeriod) {
-  return first.start_date <= second.end_date && second.start_date <= first.end_date;
-}
-
-export function overlapsVehicleMaintenance(subject: Subject, periods: readonly DatePeriod[]) {
+export function overlapsVehicleMaintenance(subject: Subject, periods: readonly VehiclePeriod[]) {
   const maintenance = vehicleMaintenance(subject);
   return maintenance !== null && periods.some(period => periodsOverlap(maintenance, period));
 }

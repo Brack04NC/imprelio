@@ -2,7 +2,7 @@
   position: fixed;
   z-index: 12;
   inset-inline-end: max(20px, env(safe-area-inset-right));
-  inset-block-end: max(20px, env(safe-area-inset-bottom));
+  inset-block-end: max(20px, env(safe-area-inset-bottom), var(--function-dock-clearance, 0px));
   width: min(376px, calc(100% - 40px));
   display: grid;
   gap: 8px;
@@ -34,8 +34,8 @@
   color: #fff;
 }
 .copy { min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
-.copy strong { display: block; font-size: 14px; font-weight: 730; }
-.copy span { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
+.copy strong { display: block; font-size: .875rem; font-weight: min(900, calc(730 + var(--reading-weight-increase, 0))); }
+.copy span { display: block; margin-top: 2px; font-size: .8125rem; color: var(--muted); }
 .close {
   display: grid;
   place-items: center;
@@ -61,7 +61,7 @@
 @media (max-width: 600px) {
   .host {
     inset-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
-    inset-block-end: max(12px, env(safe-area-inset-bottom));
+    inset-block-end: max(12px, env(safe-area-inset-bottom), var(--function-dock-clearance, 0px));
     width: auto;
   }
 }

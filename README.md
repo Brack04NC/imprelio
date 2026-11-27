@@ -22,11 +22,15 @@ Senza configurazione Supabase, l’app si avvia in modalità dimostrativa. Le mo
 
 L’amministratore accede con email e password. Al primo invito il coordinatore sceglie e conferma la password, poi può rientrare dal login aziendale. In locale le email di invito si leggono su Mailpit, sulla porta 54324. Da **Gestione accessi**, l’amministratore invita i coordinatori e può disattivare o riattivare i relativi profili aziendali.
 
+Dopo la [migrazione 023](supabase/migrations/202611180023_supervisione_aziende.sql), esegui [bootstrap-platform-admin.sql](supabase/bootstrap-platform-admin.sql) per abilitare il proprietario di Imprelio già confermato in Supabase Auth. Da **Gestione accessi → Aziende e utenti** il proprietario può consultare le aziende del progetto Supabase, i relativi utenti e i conteggi per sezione. La delega è personale e controllata nel database. Per usare `admin@imprelio.it`, crea e conferma quell’account in Auth e imposta il suo indirizzo nel bootstrap. Un proprietario con la sola delega di piattaforma apre direttamente **Aziende e utenti** dopo il login.
+
 Le policy RLS limitano le letture all’azienda. Le scritture passano da funzioni PostgreSQL che verificano l’accesso. Le chiavi esterne composte impediscono di collegare schede di aziende diverse. I nuovi cantieri richiedono un cliente. Puoi assegnare un cliente ai cantieri precedenti che ne erano privi.
 
 Il magazzino calcola le giacenze dai carichi e dagli scarichi registrati. Fatture, ordini e DDT sono registri interni. Il computo calcola le quantità a partire dalle misure e gli importi dai prezzi unitari.
 
-In **Magazzino → Assegnazioni veicoli** puoi assegnare un veicolo a una squadra interna o esterna, a un operaio oppure a un dipendente. La [migrazione 009](supabase/migrations/202611180009_manutenzione_veicoli.sql) abilita anche l’assegnazione diretta a un cantiere e la manutenzione programmata. Salva insieme più periodi per lo stesso assegnatario. Le date di inizio e fine sono incluse e ogni veicolo può avere una sola assegnazione per giorno.
+Dalla scheda di un **Cantiere**, apri **Personale assegnato** per pianificare squadre interne o esterne, operai e dipendenti già presenti in **Personale e squadre**. In ogni assegnazione puoi salvare più periodi con date di inizio e fine incluse e aggiungerne altri in seguito da **Modifica**. Le ore effettivamente lavorate si registrano in **Presenze**. In Supabase la pianificazione richiede la [migrazione 021](supabase/migrations/202611180021_assegnazioni_personale.sql).
+
+In **Magazzino → Assegnazioni veicoli** puoi assegnare un veicolo a una squadra interna o esterna, a un operaio, a un dipendente o direttamente a un cantiere. Con la [migrazione 024](supabase/migrations/202611180024_fasce_orarie_veicoli.sql) puoi combinare giornate intere, intervalli continui con date e orari e fasce ripetute nei giorni scelti. I periodi salvati con le sole date occupano anche la giornata finale. Il database verifica disponibilità e manutenzione nel fuso Europe/Rome.
 
 Nella scheda di un articolo di categoria **Veicoli**, attiva **Manutenzione (meccanico)** e imposta le date. Il mezzo risulta **Fuori uso** nei giorni del fermo e torna allo stato impostato sulla scheda il giorno successivo. Se il fermo si sovrappone a un’assegnazione già registrata, riprogramma l’assegnazione prima di salvare. Da **Assegnazioni veicoli** puoi seguire i periodi di manutenzione. Per le attività di cantiere usa **Agenda → Calendario** e aggiungi un intervento nella data o fascia oraria prevista.
 
@@ -34,7 +38,9 @@ Da **Magazzino → Veicoli** puoi creare un mezzo con targa, matricola, categori
 
 Ogni mezzo ha una scheda individuale. Carichi, scarichi e scorte riguardano materiali, attrezzature e altri articoli di magazzino. La [migrazione 020](supabase/migrations/202611180020_veicoli_senza_giacenza.sql) archivia gli eventuali vecchi movimenti legati a veicoli, conservandoli nello storico di **Movimenti → Archiviate**.
 
-La [migrazione 010](supabase/migrations/202611180010_presenze.sql) abilita **Presenze** per dipendenti e operai. Dal calendario o dall’anagrafica seleziona un giorno e registra una fascia di lavoro in cantiere, magazzino o ufficio. Puoi registrare più fasce nella stessa giornata e segnare assenze per l’intera giornata o per un orario. **Statistiche** riepiloga le ore registrate per persona e luogo, con i filtri del periodo e del cantiere.
+La [migrazione 010](supabase/migrations/202611180010_presenze.sql) abilita **Presenze** per dipendenti e operai. Dal calendario o dall’anagrafica seleziona un giorno e registra il lavoro in cantiere, magazzino o ufficio oppure un’assenza. Con la [migrazione 022](supabase/migrations/202611180022_presenze_multiple.sql) puoi selezionare più persone e aggiungere più fasce orarie nella stessa giornata. Scegli il luogo di lavoro per ciascuna fascia. Per le assenze puoi indicare fasce orarie o la giornata intera. Il salvataggio applica tutte le fasce a ogni persona selezionata e verifica eventuali sovrapposizioni prima di confermare l’intero gruppo. **Statistiche** riepiloga le ore registrate per persona e luogo.
+
+Da **Presenze → Esporta o stampa presenze** scegli il riepilogo giornaliero, settimanale o mensile. La settimana va da lunedì a domenica. Il CSV contiene una riga per fascia e la stampa A4 raggruppa le registrazioni per persona. Il browser permette di salvare la stampa come PDF.
 
 La [migrazione 011](supabase/migrations/202611180011_scadenze_operai.sql) abilita **Personale e squadre → Operai → Scadenze**. Registra visite mediche, certificazioni o altre scadenze con la data di completamento, la scadenza o entrambe. Le voci in scadenza entro 30 giorni e quelle già scadute sono evidenziate. Puoi archiviare e ripristinare le registrazioni. Lo storico degli operai archiviati è consultabile in sola lettura.
 
@@ -46,17 +52,55 @@ Da **Preventivi da PDF**, seleziona un cantiere e premi **Salva PDF originale** 
 
 In **Archivio documenti**, importa PDF o foto JPG, PNG e WebP fino a 25 MB. Imprelio estrae il testo nel browser, con riconoscimento ottico per foto e scansioni. Verifica categoria, numero, data, intestazioni e totale, poi salva la riga e il file originale. Ogni riga permette di aprire l’originale e consultare il testo acquisito. Le importazioni archiviate da **Preventivi da PDF** compaiono nello stesso elenco. Per Supabase applica la [migrazione 017](supabase/migrations/202611180017_archivio_documenti.sql), che crea un bucket privato e abilita il salvataggio dei dati estratti per azienda. Nella demo, file e dati restano nel browser.
 
+In **Archivio documenti** e **Archivio computi PDF**, **Condividi** crea e copia un link pubblico senza scadenza all’originale. Chiunque abbia il link può aprire, scaricare e stampare il file senza un account Imprelio. Da **Condivisione avanzata → Link attivi** puoi revocare il link semplice. La funzione usa la [migrazione 030](supabase/migrations/202611180030_condivisione_documento_semplice.sql) e `SUPABASE_SECRET_KEY` lato server. In produzione, imposta `IMPRELIO_SITE_URL` sul dominio pubblico dell’app per generare link con l’indirizzo corretto. La demo conserva i file nel browser.
+
+**Condivisione avanzata** permette di scegliere 24 ore, 7 giorni o una condivisione senza scadenza. Puoi inviare l’originale oppure mostrare un’anteprima filigranata del PDF o della foto. La verifica con codice email è obbligatoria per i link avanzati senza scadenza. Da **Link attivi** puoi revocare le condivisioni. Le catture dello schermo restano possibili. Per attivare le opzioni avanzate esegui la [migrazione 029](supabase/migrations/202611180029_condivisioni_documenti_avanzate.sql) e configura `SUPABASE_SECRET_KEY` lato server.
+
+Per inviare i codici email configura `RESEND_API_KEY`, `IMPRELIO_SHARE_FROM_EMAIL` con un mittente verificato in Resend e `IMPRELIO_SHARE_VERIFICATION_SECRET` con un segreto casuale di almeno 32 byte. Puoi generare quest’ultimo con `openssl rand -hex 32`. Usa variabili lato server su Vercel.
+
 **Statistiche** riepiloga l’operatività e gli importi delle fatture per periodo e cantiere. **Bilanci e conti** comprende il bilancio gestionale dalle fatture e il registro dei conti, abilitato dalla migrazione 007. Per ottenere un estratto conto, inserisci il saldo iniziale del conto e registra le entrate e le uscite. Il riepilogo, il resoconto fatture e l’estratto conto si possono scaricare in CSV.
 
-La campanella vicino all’account mostra gli avvisi attivi e apre il **Centro notifiche**. In **Cronologia** trovi gli avvisi rilevati all’apertura del pannello o del Centro e gli eventi già ricostruibili dalle schede. La [migrazione 015](supabase/migrations/202611180015_cronologia_notifiche.sql) salva la cronologia per utente e azienda. Le scadenze di assicurazione, bollo, revisione e tagliando compaiono tra gli avvisi a partire da 30 giorni prima della data indicata nella scheda del veicolo.
+La campanella vicino all’account mostra il numero degli **avvisi urgenti attivi** dell’azienda. Le scadenze e gli interventi ancora aperti diventano urgenti il giorno previsto, secondo la data di Roma. Apri la campanella per vedere gli avvisi in evidenza e accedere al **Centro notifiche**. In **Cronologia** trovi gli avvisi rilevati all’apertura del pannello o del Centro e gli eventi già ricostruibili dalle schede. La [migrazione 015](supabase/migrations/202611180015_cronologia_notifiche.sql) salva la cronologia per utente e azienda. Le scadenze di assicurazione, bollo, revisione e tagliando compaiono tra gli avvisi a partire da 30 giorni prima della data indicata nella scheda del veicolo.
+
+Su telefono i widget della **Dashboard** adattano l’altezza al contenuto. Il Calendario mostra fino a otto interventi e il collegamento al calendario completo. Da **Personalizza → Configura widget → Altezza su telefono** puoi scegliere anche **Standard** o **Doppia** per il singolo widget. La preferenza è salvata nel browser per profilo e azienda.
 
 Con la migrazione 008, puoi eliminare un intervento dalla sua scheda in **Agenda** o **Calendario**, e un preventivo dalla lista **Preventivi salvati**. Dopo la conferma, Imprelio conserva la scheda nel cestino e mostra **Ripristina** per circa tre secondi. Il timer si ferma mentre il cursore o il focus sono sulla notifica.
 
 Applica le migrazioni [013](supabase/migrations/202611180013_cestino_schede.sql) e [014](supabase/migrations/202611180014_cestino_controlli.sql) per usare **Elimina** su schede attive e archiviate di magazzino, personale, documenti, computi e scadenze operai, oltre a clienti, cantieri e PDF originali. Dal menu **Cestino** puoi ripristinare le schede anche dopo la chiusura dell’avviso. La [migrazione 018](supabase/migrations/202611180018_cestino_rls.sql) abilita RLS nella tabella privata del cestino. La [migrazione 019](supabase/migrations/202611180019_cestino_documenti.sql) estende eliminazione e ripristino ai nuovi documenti importati, conservando lo stesso file originale. Un cantiere eliminato conserva i collegamenti storici e i relativi interventi tornano disponibili quando lo ripristini. Prima di eliminare un cliente, riassegna o elimina i cantieri collegati. Le eliminazioni di magazzino rispettano i controlli sulle giacenze e sui movimenti attivi.
 
+## BETA prezzario Marche
+
+Dopo la [migrazione 026](supabase/migrations/202611180026_prezzario_regionale.sql), imposta la **Regione** del cantiere o selezionala nella revisione del preventivo. Il confronto mostra l’edizione, il codice e i prezzi per singola voce. **Applica prezzo regionale** salva anche la provenienza della scelta.
+
+Scarica `File 4.xlsx` dal [portale ufficiale Regione Marche](https://www.regione.marche.it/Regione-Utile/Edilizia-e-Lavori-Pubblici/Prezzario-regionale-lavori-pubblici). Il comando convalida il file e genera una transazione per caricare il catalogo come bozza.
+
+```sh
+python3 scripts/importa-prezzario-marche.py '/percorso/File 4.xlsx' > /tmp/prezzario-marche.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f /tmp/prezzario-marche.sql
+```
+
+Per pubblicare la stessa edizione, ripeti il comando di generazione aggiungendo `--pubblica --riferimento-riuso '<riferimento verificato>'` e applica la transazione risultante. Il riferimento documenta le condizioni di riuso confermate per il catalogo. Abilita la BETA per l’UUID dell’azienda scelta dal SQL Editor.
+
+```sql
+insert into imprelio_private.regional_pricing_beta (organization_id)
+values ('<uuid azienda>'::uuid) on conflict do nothing;
+```
+
+## Impostazioni
+
+Dal menu principale o dal profilo, **Impostazioni** consente di scegliere tema, colori, carattere, dimensione e peso del testo. In **Scorciatoie** puoi riordinare le funzioni del dock, aggiungerle, rimuoverle o nascondere il dock. Il browser conserva queste preferenze per profilo e azienda.
+
+Gli amministratori possono aggiornare l’**Anagrafica aziendale** dopo aver applicato la [migrazione 027](supabase/migrations/202611180027_company_settings.sql). Con la [migrazione 028](supabase/migrations/202611180028_regional_catalog_settings.sql), **Prezzari regionali** verifica il file ufficiale Marche 2026, gestisce le fonti per altre regioni e importa CSV con intestazione `codice;descrizione;unita;prezzo`. Le edizioni importate dall’azienda compaiono nella ricerca dei preventivi della stessa azienda.
+
+**Backup** scarica uno ZIP con dati operativi, anagrafica, preferenze del browser, allegati disponibili e un manifesto. Conserva il file insieme agli altri backup aziendali. Il manifesto elenca le sorgenti e gli allegati eventualmente assenti.
+
 ## Verifica del database Supabase
 
-Apri il progetto corretto in Supabase, entra in **SQL Editor → New query** ed esegui tutto il contenuto di [verifica-schema.sql](supabase/verifica-schema.sql). La query legge i cataloghi PostgreSQL e le impostazioni dei bucket. Confronta la struttura effettiva con le migrazioni del repository anche per le installazioni fatte a mano dal SQL Editor.
+Apri il progetto corretto in Supabase, entra in **SQL Editor → New query** ed esegui tutto il contenuto di [verifica-schema.sql](supabase/verifica-schema.sql). La query legge i cataloghi PostgreSQL e le impostazioni dei bucket. Riconosce gli schemi dalla migrazione 011 anche se hai applicato i file a mano dal SQL Editor.
+
+- **OK** indica che lo schema corrisponde all’ultima migrazione del repository.
+- **AGGIORNAMENTO_DISPONIBILE** mostra `migrazione_rilevata` e la lista `migrazioni_da_applicare` in ordine. Apri una nuova query ed esegui tutto il file [aggiorna-schema.sql](supabase/aggiorna-schema.sql). Il pacchetto verifica di nuovo lo schema, applica le sole migrazioni mancanti in una transazione e controlla il risultato prima di completare l’aggiornamento.
+- **SCHEMA_DA_VERIFICARE** indica che nessuna versione nota corrisponde allo schema rilevato. La colonna `differenze` mostra gli oggetti da confrontare con la versione attesa. In questo caso il pacchetto di aggiornamento si ferma prima di applicare migrazioni.
 
 Puoi eseguire lo stesso controllo dalla radice del repository con il client `psql`. Copia host, porta e utente da **Connect → Session pooler**. La password del database viene richiesta al terminale.
 
@@ -66,7 +110,7 @@ PGSSLMODE=require psql -X -W -h '<host Session pooler>' -p 5432 \
   -f supabase/verifica-schema.sql
 ```
 
-**OK** con `differenze = []` indica che gli oggetti controllati corrispondono al repository. **SCHEMA_DA_VERIFICARE** elenca gli oggetti mancanti, differenti o imprevisti. Verifica le differenze prima di applicare una migrazione. Il confronto copre colonne, vincoli, indici, funzioni, trigger, permessi dei ruoli applicativi, policy e configurazione dei bucket. I contenuti dei file e le righe aziendali richiedono un controllo distinto.
+Il confronto copre colonne, vincoli, indici, funzioni, trigger, permessi dei ruoli applicativi, policy e configurazione dei bucket. I bootstrap degli amministratori e l’importazione dei dati di prezzario restano operazioni separate. Dopo aver aggiunto una migrazione, rigenera entrambi i file SQL con `node scripts/rigenera-verifica-schema.mjs`.
 
 ## Verifica
 

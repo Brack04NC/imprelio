@@ -149,8 +149,9 @@ function hasSignature(bytes: Uint8Array, mime: Reservation['mime_type']) {
   }
 }
 
-async function verifiedOriginal(db: Database, org: string, id: string, source: Source, mime: Reservation['mime_type']) {
-  const { data, error } = await db.storage.from(names[source]).createSignedUrl(objectKey(org, id, mime), signedReadSeconds);
+export async function verifiedDocumentOriginal(db: Pick<Database, 'storage'>, org: string, id: string, source: Source,
+  mime: Reservation['mime_type'], expiresIn = signedReadSeconds) {
+  const { data, error } = await db.storage.from(names[source]).createSignedUrl(objectKey(org, id, mime), expiresIn);
   if (error) throw error;
   const url = new URL(data.signedUrl);
   const response = await fetch(url, {
@@ -177,7 +178,7 @@ export async function finishDocument(db: Database, org: string, id: string, extr
   if (row.uploaded_at) return intakeEntry(row);
   if (row.kind !== extraction.kind) throw failure('invalid_file', 422, 'La categoria del documento non coincide con il caricamento.');
 
-  try { await verifiedOriginal(db, org, id, 'intake', row.mime_type); }
+  try { await verifiedDocumentOriginal(db, org, id, 'intake', row.mime_type); }
   catch (verifyError) {
     if (documentIntakeFailure(verifyError).code === 'not_found') {
       throw failure('upload_incomplete', 409, 'Caricamento incompleto. Riprova.');
@@ -208,5 +209,5 @@ export async function openDocument(db: Database, org: string, id: string, source
     .not('uploaded_at', 'is', null).maybeSingle().overrideTypes<{ id: string; mime_type?: Reservation['mime_type'] }, { merge: false }>();
   if (error) throw error;
   if (!data) throw failure('not_found', 404, 'File originale non disponibile.');
-  return verifiedOriginal(db, org, data.id, source, data.mime_type ?? 'application/pdf');
+  return verifiedDocumentOriginal(db, org, data.id, source, data.mime_type ?? 'application/pdf');
 }

@@ -7,6 +7,7 @@ import { getWarehouseAvailability, isBelowMinimum, isStockArticle } from './oper
 import type { OperationRecord, SiteOption } from './operation-types.ts';
 import { isSelectableAssignee, isSelectableVehicle, vehicleAssignmentState, type VehicleAssignment } from './vehicle-assignments.ts';
 import { vehicleMaintenance, vehicleMaintenanceState } from './vehicle-maintenance.ts';
+import { vehiclePeriodEnd, vehiclePeriodStart } from './vehicle-periods.ts';
 
 export type ReportSite = SiteOption & { status: SiteState };
 export type ReportJob = Pick<Job, 'id' | 'site_id' | 'kind' | 'due_date' | 'status'>;
@@ -185,7 +186,7 @@ function invoiceDetail(record: OperationRecord, siteName: string, today: string)
 }
 
 /** Current statuses and gross open amounts for issued documents, with separate flows by payment date. */
-export function buildBusinessReport(data: ReportData, filters: ReportFilters, today: string) {
+export function buildBusinessReport(data: ReportData, filters: ReportFilters, today: string, time = '00:00') {
   const inPeriod = (date: string | null) => Boolean(date && date >= filters.from && date <= filters.to);
   const inSite = (site: string | null) => !filters.site || filters.site === site;
   const sites = [...new Map(data.sites.filter(site => inSite(site.id)).map(site => [site.id, site])).values()];
@@ -272,6 +273,7 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
     if (inSite(quote.site_id) && Number.isFinite(created.getTime()) && inPeriod(romeDate(created))) activity.quotes += 1;
   }
 
+  let nextVehicleChange: string | null = null;
   if (data.assignments !== null) {
     const vehicles = new Set(currentRecords.filter(record => {
       if (!isSelectableVehicle(record)) return false;
@@ -282,10 +284,18 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
     const siteIds = new Set(sites.map(site => site.id));
     const assigned = new Set<string>();
     for (const assignment of data.assignments) {
-      if (!vehicles.has(assignment.vehicle_id) || vehicleAssignmentState(assignment, today) !== 'active') continue;
+      if (!vehicles.has(assignment.vehicle_id)) continue;
       const inScope = assignment.site_id ? siteIds.has(assignment.site_id)
         : assignment.assignee_id && assignees.has(assignment.assignee_id);
-      if (inScope) assigned.add(assignment.vehicle_id);
+      if (!inScope) continue;
+      if (vehicleAssignmentState(assignment, today, time) === 'active') assigned.add(assignment.vehicle_id);
+      for (const period of assignment.periods) {
+        if (!period.start_time) continue;
+        for (const boundary of [vehiclePeriodStart(period), vehiclePeriodEnd(period)]) {
+          if (boundary.startsWith(today + 'T') && boundary > today + 'T' + time
+            && (!nextVehicleChange || boundary < nextVehicleChange)) nextVehicleChange = boundary;
+        }
+      }
     }
     activity.vehiclesAssigned = assigned.size;
   }
@@ -301,5 +311,5 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
     points: [...trend.points.values()].sort((a, b) => a.key.localeCompare(b.key)),
   };
   return { filters, summary, monthly, monthlyOmittedEmpty,
-    sites: sortedSites, invoices, settledInvoices, activity, activityTrend };
+    sites: sortedSites, invoices, settledInvoices, activity, activityTrend, nextVehicleChange };
 }

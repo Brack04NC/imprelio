@@ -4,12 +4,13 @@ import { Archive, Download, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { formatDate, romeDate, type Identity } from '@/lib/domain';
 import type { EstimatePdfFile } from '@/lib/estimate-pdf-archive';
-import { archiveEstimatePdf, downloadDemoEstimatePdf, estimatePdfDownloadUrl, listEstimatePdfs, PdfArchiveError } from '@/lib/estimate-pdf-archive-client';
+import { archiveEstimatePdf, downloadDemoEstimatePdf, estimatePdfDownloadUrl, listEstimatePdfs, PdfArchiveError, readDemoEstimatePdfBlob } from '@/lib/estimate-pdf-archive-client';
 import type { DocumentExtraction } from '@/lib/document-intake';
 import { attachImportedEstimateExtraction, DocumentIntakeError } from '@/lib/document-intake-client';
 import type { SiteOption } from '@/lib/operation-types';
 import type { TrashAction } from '@/lib/trash';
 import { demoTrashKey, isDemoTombstoned } from '@/lib/trash-storage';
+import { useArchiveFileActions } from './archive-file-actions';
 import { ContextActions, type ContextAction } from './context-actions';
 import { useTrashRemoval } from './trash-removal';
 import styles from './estimate-pricing.module.css';
@@ -139,8 +140,12 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
   deletingDisabled: boolean; onDelete: (trigger?: HTMLElement) => void;
 }) {
   const { action, control, feedback } = usePdfDownload({ identity, file });
+  const fileActions = useArchiveFileActions(identity, { ...file, source: 'estimate-pdf', mime_type: 'application/pdf' }, async () => {
+    if (isDemoTombstoned('site', file.site_id)) throw new Error('Il cantiere non è disponibile.');
+    return (await readDemoEstimatePdfBlob(file.id)).blob;
+  });
   const date = formatDate(romeDate(new Date(file.uploaded_at)), { day: 'numeric', month: 'short', year: 'numeric' });
-  const actions: ContextAction[] = [action, {
+  const actions: ContextAction[] = [action, ...fileActions.actions, {
     label: 'Elimina PDF', icon: Trash2, tone: 'danger', disabled: deletingDisabled, onSelect: () => onDelete(),
   }];
   return <ContextActions label={'PDF ' + file.file_name} actions={actions}>
@@ -149,6 +154,8 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
         <small>{[site?.name, site?.client, formatSize(file.size_bytes), date].filter(Boolean).join(' · ')}</small></div>
       <div className={styles.entryActions}>
         {control}
+        {fileActions.printControl}
+        {fileActions.shareControl}
         <button type="button" className="button text-button" disabled={deletingDisabled} aria-haspopup="dialog"
           aria-label={'Elimina PDF ' + file.file_name} onClick={event => onDelete(event.currentTarget)}>
           <Trash2 size={16} aria-hidden="true"/> Elimina
@@ -156,6 +163,8 @@ function ArchivedPdfRow({ identity, file, site, selectedName, deletingDisabled, 
         {trigger}
       </div>
       {feedback}
+      {fileActions.printFeedback}
+      {fileActions.shareDialog}
     </li>}
   </ContextActions>;
 }

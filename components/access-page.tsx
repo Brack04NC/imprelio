@@ -1,7 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { StatusToast } from './feedback-toast';
-import { Mail, Plus, ShieldCheck, Users } from 'lucide-react';
+import { ArrowUpRight, Building2, Mail, Plus, ShieldCheck, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { requestWorkspace } from '@/lib/client-api';
 import { demoKey, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
@@ -9,7 +10,9 @@ import { actionSchema, type Access, type Action, type Identity } from '@/lib/dom
 import { Drawer } from './editor';
 import { Shell } from './shell';
 
-export function AccessPage({ identity, initial, today }: { identity: Identity; initial: Access; today: string }) {
+export function AccessPage({ identity, initial, today, platformAccess }: {
+  identity: Identity; initial: Access; today: string; platformAccess: boolean;
+}) {
   const [access, setAccess] = useState(initial);
   const [invite, setInvite] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,6 +56,15 @@ export function AccessPage({ identity, initial, today }: { identity: Identity; i
 
   return <Shell identity={identity} section="accessi">
     <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita i coordinatori e gestisci gli accessi all’azienda.</p></div><button ref={trigger} className="button primary" onClick={() => { setError(''); setInvite(true); }}><Plus size={19}/> Invita coordinatore</button></section>
+    {platformAccess && <section className="panel access-panel" aria-labelledby="platform-access-title">
+      <header className="panel-header">
+        <div><h2 id="platform-access-title">Aziende e utenti</h2><p>Consulta tutte le aziende, i loro accessi e i riepiloghi dei dati inseriti.</p></div>
+        <span className="agenda-heading-icon"><Building2 size={20} aria-hidden="true"/></span>
+      </header>
+      <Link className="button text-button" href={`/accessi/aziende?azienda=${identity.org.id}`} prefetch={false}>
+        Apri panoramica <ArrowUpRight size={16} aria-hidden="true"/>
+      </Link>
+    </section>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
     {error && !invite && <p role="alert" className="form-error">{error}</p>}
     <section className="panel access-panel">

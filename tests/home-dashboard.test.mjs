@@ -23,6 +23,16 @@ test('La dashboard scarta layout danneggiati o oltre il limite', () => {
   assert.equal(parseDashboardWidgets(Array.from({ length: maxDashboardWidgets + 1 }, (_, i) => ({ ...widget, id: `widget-${i}` }))), null);
 });
 
+test('Le altezze mobili sono facoltative e indipendenti dalle dimensioni desktop salvate', () => {
+  const legacy = { ...defaultDashboardWidgets[0], width: 2, height: 2 };
+  assert.deepEqual(parseDashboardWidgets([legacy]), [legacy]);
+  for (const mobileHeight of [1, 2]) {
+    const layout = [{ ...legacy, mobileHeight }];
+    assert.deepEqual(parseDashboardWidgets(JSON.parse(JSON.stringify(layout))), layout);
+  }
+  assert.equal(parseDashboardWidgets([{ ...legacy, mobileHeight: 3 }]), null);
+});
+
 test('La configurazione usa una chiave distinta per azienda e profilo', () => {
   const identity = { email: 'Mario@Esempio.it', demo: false, org: { id: 'azienda-a' } };
   assert.equal(dashboardStorageKey(identity), dashboardStorageKey({ ...identity, email: 'mario@esempio.it' }));

@@ -51,7 +51,7 @@
 .day[aria-current='date'] { border-color: var(--brand); color: var(--brand); }
 .day[aria-pressed='true'] { border-color: var(--brand); background: var(--brand); color: white; }
 .day[aria-pressed='true'] span { color: white; }
-.day[aria-pressed='true'] i[data-booked='true'] { background: white; }
+.day[aria-pressed='true'] i[data-booked='true'] { background: var(--surface); }
 
 .rows {
   margin: 0;
@@ -73,7 +73,7 @@
 .row:first-child { padding-top: 0; }
 .row:last-child { padding-bottom: 0; border-bottom: 0; }
 .rowMain { flex: 1 1 122px; display: grid; min-width: 0; gap: 3px; }
-.rowMain strong, .rowLink { font-size: .86rem; line-height: 1.4; font-weight: 680; overflow-wrap: anywhere; }
+.rowMain strong, .rowLink { font-size: .86rem; line-height: 1.4; font-weight: min(900, calc(680 + var(--reading-weight-increase, 0))); overflow-wrap: anywhere; }
 .rowLink { justify-self: start; min-width: 0; color: var(--ink); }
 .rowLink:hover { color: var(--brand); text-decoration: underline; }
 .rowMain small { color: var(--muted); font-size: .775rem; line-height: 1.44; overflow-wrap: anywhere; }
@@ -90,13 +90,17 @@
   font-size: .84rem;
   line-height: 1.35;
   color: var(--brand);
-  font-weight: 680;
+  font-weight: min(900, calc(680 + var(--reading-weight-increase, 0)));
 }
 
 .moduleLink svg { flex-shrink: 0; }
 .moduleLink:hover { text-decoration: underline; }
 .empty, .error { margin: 0; color: var(--muted); font-size: .835rem; line-height: 1.5; }
 .error { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+
+@media (max-width: 780px) {
+  :global([data-mobile-height='auto']) .preview { flex: auto; overflow: visible; }
+}
 
 @media (max-width: 600px) {
   .content { padding-inline: 13px; }

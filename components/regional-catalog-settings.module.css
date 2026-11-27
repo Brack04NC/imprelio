@@ -1,0 +1,40 @@
+.body { display: grid; gap: 16px; min-width: 0; padding: 0 19px 19px; }
+.body p { margin: 0; line-height: 1.5; }
+.body h3 { margin: 0; font-size: .9375rem; line-height: 1.35; }
+.body a, .body p, .body strong { overflow-wrap: anywhere; }
+.official, .block { display: grid; gap: 11px; min-width: 0; }
+.official { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.officialCopy { display: grid; gap: 5px; }
+.official h3 { display: flex; align-items: start; gap: 7px; }
+.official h3 svg { flex-shrink: 0; color: var(--brand); }
+.official p, .block header p, .edition p, .help { color: var(--muted); font-size: .8125rem; }
+.checksum { min-width: 0; color: var(--muted); font-size: .75rem; }
+.checksum summary { width: fit-content; cursor: pointer; padding-block: 4px; }
+.checksum code { display: block; overflow-wrap: anywhere; }
+.block + .block { padding-block-start: 16px; border-block-start: 1px solid var(--line); }
+.block header { display: grid; gap: 4px; }
+.fields, .sourceForm { display: grid; gap: 10px; align-items: end; }
+.fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+.sourceForm { grid-template-columns: minmax(125px, 1fr) minmax(200px, 2fr) auto; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.fields label, .sourceForm label, .items li > div { min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions :global(.button) { max-width: 100%; white-space: normal; }
+.items { display: grid; gap: 6px; min-width: 0; padding: 0; margin: 0; list-style: none; }
+.items li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 13px; padding: 7px 2px; border-block-start: 1px solid var(--line); }
+.items a { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; color: var(--brand); font-weight: min(900, calc(620 + var(--reading-weight-increase, 0))); text-decoration: underline; }
+.items a svg { flex-shrink: 0; }
+.edition > div { display: grid; gap: 3px; }
+.notice { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.help code { white-space: normal; }
+
+@media (max-width: 900px) {
+  .sourceForm { grid-template-columns: 1fr; }
+  .sourceForm button { justify-self: start; }
+}
+
+@media (max-width: 550px) {
+  .body { padding-inline: 14px; }
+  .actions { display: grid; }
+  .items a { min-height: 44px; }
+}

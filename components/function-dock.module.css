@@ -1,0 +1,124 @@
+.dock {
+  position: sticky;
+  z-index: 4;
+  inset-block-end: var(--function-dock-inset);
+  display: flex;
+  align-items: center;
+  inline-size: max-content;
+  --dock-gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+  max-inline-size: min(1000px, calc(100% - var(--dock-gutter) * 2));
+  margin: auto auto var(--function-dock-inset);
+  padding-inline: 4px;
+  border: 1px solid #d5dfef;
+  border-radius: 20px;
+  background: var(--dock-surface, #f9fbffee);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 15px 36px -14px #182e5563, 0 2px 8px #152e5315;
+}
+
+.track {
+  position: relative;
+  display: flex;
+  gap: 3px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 6px 4px;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-inline: contain;
+  scroll-padding-inline: 4px;
+  scroll-snap-type: inline mandatory;
+}
+
+.track li { flex: none; scroll-snap-align: start; }
+
+.link {
+  --tile-ink: #294da0;
+  --tile-bg: #e2ebfc;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  justify-items: center;
+  align-items: center;
+  gap: 3px;
+  inline-size: 4.875rem;
+  min-block-size: 4.25rem;
+  padding: 5px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: #364966;
+  font-size: .6875rem;
+  font-weight: min(900, calc(640 + var(--reading-weight-increase, 0)));
+  line-height: 1.2;
+  text-align: center;
+  touch-action: manipulation;
+}
+
+.tile {
+  display: grid;
+  place-items: center;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border: 1px solid #ffffffb5;
+  border-radius: 10px;
+  color: var(--tile-ink);
+  background: linear-gradient(150deg, #fff6, transparent), var(--tile-bg);
+  box-shadow: 0 2px 5px #172d5525;
+}
+
+.link:is([data-section='cantieri'], [data-section='magazzino'], [data-section='notifiche']) {
+  --tile-ink: #8b470d;
+  --tile-bg: #ffe6c6;
+}
+
+.link:is([data-section='agenda'], [data-section='presenze'], [data-section='bilanci']) {
+  --tile-ink: #17664d;
+  --tile-bg: #d5f2e5;
+}
+
+.link:is([data-section='personale'], [data-section='computi-metrici'], [data-section='preventivi-computo'], [data-section='statistiche']) {
+  --tile-ink: #5e439e;
+  --tile-bg: #ebe1fb;
+}
+
+.link[aria-current='page'] {
+  color: var(--dock-active, #223d76);
+  background: var(--accent-tint, #e9effb);
+  border-color: #c4d2ef;
+  box-shadow: inset 0 -2px var(--dock-active, #4263ae);
+}
+
+.link:not([aria-current]):is(:hover, :focus-visible) { color: #213b73; background: #edf2fb; }
+.link:focus-visible { outline-offset: 0; }
+
+.arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  color: #31518b;
+  background: transparent;
+  touch-action: manipulation;
+}
+
+.arrow[aria-disabled='true'] { color: #8b99ad; cursor: default; }
+.arrow[aria-disabled='false']:hover { color: #173875; background: #e6edf9; }
+.dock:not(:has(.arrow[aria-disabled='false'])) .arrow { visibility: hidden; }
+.arrow:focus-visible { outline-offset: -2px; }
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .tile { transition: transform .15s ease-out; }
+  .link:is(:hover, :focus-visible) .tile { transform: translateY(-2px) scale(1.07); }
+}
+
+@media (max-height: 420px) {
+  .dock { position: static; }
+}
+
+@media print {
+  .dock { display: none; }
+}

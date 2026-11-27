@@ -7,17 +7,17 @@
 .dropZone[data-dragging=true] { border-color: var(--brand); background: #e6eeff; box-shadow: inset 0 0 0 1px var(--brand); }
 .dropContent { display: flex; align-items: center; gap: 13px; flex: 1 1 300px; min-width: 0; }
 .dropIcon { display: grid; place-items: center; flex: none; width: 50px; height: 50px; border-radius: 12px; background: #e6edff; color: var(--brand); }
-.dropContent h2 { font-size: clamp(17px, 2.6vw, 22px); letter-spacing: -.024em; }
+.dropContent h2 { font-size: clamp(1.0625rem, calc(2.6vw * var(--reading-size-scale, 1)), 1.375rem); letter-spacing: -.024em; }
 .dropContent p { margin-top: 4px; color: var(--muted); line-height: 1.45; }
 .upload { position: relative; cursor: pointer; overflow: hidden; }
 .upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .upload:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 3px; }
 .upload:has(input:disabled) { opacity: .6; }
 .details { margin-bottom: 12px; }
-.details summary { margin: 0; display: flex; align-items: center; gap: 8px; min-height: 49px; padding: 8px 16px; cursor: pointer; font-weight: 680; }
-.details summary::before { content: '›'; font-size: 16px; color: var(--muted); }
+.details summary { margin: 0; display: flex; align-items: center; gap: 8px; min-height: 49px; padding: 8px 16px; cursor: pointer; font-weight: min(900, calc(680 + var(--reading-weight-increase, 0))); }
+.details summary::before { content: '›'; font-size: 1rem; color: var(--muted); }
 .details[open] summary::before { transform: rotate(90deg); }
-.details summary span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.details summary span { margin-left: auto; color: var(--muted); font-size: .75rem; }
 .panelContent { padding: 0 16px 14px; color: var(--muted); }
 .panelContent p { margin-bottom: 9px; }
 .entries { list-style: none; padding: 0 16px 5px; margin: 6px 0; }
@@ -40,17 +40,17 @@
 .complete { display: flex; align-items: center; gap: 7px; }
 .work { padding: 19px; min-width: 0; }
 .workHead { display: flex; flex-wrap: wrap; gap: 10px; align-items: start; justify-content: space-between; margin-bottom: 15px; }
-.workHead h2 { font-size: 23px; letter-spacing: -.035em; }
+.workHead h2 { font-size: 1.4375rem; letter-spacing: -.035em; }
 .workHead p { margin-top: 5px; color: var(--muted); overflow-wrap: anywhere; }
 .grandTotal { min-width: 170px; padding: 11px 13px; background: #eaf0ff; border-radius: 9px; color: #233f83; }
 .grandTotal span, .grandTotal strong, .grandTotal small { display: block; }
-.grandTotal strong { font-size: clamp(19px, 3vw, 26px); font-variant-numeric: tabular-nums; }
+.grandTotal strong { font-size: clamp(1.1875rem, calc(3vw * var(--reading-size-scale, 1)), 1.625rem); font-variant-numeric: tabular-nums; }
 .draftFields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 11px; }
 .draftTitle { grid-column: 1 / -1; }
 .siteActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .archiveActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .archiveActions p:not([role=alert]) { color: var(--muted); }
-.archiveActions span[role=status] { color: #216044; font-weight: 650; }
+.archiveActions span[role=status] { color: #216044; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .inlineLink { color: var(--brand); text-decoration: underline; }
 .toolbar, .actions, .pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .toolbar { margin: 16px 0 9px; }
@@ -60,28 +60,28 @@
 .row { display: grid; grid-template-columns: minmax(210px, 1fr) minmax(300px, 1.4fr); align-items: start; border: 1px solid var(--line); border-radius: 9px; background: #fbfcff; gap: 6px 14px; padding: 11px; }
 .row[data-included=false] { background: #f4f6f9; }
 .rowIntro { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
-.rowIntro h3 { margin-top: 4px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.rowIntro h3 { margin-top: 4px; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
 .rowIntro small, .rowFoot small { color: var(--muted); overflow-wrap: anywhere; }
 .include { display: grid; place-items: start center; width: 29px; min-width: 29px; min-height: 32px; padding-top: 2px; cursor: pointer; }
 .include input { width: 17px; height: 17px; accent-color: var(--brand); }
-.term { display: inline-block; margin-top: 5px; font-size: 11px; font-weight: 650; color: #1e428a; background: #e8efff; border-radius: 4px; padding: 3px 5px; }
-.original { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.term { display: inline-block; margin-top: 5px; font-size: .6875rem; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); color: #1e428a; background: #e8efff; border-radius: 4px; padding: 3px 5px; }
+.original { color: var(--muted); font-size: .75rem; margin-top: 4px; }
 .original summary { cursor: pointer; padding: 4px 0; }
 .original p { line-height: 1.5; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rowFields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(75px,1fr); gap: 6px; align-items: end; }
-.rowFields input { width: 100%; min-width: 0; min-height: 42px; margin-top: 4px; padding: 6px; color: var(--ink); background: #fff; border: 1px solid #d6dfed; border-radius: 7px; font-size: 14px; }
-.rowFields label, .rowAmount small { display: block; color: var(--muted); font-size: 11px; font-weight: 650; }
+.rowFields input { width: 100%; min-width: 0; min-height: 42px; margin-top: 4px; padding: 6px; color: var(--ink); background: var(--surface); border: 1px solid #d6dfed; border-radius: 7px; font-size: .875rem; }
+.rowFields label, .rowAmount small { display: block; color: var(--muted); font-size: .6875rem; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .rowAmount { padding: 0 2px 9px; overflow-wrap: anywhere; }
-.rowAmount strong { font-size: 14px; margin-top: 4px; display: block; font-variant-numeric: tabular-nums; }
+.rowAmount strong { font-size: .875rem; margin-top: 4px; display: block; font-variant-numeric: tabular-nums; }
 .rowFoot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; min-height: 34px; padding-left: 36px; }
-.rowFoot button { min-height: 34px; font-size: 12px; margin-left: auto; }
+.rowFoot button { min-height: 34px; font-size: .75rem; margin-left: auto; }
 .rowFoot button + button { margin-left: 0; }
-.matched, .unmatched { font-size: 11px; font-weight: 680; border-radius: 4px; padding: 4px 6px; }
+.matched, .unmatched { font-size: .6875rem; font-weight: min(900, calc(680 + var(--reading-weight-increase, 0))); border-radius: 4px; padding: 4px 6px; }
 .matched { color: #216044; background: #e6f4ed; }
 .unmatched { color: #874717; background: #fcf0de; }
 .pagination, .actions { justify-content: flex-end; margin-top: 12px; }
 .actions p { flex: 1 1 210px; color: var(--muted); }
-.rateHint { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.rateHint { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 .print { display: none; }
 @media (max-width: 880px) {
   .row { grid-template-columns: 1fr; }
@@ -95,7 +95,7 @@
   .work { padding: 12px; }
   .draftFields { grid-template-columns: 1fr; }
   .rowFields { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .rowFields input { min-height: 44px; font-size: 16px; }
+  .rowFields input { min-height: 44px; font-size: 1rem; }
   .include { width: 44px; min-width: 44px; min-height: 44px; }
   .rowFoot button { min-height: 44px; margin-left: 0; }
   .grandTotal { width: 100%; }
@@ -103,7 +103,7 @@
 @media print {
   body:has(.print) :global(.sidebar), body:has(.print) :global(.topbar), body:has(.print) :global(.skip), .screen { display: none; }
   body:has(.print), body:has(.print) :global(.app-shell), body:has(.print) :global(.app-body), body:has(.print) :global(.content) {
-    display: block; min-height: 0; padding: 0; margin: 0; max-width: none; color: #111; background: #fff;
+    display: block; min-height: 0; padding: 0; margin: 0; max-width: none; color: #111; background: var(--surface);
   }
   .print { display: block; width: 100%; }
   .print h1 { font-size: 23pt; }

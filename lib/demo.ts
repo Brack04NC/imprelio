@@ -96,7 +96,8 @@ export function updateDemo(store: Demo, action: Action): Demo {
       if (isDemoTombstoned('client', client_id)) throw new Error('Il cliente è nel cestino. Ripristinalo prima di collegarlo.');
       const existing = next.sites.find(site => site.id === id);
       const code = existing?.code ?? 'CAN-' + String(next.sites.length + 1).padStart(3, '0');
-      const value = { id, name, city, address, manager, status, client_id, code };
+      const value = { id, name, city, address, manager, status, client_id, code,
+        region_code: action.region_code === undefined ? existing?.region_code : action.region_code };
       next.sites = existing ? next.sites.map(site => site.id === id ? value : site) : [value, ...next.sites];
       break;
     }

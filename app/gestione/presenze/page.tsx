@@ -15,13 +15,14 @@ import { demoSiteOptions } from '@/lib/operations-demo';
 export const metadata: Metadata = { title: 'Presenze' };
 
 export default async function Presenze({ searchParams }: {
-  searchParams: Promise<{ azienda?: string; mese?: string; persona?: string }>;
+  searchParams: Promise<{ azienda?: string; mese?: string; giorno?: string; persona?: string }>;
 }) {
   const query = await searchParams;
   const { db, identity, signedIn } = await session(typeof query.azienda === 'string' ? query.azienda : null);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const month = attendanceMonth(query.mese, today);
+  const day = z.iso.date().safeParse(query.giorno);
   const { from, to } = attendanceMonthRange(month);
   const selected = z.uuid().safeParse(query.persona);
   const person = selected.success ? selected.data.toLowerCase() : '';
@@ -36,6 +37,7 @@ export default async function Presenze({ searchParams }: {
 
   return <Shell identity={identity} section="presenze">
     {data ? <AttendanceCalendar key={identity.org.id} identity={identity} today={today} month={month} person={person}
+      initialDay={day.success && day.data.startsWith(month) ? day.data : undefined}
       initial={data.entries} people={data.people} sites={data.sites}/> : <>
       <header className="page-header"><div><h1>Presenze</h1></div></header>
       <section className="panel empty">

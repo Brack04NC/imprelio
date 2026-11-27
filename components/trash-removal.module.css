@@ -10,7 +10,7 @@
 
 .confirm::backdrop { background: #0c192a86; }
 .confirm form { display: grid; gap: 14px; }
-.confirm h2 { font-size: 22px; }
+.confirm h2 { font-size: 1.375rem; }
 .description { display: grid; gap: 6px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 .confirm strong { color: var(--ink); }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }

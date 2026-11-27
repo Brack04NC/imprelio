@@ -8,12 +8,12 @@
 .clientIcon, .siteIcon { display: grid; place-items: center; flex: none; width: 41px; height: 41px; border-radius: 9px; color: var(--brand); background: #ebf1fd; }
 .client[aria-pressed='true'] .clientIcon { background: #dfe9ff; }
 .clientCaption { display: grid; gap: 5px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.clientCaption small, .detailHeader p, .sitesHeader p { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.clientCaption small, .detailHeader p, .sitesHeader p { font-size: .75rem; color: var(--muted); line-height: 1.4; }
 .arrow { flex: none; color: var(--muted); }
 .detail { overflow: hidden; }
 .detailHeader, .sitesHeader { display: flex; align-items: center; gap: 12px; padding: 19px; }
 .detailHeader > div, .sitesHeader > div { flex: 1; min-width: 0; }
-.detailHeader h2 { font-size: clamp(19px, 3vw, 24px); overflow-wrap: anywhere; margin: 0; }
+.detailHeader h2 { font-size: clamp(1.1875rem, calc(3vw * var(--reading-size-scale, 1)), 1.5rem); overflow-wrap: anywhere; margin: 0; }
 .detailHeader p, .sitesHeader p { margin: 4px 0 0; }
 .detailHeader .clientIcon { width: 49px; height: 49px; }
 .detailHeader > .detailActions { display: flex; flex: none; flex-wrap: wrap; gap: 7px; }
@@ -21,12 +21,12 @@
 .deleteButton:hover { background: #fff4f1; }
 .detail .backToDirectory { display: none; }
 .contacts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 4px 19px 18px; margin: 0; }
-.contacts dt { color: var(--muted); font-size: 12px; margin-bottom: 3px; }
+.contacts dt { color: var(--muted); font-size: .75rem; margin-bottom: 3px; }
 .contacts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .contacts a { color: var(--brand); }
 .notes { grid-column: 1 / -1; }
 .sitesHeader { border-top: 1px solid var(--line); padding-bottom: 13px; }
-.sitesHeader h3 { font-size: 16px; margin: 0; }
+.sitesHeader h3 { font-size: 1rem; margin: 0; }
 .siteList { padding: 0 9px 9px; }
 .site { display: flex; align-items: center; gap: 10px; padding: 10px; min-height: 53px; border-radius: 10px; }
 .siteIcon { width: 36px; height: 36px; color: #a45a24; background: #fff1df; }

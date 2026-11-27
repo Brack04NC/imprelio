@@ -12,7 +12,7 @@ import { localVehicleAssignments, localVehicleSubjects, missingAssignmentTargets
 import { compareVehicleLogs, lastVehicleLocation, type VehicleLogEntry, type VehicleLogInput } from '@/lib/vehicle-log';
 import { localVehicleLogs, saveLocalVehicleLog, vehicleLogStorageKey } from '@/lib/vehicle-log-demo';
 import { orgLink, Shell } from './shell';
-import { useRomeToday } from './use-rome-today';
+import { useRomeMinute } from './use-rome-minute';
 import { VehicleLog } from './vehicle-log';
 import { VehicleProfile } from './vehicle-profile';
 
@@ -25,10 +25,10 @@ type Data = {
   deletedTargets: TrashLabel[];
 };
 
-export function VehicleWorkspace({ identity, initial, id, serverToday }: {
-  identity: Identity; initial: Data; id: string; serverToday: string;
+export function VehicleWorkspace({ identity, initial, id, serverToday, serverTime }: {
+  identity: Identity; initial: Data; id: string; serverToday: string; serverTime: string;
 }) {
-  const today = useRomeToday(serverToday);
+  const { today, time } = useRomeMinute(serverToday, serverTime);
   const [data, setData] = useState(initial);
   const [ready, setReady] = useState(!identity.demo);
   const [storageError, setStorageError] = useState(false);
@@ -85,7 +85,7 @@ export function VehicleWorkspace({ identity, initial, id, serverToday }: {
   return <Shell identity={identity} section="magazzino" detail="Scheda veicolo">
     {data.vehicle ? <>
       <VehicleProfile identity={identity} vehicle={data.vehicle} assignments={data.assignments} subjects={data.subjects}
-        sites={data.sites} deletedTargets={data.deletedTargets} today={today}
+        sites={data.sites} deletedTargets={data.deletedTargets} today={today} time={time}
         lastLocation={data.entries ? lastVehicleLocation(data.entries) : null}/>
       {data.entries ? <VehicleLog entries={data.entries} today={today} vehicleId={id} subjects={data.subjects} sites={data.sites}
         editable={!data.vehicle.archived && !storageError} onSave={save}/> : <section className="panel empty">

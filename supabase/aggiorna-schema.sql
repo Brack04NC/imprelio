@@ -1,0 +1,3130 @@
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180030.
+-- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
+-- Riconosce gli schemi da 202611180011 a 202611180030. Verifica lo stato prima delle modifiche.
+-- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
+-- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
+
+do $imprelio_aggiornamento$
+declare
+  partenza text;
+  arrivo text;
+  controlli integer;
+  percorso text := current_setting('search_path');
+  rileva constant text := $imprelio_firme$
+with
+riferimento(tipo, oggetto, firma) as (values
+-- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.document_share_codes', ''),
+  ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.platform_admins', ''),
+  ('tabella', 'imprelio_private.regional_catalog_entries', ''),
+  ('tabella', 'imprelio_private.regional_catalog_sources', ''),
+  ('tabella', 'imprelio_private.regional_catalogs', ''),
+  ('tabella', 'imprelio_private.regional_pricing_beta', ''),
+  ('tabella', 'imprelio_private.trashed_records', ''),
+  ('tabella', 'public.attendance_entries', ''),
+  ('tabella', 'public.clients', ''),
+  ('tabella', 'public.company_settings', ''),
+  ('tabella', 'public.document_imports', ''),
+  ('tabella', 'public.estimate_pdf_files', ''),
+  ('tabella', 'public.estimate_quotes', ''),
+  ('tabella', 'public.estimate_rates', ''),
+  ('tabella', 'public.financial_accounts', ''),
+  ('tabella', 'public.financial_entries', ''),
+  ('tabella', 'public.interventions', ''),
+  ('tabella', 'public.invitations', ''),
+  ('tabella', 'public.notification_history', ''),
+  ('tabella', 'public.operation_records', ''),
+  ('tabella', 'public.organization_members', ''),
+  ('tabella', 'public.organizations', ''),
+  ('tabella', 'public.site_staff_assignments', ''),
+  ('tabella', 'public.sites', ''),
+  ('tabella', 'public.vehicle_assignments', ''),
+  ('tabella', 'public.vehicle_log_entries', ''),
+  ('tabella', 'public.worker_deadlines', '')
+-- FINE FIRME GENERATE
+),
+contesto as materialized (select pg_catalog.set_config('search_path', 'pg_catalog', true)),
+ruoli as (
+  select r.oid, r.rolname, r.rolsuper, r.rolbypassrls, r.rolreplication
+  from pg_catalog.pg_roles r where r.rolname in ('anon', 'authenticated')
+),
+tabelle as materialized (
+  select c.oid, n.nspname || '.' || c.relname as nome, c.relkind, c.relrowsecurity, c.relforcerowsecurity
+  from contesto, pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  where c.relkind in ('r', 'p') and (
+    n.nspname = 'imprelio_private' or n.nspname = 'public' and exists (
+      select 1 from riferimento r where r.tipo = 'tabella' and r.oggetto = n.nspname || '.' || c.relname
+    )
+  )
+),
+funzioni as (
+  select p.*, l.lanname, n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' as nome
+  from contesto, pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid = p.pronamespace join pg_catalog.pg_language l on l.oid = p.prolang
+  where n.nspname = 'imprelio_private'
+    or n.nspname = 'public' and (left(p.proname, 9) = 'imprelio_' or p.proname = 'claim_imprelio_invitations')
+),
+policy_targets as (
+  select oid, nome, false as storage from tabelle
+  union all
+  select pg_catalog.to_regclass('storage.objects'), 'storage.objects', true
+),
+lettura(tipo, oggetto, attributi) as (
+  select 'ruolo', rolname::text, jsonb_build_array(rolsuper, rolbypassrls, rolreplication) from ruoli
+  union all
+  select 'schema', n.nspname::text, (
+    select jsonb_agg(jsonb_build_array(r.rolname, pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE'),
+      pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')) order by r.rolname)
+    from ruoli r
+  ) from pg_catalog.pg_namespace n where n.nspname = 'imprelio_private'
+  union all
+  select 'tabella', t.nome, jsonb_build_array(t.relkind, t.relrowsecurity, t.relforcerowsecurity, (
+    select jsonb_agg(jsonb_build_array(r.rolname, (
+      select jsonb_agg(pg_catalog.has_table_privilege(r.oid, t.oid, op) order by op)
+      from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) op
+    )) order by r.rolname) from ruoli r
+  )) from tabelle t
+  union all
+  select 'colonna', t.nome || '.' || a.attname, jsonb_build_array(
+    pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity, a.attgenerated,
+    pg_catalog.pg_get_expr(d.adbin, d.adrelid), (
+      select jsonb_agg(jsonb_build_array(r.rolname, (
+        select jsonb_agg(pg_catalog.has_column_privilege(r.oid, t.oid, a.attnum, op) order by op)
+        from unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) op
+      )) order by r.rolname) from ruoli r
+    ))
+  from tabelle t join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
+  left join pg_catalog.pg_attrdef d on (d.adrelid, d.adnum) = (t.oid, a.attnum)
+  union all
+  select 'vincolo', t.nome || '.' || c.conname,
+    jsonb_build_array(c.contype, c.convalidated, c.condeferrable, c.condeferred, pg_catalog.pg_get_constraintdef(c.oid, false))
+  from tabelle t join pg_catalog.pg_constraint c on c.conrelid = t.oid and c.contype <> 'n'
+  union all
+  select 'indice', t.nome || '.' || c.relname,
+    jsonb_build_array(i.indisvalid, i.indisready, pg_catalog.pg_get_indexdef(i.indexrelid))
+  from tabelle t join pg_catalog.pg_index i on i.indrelid = t.oid join pg_catalog.pg_class c on c.oid = i.indexrelid
+  union all
+  select 'trigger', t.nome || '.' || g.tgname,
+    jsonb_build_array(g.tgenabled, pg_catalog.pg_get_triggerdef(g.oid, false))
+  from tabelle t join pg_catalog.pg_trigger g on g.tgrelid = t.oid and not g.tgisinternal
+  union all
+  select 'funzione', f.nome, jsonb_build_array(
+    f.lanname, f.prosecdef, f.proleakproof, f.proisstrict, f.provolatile, f.proparallel, f.proretset,
+    pg_catalog.format_type(f.prorettype, null), f.proargnames, f.proargmodes,
+    array(select pg_catalog.format_type(a, null) from unnest(f.proallargtypes) a),
+    pg_catalog.pg_get_expr(f.proargdefaults, 0), f.proconfig,
+    replace(btrim(f.prosrc, chr(10) || chr(13) || chr(9) || ' '), chr(13) || chr(10), chr(10)),
+    (
+      select jsonb_agg(jsonb_build_array(r.rolname, pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE')) order by r.rolname)
+      from ruoli r
+    ),
+    f.proowner in (select oid from ruoli)
+  ) from funzioni f
+  union all
+  select 'policy', t.nome || '.' || p.polname, jsonb_build_array(
+    p.polcmd, p.polpermissive, array(
+      select case when id = 0 then 'public' else r.rolname::text end
+      from unnest(p.polroles) id left join pg_catalog.pg_roles r on r.oid = id
+      order by 1
+    ), pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
+  from policy_targets t join pg_catalog.pg_policy p on p.polrelid = t.oid
+  -- Le policy restrittive dei bucket Imprelio restano efficaci con le policy altrui.
+  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_'
+  union all
+  select 'protezione', 'storage.objects', jsonb_build_array(c.relkind, c.relrowsecurity)
+  from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
+  union all
+  select 'bucket', b.id, jsonb_build_array(b.name, b.public, b.file_size_limit,
+    array(select mime from unnest(b.allowed_mime_types) mime order by mime))
+  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals')
+),
+attuale as (
+  select tipo, oggetto, md5(attributi::text) as firma from lettura
+)
+,
+versioni(migrazione, file_sql, controlli, firma) as (values
+  ('202611180011', '202611180011_scadenze_operai.sql', 334, '6315e1dbb1d8952542c154db360ffa5a'),
+  ('202611180012', '202611180012_notifiche.sql', 336, '983017cf477f5020c407dcfb0fe18289'),
+  ('202611180013', '202611180013_cestino_schede.sql', 341, '05f9e704985d91bb91ea29822f4bbf20'),
+  ('202611180014', '202611180014_cestino_controlli.sql', 356, 'cf2c03e209d7bef0d2e28afcc7aaf717'),
+  ('202611180015', '202611180015_cronologia_notifiche.sql', 371, '671a725041d4c60830ab25ed82935886'),
+  ('202611180016', '202611180016_registro_veicoli.sql', 405, '7986f777549dfce0eb5996b15ace9509'),
+  ('202611180017', '202611180017_archivio_documenti.sql', 444, 'ab7cefc23f893196efee5bad69660adc'),
+  ('202611180018', '202611180018_cestino_rls.sql', 444, 'a52a358f261c1fd2821ac0864e4ac886'),
+  ('202611180019', '202611180019_cestino_documenti.sql', 446, 'a72d8a8cb79e856536d6e4bbd5c5d826'),
+  ('202611180020', '202611180020_veicoli_senza_giacenza.sql', 449, '2b0d3185830cdeb6c8990da16ad6a64d'),
+  ('202611180021', '202611180021_assegnazioni_personale.sql', 468, '66e94c90be9b0e8f25a6acd8bbe4cbc4'),
+  ('202611180022', '202611180022_presenze_multiple.sql', 469, 'f85143e0d4db80729b48bedc172d9cda'),
+  ('202611180023', '202611180023_supervisione_aziende.sql', 482, 'bcc170a72e7f392de08f0165bc1be7dc'),
+  ('202611180024', '202611180024_fasce_orarie_veicoli.sql', 485, 'a6c319bbceeac1fe63d423f43a48ad0e'),
+  ('202611180025', '202611180025_condivisioni_documenti.sql', 510, '7be58d7cb94ff2a40217aedba4fec627'),
+  ('202611180026', '202611180026_prezzario_regionale.sql', 582, '3231ec7aa43b6d3014ef33eb3b44b964'),
+  ('202611180027', '202611180027_company_settings.sql', 606, '80b65b47f62680ad9d129d4180757563'),
+  ('202611180028', '202611180028_regional_catalog_settings.sql', 626, '46d6f7c13c317bc5126a1dfc87f16c78'),
+  ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
+  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687')
+),
+impronta as (select count(*)::integer as controlli,
+  md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
+    order by tipo collate "C", oggetto collate "C")) as firma from attuale),
+rilevata as (
+  select v.migrazione from versioni v join impronta i using (controlli, firma)
+)
+select v.migrazione, i.controlli from impronta i left join rilevata v on true
+$imprelio_firme$;
+begin
+  if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:aggiorna-schema', 0)) then
+    raise exception 'Un aggiornamento Imprelio è già in corso. Riprova quando è terminato.';
+  end if;
+  perform pg_catalog.set_config('lock_timeout', '5s', true);
+  execute rileva into partenza, controlli;
+  if partenza is null then
+    raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
+      using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
+  end if;
+  if partenza = '202611180030' then
+    raise notice 'Schema Imprelio già aggiornato a %.', partenza;
+    perform pg_catalog.set_config('search_path', percorso, true);
+    return;
+  end if;
+
+  perform pg_catalog.set_config('search_path', 'public, extensions', true);
+  if partenza < '202611180012' then
+    raise notice 'Applico %', '202611180012_notifiche.sql';
+    execute $imprelio_m202611180012$
+-- Quote sources can predate the archive filename format. Match the normalization
+-- in estimatePdfFileName, including the limit in UTF-16 code units.
+create function imprelio_private.normalized_estimate_pdf_name(source_name text)
+returns text language sql immutable strict set search_path = '' as $$
+  with cleaned as (
+    select regexp_replace(regexp_replace(source_name, '[.]pdf$', '', 'i'), E'[\\x01-\\x1f\\x7f/\\\\]', ' ', 'g') as stem,
+      coalesce(substring(source_name from '(?i)[.]pdf$'), '.pdf') as extension,
+      U&' \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF' as spaces
+  ), parts as (
+    select btrim(stem, spaces) as stem, extension, spaces
+    from cleaned
+  )
+  select coalesce(nullif(btrim(
+    case when octet_length(stem) <= 246 then stem else left(stem, (
+      select count(*)::integer from (
+        select sum(case when ascii(character.value) > 65535 then 2 else 1 end)
+          over (order by character.position) as units
+        from string_to_table(parts.stem, null) with ordinality as character(value, position)
+      ) as sizes
+      where sizes.units <= 246
+    )) end, spaces
+  ), ''), 'Computo') || extension
+  from parts;
+$$;
+
+revoke all on function imprelio_private.normalized_estimate_pdf_name(text) from public, anon, authenticated;
+
+create function public.imprelio_pending_estimate_pdfs(org uuid)
+returns table (id uuid, site_id uuid, file_name text, uploaded_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+
+  return query
+    -- A quote and its source PDF have independent IDs. Treat the source as handled
+    -- when any active or deleted quote has the same filename in the same site.
+    with handled_sources as (
+      select quote.site_id::text as site, imprelio_private.normalized_estimate_pdf_name(quote.source_name) as name
+      from public.estimate_quotes as quote
+      where quote.organization_id = org
+      union all
+      select archived.snapshot->>'site_id', imprelio_private.normalized_estimate_pdf_name(archived.snapshot->>'source_name')
+      from imprelio_private.trashed_records as archived
+      where archived.organization_id = org and archived.entity = 'quote'
+    )
+    select file.id, file.site_id, file.file_name, file.uploaded_at
+    from public.estimate_pdf_files as file
+    where file.organization_id = org and file.uploaded_at is not null
+      and not exists (
+        select 1 from handled_sources as handled
+        where handled.site = file.site_id::text and handled.name = file.file_name
+      )
+    order by file.uploaded_at desc, file.id;
+end;
+$$;
+
+revoke all on function public.imprelio_pending_estimate_pdfs(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_pending_estimate_pdfs(uuid) to authenticated;
+$imprelio_m202611180012$;
+  end if;
+
+  if partenza < '202611180013' then
+    raise notice 'Applico %', '202611180013_cestino_schede.sql';
+    execute $imprelio_m202611180013$
+alter table imprelio_private.trashed_records
+  drop constraint trashed_records_entity_check,
+  add constraint trashed_records_entity_check check (
+    entity in ('intervention', 'quote', 'operation', 'client', 'site', 'worker_deadline', 'estimate_pdf')
+  );
+
+create index trashed_records_timeline
+  on imprelio_private.trashed_records (organization_id, deleted_at desc, entity, id);
+
+create function imprelio_private.is_trashed(org uuid, entity text, target uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select case when target is null or not imprelio_private.has_access(org) then false else exists (
+    select 1 from imprelio_private.trashed_records as record
+    where record.organization_id = org and record.entity = $2 and record.id = target
+  ) end;
+$$;
+
+revoke all on function imprelio_private.is_trashed(uuid, text, uuid) from public, anon, authenticated;
+grant execute on function imprelio_private.is_trashed(uuid, text, uuid) to authenticated;
+
+alter policy clients_read on public.clients using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'client', id)
+);
+alter policy sites_read on public.sites using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', id)
+);
+alter policy interventions_read on public.interventions using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+);
+alter policy operation_records_read on public.operation_records using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', id)
+);
+alter policy worker_deadlines_read on public.worker_deadlines using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'worker_deadline', id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', worker_id)
+);
+alter policy estimate_pdf_files_read on public.estimate_pdf_files using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'estimate_pdf', id)
+);
+
+-- Interventions and quotes retain their existing snapshot-and-remove lifecycle.
+alter function public.imprelio_trash_write(uuid, text, uuid, text) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_trash_write(uuid, text, uuid, text) from public, anon, authenticated;
+
+create function public.imprelio_trash_write(org uuid, entity text, target uuid, operation text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  entity_kind text := entity;
+  original jsonb;
+  archived jsonb;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if target is null or coalesce(entity_kind, '') not in (
+    'intervention', 'quote', 'operation', 'client', 'site', 'worker_deadline', 'estimate_pdf'
+  ) or coalesce(operation, '') not in ('delete', 'restore') then
+    raise exception 'Operazione non valida' using errcode = '22023';
+  end if;
+
+  -- Serialize with stock, links and writes to records which may be moved to the trash.
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:operations:' || org::text, 0));
+  if entity_kind in ('intervention', 'quote') then
+    return imprelio_private.imprelio_trash_write(org, entity_kind, target, operation);
+  end if;
+
+  select record.snapshot into archived from imprelio_private.trashed_records as record
+    where record.organization_id = org and record.entity = entity_kind and record.id = target;
+
+  if operation = 'delete' and archived is not null then
+    return jsonb_build_object('id', target);
+  end if;
+
+  -- Retain the backing row so dependent documents, attendance and Storage objects keep their identity.
+  case entity_kind
+    when 'operation' then
+      select to_jsonb(record) into original from public.operation_records as record
+        where record.organization_id = org and record.id = target;
+    when 'client' then
+      select to_jsonb(record) into original from public.clients as record
+        where record.organization_id = org and record.id = target;
+    when 'site' then
+      select to_jsonb(record) into original from public.sites as record
+        where record.organization_id = org and record.id = target;
+    when 'worker_deadline' then
+      select to_jsonb(record) into original from public.worker_deadlines as record
+        where record.organization_id = org and record.id = target;
+    when 'estimate_pdf' then
+      select to_jsonb(record) into original from public.estimate_pdf_files as record
+        where record.organization_id = org and record.id = target and record.uploaded_at is not null;
+  end case;
+
+  if original is null then
+    raise exception 'Scheda non disponibile' using errcode = 'P0002';
+  end if;
+
+  if operation = 'delete' then
+    if entity_kind = 'client' and exists (
+      select 1 from public.sites as site
+      where site.organization_id = org and site.client_id = target
+        and not imprelio_private.is_trashed(org, 'site', site.id)
+    ) then
+      raise exception 'Cliente con cantieri attivi' using errcode = 'P0001';
+    end if;
+    if entity_kind = 'operation' and not (original->>'archived')::boolean then
+      perform public.imprelio_operation_write(org, jsonb_build_object(
+        'action', 'archive', 'kind', original->>'kind', 'id', target
+      ));
+    end if;
+    insert into imprelio_private.trashed_records (organization_id, entity, id, snapshot)
+      values (org, entity_kind, target, original);
+  elsif archived is not null then
+    if entity_kind = 'site' and imprelio_private.is_trashed(org, 'client', (original->>'client_id')::uuid) then
+      raise exception 'Il cliente collegato è nel cestino' using errcode = '23503';
+    end if;
+    if entity_kind = 'worker_deadline' and imprelio_private.is_trashed(org, 'operation', (original->>'worker_id')::uuid) then
+      raise exception 'L’operaio collegato è nel cestino' using errcode = '23503';
+    end if;
+
+    delete from imprelio_private.trashed_records as record
+      where record.organization_id = org and record.entity = entity_kind and record.id = target;
+    if entity_kind = 'operation' and not (archived->>'archived')::boolean then
+      -- If the stock check fails, PostgreSQL rolls back removal of the tombstone.
+      perform public.imprelio_operation_write(org, jsonb_build_object(
+        'action', 'restore', 'kind', archived->>'kind', 'id', target
+      ));
+    end if;
+  end if;
+
+  return jsonb_build_object('id', target);
+end;
+$$;
+
+revoke all on function public.imprelio_trash_write(uuid, text, uuid, text) from public, anon, authenticated;
+grant execute on function public.imprelio_trash_write(uuid, text, uuid, text) to authenticated;
+
+create function public.imprelio_trash_list(org uuid)
+returns table (id uuid, kind text, label text, deleted_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+
+  return query select record.id, record.entity,
+    case record.entity
+      when 'client' then record.snapshot->>'name'
+      when 'site' then record.snapshot->>'name'
+      when 'estimate_pdf' then record.snapshot->>'file_name'
+      when 'intervention' then concat_ws(' · ', case record.snapshot->>'kind'
+        when 'survey' then 'Sopralluogo'
+        when 'assembly' then 'Montaggio'
+        when 'adjustment' then 'Modifica'
+        when 'dismantling' then 'Smontaggio'
+        else 'Intervento'
+      end, nullif(record.snapshot->>'zone', ''))
+      else record.snapshot->>'title'
+    end,
+    record.deleted_at
+  from imprelio_private.trashed_records as record
+  where record.organization_id = org
+  order by record.deleted_at desc, record.entity, record.id;
+end;
+$$;
+
+revoke all on function public.imprelio_trash_list(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_trash_list(uuid) to authenticated;
+
+-- Keep the existing filename matching logic for notifications and exclude deleted sources.
+alter function public.imprelio_pending_estimate_pdfs(uuid) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_pending_estimate_pdfs(uuid) from public, anon, authenticated;
+
+create function public.imprelio_pending_estimate_pdfs(org uuid)
+returns table (id uuid, site_id uuid, file_name text, uploaded_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select file.id, file.site_id, file.file_name, file.uploaded_at
+  from imprelio_private.imprelio_pending_estimate_pdfs(org) as file
+  where not imprelio_private.is_trashed(org, 'estimate_pdf', file.id)
+    and not imprelio_private.is_trashed(org, 'site', file.site_id)
+  order by file.uploaded_at desc, file.id;
+$$;
+
+revoke all on function public.imprelio_pending_estimate_pdfs(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_pending_estimate_pdfs(uuid) to authenticated;
+$imprelio_m202611180013$;
+  end if;
+
+  if partenza < '202611180014' then
+    raise notice 'Applico %', '202611180014_cestino_controlli.sql';
+    execute $imprelio_m202611180014$
+-- Share the organization lock with the trash lifecycle and the operational writers.
+create function imprelio_private.lock_live_records(org uuid)
+returns void language sql set search_path = '' as $$
+  select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:operations:' || org::text, 0));
+$$;
+
+create function imprelio_private.check_live_record()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  entity text := nullif(tg_argv[0], '');
+  linked_kind text := tg_argv[1];
+  linked_id uuid;
+begin
+  if tg_table_name = 'estimate_quotes' and tg_op = 'UPDATE' then
+    -- Direct quote updates already hold the row lock. Retry if deletion holds the organization lock.
+    if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:operations:' || new.organization_id::text, 0)) then
+      raise exception 'Preventivo in aggiornamento. Riprova.' using errcode = '55P03';
+    end if;
+  else
+    perform imprelio_private.lock_live_records(new.organization_id);
+  end if;
+
+  if entity is not null and imprelio_private.is_trashed(new.organization_id, entity, new.id) then
+    raise exception 'La scheda è nel cestino' using errcode = 'P0002';
+  end if;
+
+  -- Changing only archival state may preserve the historical site of an existing record.
+  if entity = 'operation' and tg_op = 'UPDATE' then
+    if new.archived is distinct from old.archived and new.site_id is not distinct from old.site_id then
+      return new;
+    end if;
+  end if;
+
+  if linked_kind = 'client' then
+    linked_id := new.client_id;
+  elsif linked_kind = 'site' then
+    linked_id := new.site_id;
+  end if;
+  if linked_id is not null and imprelio_private.is_trashed(new.organization_id, linked_kind, linked_id) then
+    raise exception 'La scheda collegata è nel cestino' using errcode = '23503';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.lock_live_records(uuid), imprelio_private.check_live_record() from public, anon, authenticated;
+
+create trigger a_cestino_live_write before insert or update on public.clients
+  for each row execute function imprelio_private.check_live_record('client', '');
+create trigger a_cestino_live_write before insert or update on public.sites
+  for each row execute function imprelio_private.check_live_record('site', 'client');
+create trigger a_cestino_live_write before insert or update on public.operation_records
+  for each row execute function imprelio_private.check_live_record('operation', 'site');
+create trigger a_cestino_live_write before insert or update on public.interventions
+  for each row execute function imprelio_private.check_live_record('', 'site');
+create trigger a_cestino_live_write before insert or update on public.estimate_quotes
+  for each row execute function imprelio_private.check_live_record('', 'site');
+create trigger a_cestino_live_write before insert or update on public.estimate_pdf_files
+  for each row execute function imprelio_private.check_live_record('estimate_pdf', 'site');
+create trigger a_cestino_live_write before insert or update on public.vehicle_assignments
+  for each row execute function imprelio_private.check_live_record('', 'site');
+create trigger a_cestino_live_write before insert or update on public.attendance_entries
+  for each row execute function imprelio_private.check_live_record('', 'site');
+create trigger a_cestino_live_write before insert or update of site_id, organization_id on public.financial_entries
+  for each row execute function imprelio_private.check_live_record('', 'site');
+
+-- Take the organization lock before legacy site and intervention writers obtain row locks.
+alter function public.imprelio_write(uuid, jsonb) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_write(uuid, jsonb) from public, anon, authenticated;
+create function public.imprelio_write(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if payload->>'action' in ('site', 'job', 'jobStatus') then
+    if not imprelio_private.has_access(org) then
+      raise exception 'Accesso negato' using errcode = '42501';
+    end if;
+    perform imprelio_private.lock_live_records(org);
+  end if;
+  perform imprelio_private.imprelio_write(org, payload);
+end;
+$$;
+
+-- An idempotent archive or restore can return without executing an UPDATE trigger.
+alter function public.imprelio_operation_write(uuid, jsonb) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_operation_write(uuid, jsonb) from public, anon, authenticated;
+create function public.imprelio_operation_write(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if payload->>'action' in ('save', 'archive', 'restore') and jsonb_typeof(payload->'id') = 'string'
+    and imprelio_private.is_trashed(org, 'operation', (payload->>'id')::uuid) then
+    raise exception 'La scheda è nel cestino' using errcode = 'P0002';
+  end if;
+  perform imprelio_private.imprelio_operation_write(org, payload);
+exception when invalid_text_representation then
+  raise exception 'Dati della scheda non validi' using errcode = '22023';
+end;
+$$;
+
+alter function public.imprelio_worker_deadline_write(uuid, jsonb) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_worker_deadline_write(uuid, jsonb) from public, anon, authenticated;
+create function public.imprelio_worker_deadline_write(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if payload->>'action' in ('save', 'archive', 'restore') and jsonb_typeof(payload->'id') = 'string'
+    and imprelio_private.is_trashed(org, 'worker_deadline', (payload->>'id')::uuid) then
+    raise exception 'La scadenza è nel cestino' using errcode = 'P0002';
+  end if;
+  return imprelio_private.imprelio_worker_deadline_write(org, payload);
+exception when invalid_text_representation then
+  raise exception 'Dati della scadenza non validi' using errcode = '22023';
+end;
+$$;
+
+-- Finalizing an existing reservation can return metadata without writing the row.
+alter function public.imprelio_finish_estimate_pdf(uuid, uuid) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_finish_estimate_pdf(uuid, uuid) from public, anon, authenticated;
+create function public.imprelio_finish_estimate_pdf(org uuid, file_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if imprelio_private.is_trashed(org, 'estimate_pdf', file_id) then
+    raise exception 'Il PDF è nel cestino' using errcode = 'P0002';
+  end if;
+  if exists (
+    select 1 from public.estimate_pdf_files as file
+    where file.organization_id = org and file.id = file_id
+      and imprelio_private.is_trashed(org, 'site', file.site_id)
+  ) then
+    raise exception 'Il cantiere è nel cestino' using errcode = '23503';
+  end if;
+  return imprelio_private.imprelio_finish_estimate_pdf(org, file_id);
+end;
+$$;
+
+revoke all on function public.imprelio_write(uuid, jsonb), public.imprelio_operation_write(uuid, jsonb),
+  public.imprelio_worker_deadline_write(uuid, jsonb), public.imprelio_finish_estimate_pdf(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_write(uuid, jsonb), public.imprelio_operation_write(uuid, jsonb),
+  public.imprelio_worker_deadline_write(uuid, jsonb), public.imprelio_finish_estimate_pdf(uuid, uuid) to authenticated;
+$imprelio_m202611180014$;
+  end if;
+
+  if partenza < '202611180015' then
+    raise notice 'Applico %', '202611180015_cronologia_notifiche.sql';
+    execute $imprelio_m202611180015$
+create table public.notification_history (
+  organization_id uuid not null references public.organizations on delete cascade,
+  user_id uuid not null references auth.users on delete cascade,
+  key text not null check (length(key) between 1 and 240),
+  item jsonb not null,
+  recorded_at timestamptz not null default now(),
+  primary key (organization_id, user_id, key),
+  check (
+    jsonb_typeof(item) = 'object'
+    and item ?& array['id','category','priority','title','detail','status','date','href','actionLabel']
+    and item - array['id','category','priority','title','detail','status','date','href','actionLabel'] = '{}'::jsonb
+    and jsonb_typeof(item->'id') = 'string' and length(item->>'id') between 1 and 180
+    and jsonb_typeof(item->'category') = 'string' and item->>'category' in ('agenda','deadlines','estimates','workers','vehicles')
+    and jsonb_typeof(item->'priority') = 'string' and item->>'priority' in ('urgent','soon','info')
+    and jsonb_typeof(item->'title') = 'string' and length(item->>'title') between 1 and 300
+    and jsonb_typeof(item->'detail') = 'string' and length(item->>'detail') <= 350
+    and jsonb_typeof(item->'status') = 'string' and length(item->>'status') between 1 and 80
+    and jsonb_typeof(item->'actionLabel') = 'string' and length(item->>'actionLabel') between 1 and 100
+    and (item->'date' = 'null'::jsonb or (
+      jsonb_typeof(item->'date') = 'string'
+      and item->>'date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and (item->>'date')::date >= '0001-01-01'::date
+    ))
+    and jsonb_typeof(item->'href') = 'string' and length(item->>'href') <= 300
+    and item->>'href' ~ '^/(agenda|gestione/(amministrazione|computi-metrici|preventivi-computo|magazzino|operai/[0-9a-f-]{36}/scadenze))([?][a-zA-Z0-9_=&%-]+)?(#archivio-pdf)?$'
+  )
+);
+
+create index notification_history_timeline on public.notification_history (organization_id, user_id, recorded_at desc, key);
+alter table public.notification_history enable row level security;
+create policy notification_history_read on public.notification_history for select to authenticated
+  using (user_id = (select auth.uid()) and imprelio_private.has_access(organization_id));
+revoke all on public.notification_history from public, anon, authenticated;
+grant select on public.notification_history to authenticated;
+
+create function public.imprelio_record_notifications(org uuid, reminders jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  actor uuid := auth.uid();
+begin
+  if actor is null or not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(reminders) is distinct from 'array' or octet_length(reminders::text) > 300000 then
+    raise exception 'Avvisi non validi' using errcode = '22023';
+  end if;
+  if jsonb_array_length(reminders) > 200 then
+    raise exception 'Troppi avvisi' using errcode = '22023';
+  end if;
+  insert into public.notification_history as saved (organization_id, user_id, key, item)
+    select org, actor, row.key, row.item
+    from jsonb_to_recordset(reminders) as row(key text, item jsonb)
+    order by row.key
+    on conflict (organization_id, user_id, key) do update set item = excluded.item
+    where saved.item is distinct from excluded.item;
+end;
+$$;
+revoke all on function public.imprelio_record_notifications(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_record_notifications(uuid, jsonb) to authenticated;
+$imprelio_m202611180015$;
+  end if;
+
+  if partenza < '202611180016' then
+    raise notice 'Applico %', '202611180016_registro_veicoli.sql';
+    execute $imprelio_m202611180016$
+create table public.vehicle_log_entries (
+  organization_id uuid not null references public.organizations on delete cascade,
+  id uuid not null,
+  vehicle_id uuid not null,
+  kind text not null check (kind in ('usage', 'maintenance', 'extraordinary')),
+  state text not null check (state in ('planned', 'done')),
+  title text not null check (length(title) between 1 and 160 and title !~ '(^[[:space:]]|[[:space:]]$)'),
+  start_date date not null,
+  end_date date not null,
+  operator_id uuid,
+  site_id uuid,
+  location text not null default '' check (length(location) <= 200),
+  notes text not null default '' check (length(notes) <= 2000),
+  operator_name text not null default '',
+  site_name text not null default '',
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, id),
+  foreign key (organization_id, vehicle_id) references public.operation_records (organization_id, id),
+  foreign key (organization_id, operator_id) references public.operation_records (organization_id, id),
+  foreign key (organization_id, site_id) references public.sites (organization_id, id),
+  check (start_date between '0001-01-01' and '9999-12-31' and end_date between start_date and '9999-12-31'),
+  check (kind <> 'usage' or (state = 'done' and operator_id is not null and (site_id is not null or location ~ '[^[:space:]]')))
+);
+
+create index vehicle_log_entries_vehicle_dates
+  on public.vehicle_log_entries (organization_id, vehicle_id, start_date desc, id);
+create index vehicle_log_entries_operator
+  on public.vehicle_log_entries (organization_id, operator_id) where operator_id is not null;
+create index vehicle_log_entries_site
+  on public.vehicle_log_entries (organization_id, site_id) where site_id is not null;
+
+alter table public.vehicle_log_entries enable row level security;
+create policy vehicle_log_entries_read on public.vehicle_log_entries for select to authenticated using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', vehicle_id)
+);
+revoke all on public.vehicle_log_entries from public, anon, authenticated;
+grant select on public.vehicle_log_entries to authenticated;
+
+create function public.imprelio_vehicle_log_save(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  entry_id uuid;
+  vehicle uuid;
+  entry_kind text := payload->>'kind';
+  entry_state text := payload->>'state';
+  entry_title text := regexp_replace(coalesce(payload->>'title', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  entry_start date;
+  entry_end date;
+  entry_operator uuid;
+  entry_site uuid;
+  entry_location text := regexp_replace(coalesce(payload->>'location', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  entry_notes text := regexp_replace(coalesce(payload->>'notes', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  operator_label text := '';
+  site_label text := '';
+  previous public.vehicle_log_entries%rowtype;
+  saved jsonb;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 16384
+    or jsonb_typeof(payload->'id') is distinct from 'string'
+    or jsonb_typeof(payload->'vehicle_id') is distinct from 'string'
+    or jsonb_typeof(payload->'title') is distinct from 'string'
+    or jsonb_typeof(payload->'start_date') is distinct from 'string'
+    or jsonb_typeof(payload->'end_date') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'operator_id'), 'null') not in ('string', 'null')
+    or coalesce(jsonb_typeof(payload->'site_id'), 'null') not in ('string', 'null')
+    or coalesce(jsonb_typeof(payload->'location'), 'null') not in ('string', 'null')
+    or coalesce(jsonb_typeof(payload->'notes'), 'null') not in ('string', 'null')
+    or coalesce(entry_kind, '') not in ('usage', 'maintenance', 'extraordinary')
+    or coalesce(entry_state, '') not in ('planned', 'done')
+    or length(entry_title) not between 1 and 160
+    or length(entry_location) > 200 or length(entry_notes) > 2000
+    or payload->>'start_date' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    or payload->>'end_date' !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'Dati del registro non validi' using errcode = '22023';
+  end if;
+
+  entry_id := (payload->>'id')::uuid;
+  vehicle := (payload->>'vehicle_id')::uuid;
+  entry_start := (payload->>'start_date')::date;
+  entry_end := (payload->>'end_date')::date;
+  entry_operator := (payload->>'operator_id')::uuid;
+  entry_site := (payload->>'site_id')::uuid;
+  if entry_end < entry_start
+    or (entry_state = 'done' and entry_end > (now() at time zone 'Europe/Rome')::date)
+    or (entry_kind = 'usage' and (entry_state <> 'done' or entry_operator is null or (entry_site is null and entry_location = ''))) then
+    raise exception 'Controlla le date e i dati della registrazione' using errcode = '22023';
+  end if;
+
+  -- Serialize the availability check with archive, restore and reassignment writers.
+  perform imprelio_private.lock_live_records(org);
+  perform 1 from public.operation_records
+  where organization_id = org and id = vehicle and kind = 'article'
+    and fields->>'category' = 'vehicles' and not archived
+    and not imprelio_private.is_trashed(org, 'operation', id);
+  if not found then
+    raise exception 'Veicolo non disponibile per le modifiche' using errcode = 'P0002';
+  end if;
+
+  select * into previous from public.vehicle_log_entries
+    where organization_id = org and id = entry_id;
+  if found and (previous.vehicle_id <> vehicle or previous.kind <> entry_kind) then
+    raise exception 'Registrazione non disponibile' using errcode = 'P0002';
+  end if;
+
+  -- Unchanged links keep their original labels, including when their records enter the trash.
+  if entry_operator is not null then
+    if previous.operator_id is not distinct from entry_operator then
+      operator_label := previous.operator_name;
+    else
+      select title into operator_label from public.operation_records
+      where organization_id = org and id = entry_operator and kind in ('employee', 'worker', 'crew')
+        and not archived and not imprelio_private.is_trashed(org, 'operation', id);
+      if not found then
+        raise exception 'Operatore non disponibile' using errcode = '23503';
+      end if;
+    end if;
+  end if;
+  if entry_site is not null then
+    if previous.site_id is not distinct from entry_site then
+      site_label := previous.site_name;
+    else
+      select name into site_label from public.sites
+      where organization_id = org and id = entry_site and not imprelio_private.is_trashed(org, 'site', id);
+      if not found then
+        raise exception 'Cantiere non disponibile' using errcode = '23503';
+      end if;
+    end if;
+  end if;
+
+  insert into public.vehicle_log_entries as entry (
+    organization_id, id, vehicle_id, kind, state, title, start_date, end_date, operator_id, site_id, location, notes, operator_name, site_name
+  ) values (
+    org, entry_id, vehicle, entry_kind, entry_state, entry_title, entry_start, entry_end, entry_operator, entry_site,
+    entry_location, entry_notes, operator_label, site_label
+  )
+  on conflict (organization_id, id) do update
+    set state = excluded.state, title = excluded.title, start_date = excluded.start_date, end_date = excluded.end_date,
+      operator_id = excluded.operator_id, site_id = excluded.site_id, location = excluded.location, notes = excluded.notes,
+      operator_name = excluded.operator_name, site_name = excluded.site_name, updated_at = now()
+    where (entry.state, entry.title, entry.start_date, entry.end_date, entry.operator_id, entry.site_id,
+      entry.location, entry.notes, entry.operator_name, entry.site_name) is distinct from
+      (excluded.state, excluded.title, excluded.start_date, excluded.end_date, excluded.operator_id, excluded.site_id,
+      excluded.location, excluded.notes, excluded.operator_name, excluded.site_name)
+  returning to_jsonb(entry) into saved;
+
+  return coalesce(saved, to_jsonb(previous));
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Dati del registro non validi' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_vehicle_log_save(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_vehicle_log_save(uuid, jsonb) to authenticated;
+$imprelio_m202611180016$;
+  end if;
+
+  if partenza < '202611180017' then
+    raise notice 'Applico %', '202611180017_archivio_documenti.sql';
+    execute $imprelio_m202611180017$
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('document-originals', 'document-originals', false, 26214400,
+  array['application/pdf', 'image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update set
+  public = false,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+create function imprelio_private.document_file_suffix(mime text)
+returns text language sql immutable set search_path = '' as $$
+  select case mime
+    when 'application/pdf' then '.pdf'
+    when 'image/jpeg' then '.jpg'
+    when 'image/png' then '.png'
+    when 'image/webp' then '.webp'
+  end;
+$$;
+
+create function imprelio_private.valid_document_extraction(value jsonb, document_kind text)
+returns boolean language plpgsql immutable set search_path = '' as $$
+declare
+  fields jsonb := value->'fields';
+  field_name text;
+  field_names text[] := array['title', 'number', 'date', 'issuer', 'recipient', 'total', 'currency', 'text'];
+begin
+  if jsonb_typeof(value) is distinct from 'object' or jsonb_typeof(fields) is distinct from 'object' then return false; end if;
+  if value - array['fields', 'kind', 'status'] <> '{}'::jsonb
+    or value->>'kind' is distinct from document_kind
+    or coalesce(value->>'status', '') not in ('extracted', 'review', 'unreadable')
+    or fields - field_names <> '{}'::jsonb then return false;
+  end if;
+
+  foreach field_name in array field_names loop
+    if jsonb_typeof(fields->field_name) is distinct from 'string' then return false; end if;
+  end loop;
+
+  if length(fields->>'title') > 250 or length(fields->>'number') > 100
+    or length(fields->>'issuer') > 250 or length(fields->>'recipient') > 250
+    or length(fields->>'text') > 24000
+    or fields->>'total' !~ '^(|-?[0-9]{1,12}([.][0-9]{1,2})?)$'
+    or fields->>'currency' !~ '^(|[A-Z]{3})$' then return false;
+  end if;
+  if fields->>'date' = '' then return true; end if;
+  return fields->>'date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    and (fields->>'date')::date >= date '0001-01-01';
+exception
+  when invalid_datetime_format or datetime_field_overflow then return false;
+end;
+$$;
+
+revoke all on function imprelio_private.document_file_suffix(text),
+  imprelio_private.valid_document_extraction(jsonb, text) from public, anon, authenticated;
+
+create table public.document_imports (
+  organization_id uuid not null references public.organizations on delete cascade,
+  id uuid not null,
+  created_by uuid not null,
+  kind text not null check (kind in ('invoice', 'quote', 'estimate', 'other')),
+  file_name text not null check (
+    length(file_name) between 5 and 250 and file_name = btrim(file_name)
+    and file_name !~ '[[:cntrl:]]' and strpos(file_name, '/') = 0 and strpos(file_name, chr(92)) = 0
+  ),
+  mime_type text not null check (mime_type in ('application/pdf', 'image/jpeg', 'image/png', 'image/webp')),
+  size_bytes integer not null check (size_bytes between 1 and 26214400),
+  site_id uuid,
+  created_at timestamptz not null default now(),
+  uploaded_at timestamptz,
+  extraction jsonb,
+  primary key (organization_id, id),
+  foreign key (organization_id, site_id) references public.sites (organization_id, id),
+  constraint document_imports_extraction_coherent check (
+    (uploaded_at is null and extraction is null)
+    or (uploaded_at is not null and extraction is not null and imprelio_private.valid_document_extraction(extraction, kind))
+  )
+);
+
+create index document_imports_ready
+  on public.document_imports (organization_id, created_at desc, id) where uploaded_at is not null;
+
+alter table public.document_imports enable row level security;
+create policy document_imports_read on public.document_imports for select to authenticated using (
+  imprelio_private.has_access(organization_id)
+  and (uploaded_at is not null or created_by = auth.uid())
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+);
+
+revoke all on public.document_imports from public, anon, authenticated;
+grant select on public.document_imports to authenticated;
+
+alter table public.estimate_pdf_files add column document_extraction jsonb
+  check (document_extraction is null or imprelio_private.valid_document_extraction(document_extraction, 'estimate'));
+
+create function imprelio_private.can_access_document_original(object_name text, for_upload boolean)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if object_name is null or object_name !~ (
+    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/' ||
+    '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](pdf|jpg|png|webp)$'
+  ) then return false; end if;
+
+  return exists (
+    select 1 from public.document_imports as file
+    where file.organization_id = substr(object_name, 1, 36)::uuid
+      and file.id = substr(object_name, 38, 36)::uuid
+      and substr(object_name, 74) = imprelio_private.document_file_suffix(file.mime_type)
+      and imprelio_private.has_access(file.organization_id)
+      and not imprelio_private.is_trashed(file.organization_id, 'site', file.site_id)
+      and case when for_upload then file.uploaded_at is null and file.created_by = auth.uid()
+        else file.uploaded_at is not null or file.created_by = auth.uid() end
+  );
+end;
+$$;
+
+revoke all on function imprelio_private.can_access_document_original(text, boolean) from public, anon, authenticated;
+grant execute on function imprelio_private.can_access_document_original(text, boolean) to authenticated;
+
+create policy document_original_upload on storage.objects
+  for insert to authenticated with check (bucket_id = 'document-originals');
+create policy document_original_read on storage.objects
+  for select to authenticated using (bucket_id = 'document-originals');
+create policy document_original_upload_guard on storage.objects as restrictive
+  for insert to authenticated with check (
+    bucket_id <> 'document-originals' or imprelio_private.can_access_document_original(name, true)
+  );
+create policy document_original_read_guard on storage.objects as restrictive
+  for select to authenticated using (
+    bucket_id <> 'document-originals' or imprelio_private.can_access_document_original(name, false)
+  );
+create policy document_original_update_guard on storage.objects as restrictive
+  for update to authenticated using (bucket_id <> 'document-originals') with check (bucket_id <> 'document-originals');
+create policy document_original_delete_guard on storage.objects as restrictive
+  for delete to authenticated using (bucket_id <> 'document-originals');
+create policy document_original_anon_guard on storage.objects as restrictive
+  for all to anon using (bucket_id <> 'document-originals') with check (bucket_id <> 'document-originals');
+
+create function public.imprelio_prepare_document(org uuid, file_id uuid, document_kind text,
+  original_name text, mime text, bytes integer, site uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  cleaned_name text := btrim(original_name);
+  extension text := imprelio_private.document_file_suffix(mime);
+  saved public.document_imports%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or coalesce(document_kind, '') not in ('invoice', 'quote', 'estimate', 'other')
+    or extension is null or cleaned_name is null or length(cleaned_name) not between 5 and 250
+    or (right(lower(cleaned_name), length(extension)) <> extension
+      and not (mime = 'image/jpeg' and right(lower(cleaned_name), 5) = '.jpeg'))
+    or original_name ~ '[[:cntrl:]]' or strpos(cleaned_name, '/') > 0 or strpos(cleaned_name, chr(92)) > 0
+    or bytes is null or bytes not between 1 and 26214400 then
+    raise exception 'Dati del file non validi' using errcode = '22023';
+  end if;
+
+  perform imprelio_private.lock_live_records(org);
+  if site is not null and (imprelio_private.is_trashed(org, 'site', site)
+    or not exists (select 1 from public.sites where organization_id = org and id = site)) then
+    raise exception 'Cantiere non disponibile' using errcode = 'P0002';
+  end if;
+
+  insert into public.document_imports (organization_id, id, created_by, kind, file_name, mime_type, size_bytes, site_id)
+  values (org, file_id, auth.uid(), document_kind, cleaned_name, mime, bytes, site)
+  on conflict (organization_id, id) do nothing returning * into saved;
+  if not found then
+    select * into saved from public.document_imports where organization_id = org and id = file_id;
+    if (saved.uploaded_at is null and saved.created_by is distinct from auth.uid())
+      or (saved.kind, saved.file_name, saved.mime_type, saved.size_bytes, saved.site_id)
+        is distinct from (document_kind, cleaned_name, mime, bytes, site) then
+      raise exception 'Identificativo del file già utilizzato' using errcode = '23505';
+    end if;
+  end if;
+  return to_jsonb(saved);
+end;
+$$;
+
+create function public.imprelio_finish_document(org uuid, file_id uuid, document_data jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved public.document_imports%rowtype;
+  object_metadata jsonb;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  perform imprelio_private.lock_live_records(org);
+
+  select * into saved from public.document_imports
+  where organization_id = org and id = file_id for update;
+  if not found or (saved.uploaded_at is null and saved.created_by is distinct from auth.uid())
+    or imprelio_private.is_trashed(org, 'site', saved.site_id) then
+    raise exception 'Documento non disponibile' using errcode = 'P0002';
+  end if;
+  if saved.uploaded_at is not null then return to_jsonb(saved); end if;
+  if not imprelio_private.valid_document_extraction(document_data, saved.kind) then
+    raise exception 'Dati del documento non validi' using errcode = '22023';
+  end if;
+
+  select metadata into object_metadata from storage.objects where bucket_id = 'document-originals'
+    and name = org::text || '/' || file_id::text || imprelio_private.document_file_suffix(saved.mime_type);
+  if not found then return null; end if;
+  if object_metadata->>'size' is distinct from saved.size_bytes::text
+    or lower(object_metadata->>'mimetype') is distinct from saved.mime_type then
+    raise exception 'Il file caricato non corrisponde all’originale selezionato' using errcode = '22023';
+  end if;
+
+  update public.document_imports set uploaded_at = now(), extraction = document_data
+    where organization_id = org and id = file_id returning * into saved;
+  return to_jsonb(saved);
+end;
+$$;
+
+create function public.imprelio_attach_estimate_document(org uuid, file_id uuid, document_data jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved public.estimate_pdf_files%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if not imprelio_private.valid_document_extraction(document_data, 'estimate') then
+    raise exception 'Dati del computo non validi' using errcode = '22023';
+  end if;
+
+  perform imprelio_private.lock_live_records(org);
+  select * into saved from public.estimate_pdf_files where organization_id = org and id = file_id
+    and uploaded_at is not null for update;
+  if not found or imprelio_private.is_trashed(org, 'estimate_pdf', file_id)
+    or imprelio_private.is_trashed(org, 'site', saved.site_id) then
+    raise exception 'Computo non disponibile' using errcode = 'P0002';
+  end if;
+  if saved.document_extraction is null then
+    update public.estimate_pdf_files set document_extraction = document_data
+      where organization_id = org and id = file_id returning * into saved;
+  end if;
+  return to_jsonb(saved);
+end;
+$$;
+
+revoke all on function public.imprelio_prepare_document(uuid, uuid, text, text, text, integer, uuid),
+  public.imprelio_finish_document(uuid, uuid, jsonb), public.imprelio_attach_estimate_document(uuid, uuid, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_prepare_document(uuid, uuid, text, text, text, integer, uuid),
+  public.imprelio_finish_document(uuid, uuid, jsonb), public.imprelio_attach_estimate_document(uuid, uuid, jsonb)
+  to authenticated;
+$imprelio_m202611180017$;
+  end if;
+
+  if partenza < '202611180018' then
+    raise notice 'Applico %', '202611180018_cestino_rls.sql';
+    execute $imprelio_m202611180018$
+-- Le funzioni del cestino accedono alla tabella come proprietario.
+-- RLS mantiene chiuso l’accesso diretto anche in presenza di grant futuri.
+alter table imprelio_private.trashed_records enable row level security;
+$imprelio_m202611180018$;
+  end if;
+
+  if partenza < '202611180019' then
+    raise notice 'Applico %', '202611180019_cestino_documenti.sql';
+    execute $imprelio_m202611180019$
+alter table imprelio_private.trashed_records
+  drop constraint trashed_records_entity_check,
+  add constraint trashed_records_entity_check check (
+    entity in ('intervention', 'quote', 'operation', 'client', 'site', 'worker_deadline', 'estimate_pdf', 'document_import')
+  );
+
+alter policy document_imports_read on public.document_imports using (
+  imprelio_private.has_access(organization_id)
+  and (uploaded_at is not null or created_by = auth.uid())
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'document_import', id)
+);
+
+-- Copre anche le prenotazioni ripetute con ON CONFLICT durante l'importazione.
+create trigger a_cestino_live_write before insert or update on public.document_imports
+  for each row execute function imprelio_private.check_live_record('document_import', 'site');
+
+alter function public.imprelio_trash_write(uuid, text, uuid, text) rename to trash_existing_records;
+alter function public.trash_existing_records(uuid, text, uuid, text) set schema imprelio_private;
+revoke all on function imprelio_private.trash_existing_records(uuid, text, uuid, text) from public, anon, authenticated;
+
+create function public.imprelio_trash_write(org uuid, entity text, target uuid, operation text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved public.document_imports%rowtype;
+begin
+  if entity is distinct from 'document_import' then
+    return imprelio_private.trash_existing_records(org, entity, target, operation);
+  end if;
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if target is null or coalesce(operation, '') not in ('delete', 'restore') then
+    raise exception 'Operazione non valida' using errcode = '22023';
+  end if;
+
+  perform imprelio_private.lock_live_records(org);
+  select * into saved from public.document_imports
+    where organization_id = org and id = target and uploaded_at is not null;
+  if not found then raise exception 'Documento non disponibile' using errcode = 'P0002'; end if;
+
+  if operation = 'delete' then
+    insert into imprelio_private.trashed_records (organization_id, entity, id, snapshot)
+      values (org, 'document_import', target, jsonb_build_object('file_name', saved.file_name))
+      on conflict on constraint trashed_records_pkey do nothing;
+  elsif imprelio_private.is_trashed(org, 'document_import', target) then
+    if imprelio_private.is_trashed(org, 'site', saved.site_id) then
+      raise exception 'Il cantiere collegato è nel cestino' using errcode = '23503';
+    end if;
+    delete from imprelio_private.trashed_records as record
+      where record.organization_id = org and record.entity = 'document_import' and record.id = target;
+  end if;
+
+  return jsonb_build_object('id', target);
+end;
+$$;
+
+revoke all on function public.imprelio_trash_write(uuid, text, uuid, text) from public, anon, authenticated;
+grant execute on function public.imprelio_trash_write(uuid, text, uuid, text) to authenticated;
+
+create or replace function public.imprelio_trash_list(org uuid)
+returns table (id uuid, kind text, label text, deleted_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+
+  return query select record.id, record.entity,
+    case record.entity
+      when 'client' then record.snapshot->>'name'
+      when 'site' then record.snapshot->>'name'
+      when 'estimate_pdf' then record.snapshot->>'file_name'
+      when 'document_import' then record.snapshot->>'file_name'
+      when 'intervention' then concat_ws(' · ', case record.snapshot->>'kind'
+        when 'survey' then 'Sopralluogo'
+        when 'assembly' then 'Montaggio'
+        when 'adjustment' then 'Modifica'
+        when 'dismantling' then 'Smontaggio'
+        else 'Intervento'
+      end, nullif(record.snapshot->>'zone', ''))
+      else record.snapshot->>'title'
+    end,
+    record.deleted_at
+  from imprelio_private.trashed_records as record
+  where record.organization_id = org
+  order by record.deleted_at desc, record.entity, record.id;
+end;
+$$;
+
+create or replace function imprelio_private.can_access_document_original(object_name text, for_upload boolean)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if object_name is null or object_name !~ (
+    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/' ||
+    '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.](pdf|jpg|png|webp)$'
+  ) then return false; end if;
+
+  return exists (
+    select 1 from public.document_imports as file
+    where file.organization_id = substr(object_name, 1, 36)::uuid
+      and file.id = substr(object_name, 38, 36)::uuid
+      and substr(object_name, 74) = imprelio_private.document_file_suffix(file.mime_type)
+      and imprelio_private.has_access(file.organization_id)
+      and not imprelio_private.is_trashed(file.organization_id, 'site', file.site_id)
+      and not imprelio_private.is_trashed(file.organization_id, 'document_import', file.id)
+      and case when for_upload then file.uploaded_at is null and file.created_by = auth.uid()
+        else file.uploaded_at is not null or file.created_by = auth.uid() end
+  );
+end;
+$$;
+
+create or replace function public.imprelio_finish_document(org uuid, file_id uuid, document_data jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved public.document_imports%rowtype;
+  object_metadata jsonb;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  perform imprelio_private.lock_live_records(org);
+
+  select * into saved from public.document_imports
+  where organization_id = org and id = file_id for update;
+  if not found or (saved.uploaded_at is null and saved.created_by is distinct from auth.uid())
+    or imprelio_private.is_trashed(org, 'site', saved.site_id)
+    or imprelio_private.is_trashed(org, 'document_import', file_id) then
+    raise exception 'Documento non disponibile' using errcode = 'P0002';
+  end if;
+  if saved.uploaded_at is not null then return to_jsonb(saved); end if;
+  if not imprelio_private.valid_document_extraction(document_data, saved.kind) then
+    raise exception 'Dati del documento non validi' using errcode = '22023';
+  end if;
+
+  select metadata into object_metadata from storage.objects where bucket_id = 'document-originals'
+    and name = org::text || '/' || file_id::text || imprelio_private.document_file_suffix(saved.mime_type);
+  if not found then return null; end if;
+  if object_metadata->>'size' is distinct from saved.size_bytes::text
+    or lower(object_metadata->>'mimetype') is distinct from saved.mime_type then
+    raise exception 'Il file caricato non corrisponde all’originale selezionato' using errcode = '22023';
+  end if;
+
+  update public.document_imports set uploaded_at = now(), extraction = document_data
+    where organization_id = org and id = file_id returning * into saved;
+  return to_jsonb(saved);
+end;
+$$;
+$imprelio_m202611180019$;
+  end if;
+
+  if partenza < '202611180020' then
+    raise notice 'Applico %', '202611180020_veicoli_senza_giacenza.sql';
+    execute $imprelio_m202611180020$
+create or replace function imprelio_private.check_vehicle_stock()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  -- a_cestino_live_write acquisisce prima il lock dei movimenti per l'azienda.
+  if new.kind = 'article' and new.fields->>'category' = 'vehicles' then
+    if exists (
+      select 1 from public.operation_records as movement
+      where movement.organization_id = new.organization_id and movement.kind = 'movement' and not movement.archived
+        and movement.fields->>'article_id' = new.id::text
+    ) then
+      raise exception 'Conversione in veicolo con movimenti attivi' using errcode = 'P0001';
+    end if;
+
+    new.fields := new.fields - array['unit', 'stock_min'];
+    if tg_op = 'UPDATE' and old.fields->>'category' is distinct from 'vehicles' then
+      -- I movimenti già nel Cestino tornano nella cronologia quando vengono recuperati.
+      update imprelio_private.trashed_records as trash
+        set snapshot = jsonb_set(trash.snapshot, '{archived}', 'true'::jsonb)
+        from public.operation_records as movement
+        where trash.organization_id = new.organization_id and trash.entity = 'operation'
+          and movement.organization_id = trash.organization_id and movement.id = trash.id
+          and movement.kind = 'movement' and movement.archived
+          and movement.fields->>'article_id' = new.id::text and trash.snapshot->>'archived' = 'false';
+    end if;
+  elsif new.kind = 'movement' and not new.archived and exists (
+    select 1 from public.operation_records as article
+    where article.organization_id = new.organization_id and article.kind = 'article'
+      and article.id = (new.fields->>'article_id')::uuid and article.fields->>'category' = 'vehicles'
+  ) then
+    raise exception 'I veicoli non hanno movimenti di magazzino' using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.check_vehicle_stock() from public, anon, authenticated;
+
+do $$
+declare
+  warehouse uuid;
+begin
+  lock table public.operation_records in access exclusive mode;
+  -- Una scrittura può avere acquisito il lock aziendale prima di raggiungere la tabella.
+  for warehouse in select distinct organization_id from public.operation_records
+    where kind = 'article' and fields->>'category' = 'vehicles' order by organization_id
+  loop
+    if not pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:operations:' || warehouse::text, 0)) then
+      raise exception 'Magazzino in aggiornamento. Riprova la migrazione.' using errcode = '55P03';
+    end if;
+  end loop;
+
+  -- Il lock esclusivo tiene i trigger attivi per tutte le sessioni applicative.
+  -- La pulizia deve raggiungere anche le righe conservate nel Cestino.
+  alter table public.operation_records disable trigger a_cestino_live_write;
+
+  -- Conserva date, quantità e riferimenti dei movimenti già registrati.
+  update public.operation_records as movement set archived = true
+    from public.operation_records as vehicle
+    where movement.organization_id = vehicle.organization_id and movement.kind = 'movement' and not movement.archived
+      and vehicle.kind = 'article' and vehicle.fields->>'category' = 'vehicles'
+      and lower(movement.fields->>'article_id') = vehicle.id::text;
+
+  update imprelio_private.trashed_records as trash
+    set snapshot = jsonb_set(trash.snapshot, '{archived}', 'true'::jsonb)
+    from public.operation_records as movement join public.operation_records as vehicle
+      on vehicle.organization_id = movement.organization_id and lower(movement.fields->>'article_id') = vehicle.id::text
+    where trash.organization_id = movement.organization_id and trash.entity = 'operation' and trash.id = movement.id
+      and movement.kind = 'movement' and vehicle.kind = 'article' and vehicle.fields->>'category' = 'vehicles'
+      and trash.snapshot->>'archived' = 'false';
+
+  alter table public.operation_records disable trigger operation_records_vehicle_maintenance;
+  update public.operation_records set fields = fields - array['unit', 'stock_min']
+    where kind = 'article' and fields->>'category' = 'vehicles' and fields ?| array['unit', 'stock_min'];
+  alter table public.operation_records enable trigger operation_records_vehicle_maintenance;
+  alter table public.operation_records enable trigger a_cestino_live_write;
+
+  alter table public.operation_records add constraint operation_records_vehicle_has_no_stock
+    check (kind <> 'article' or fields->>'category' is distinct from 'vehicles' or not (fields ?| array['unit', 'stock_min']));
+
+  create trigger operation_records_vehicle_stock_guard
+    before insert or update on public.operation_records for each row
+    when (new.kind in ('article', 'movement'))
+    execute function imprelio_private.check_vehicle_stock();
+end;
+$$;
+$imprelio_m202611180020$;
+  end if;
+
+  if partenza < '202611180021' then
+    raise notice 'Applico %', '202611180021_assegnazioni_personale.sql';
+    execute $imprelio_m202611180021$
+create table public.site_staff_assignments (
+  organization_id uuid not null references public.organizations on delete cascade,
+  id uuid not null,
+  site_id uuid not null,
+  assignee_id uuid not null,
+  periods jsonb not null check (
+    case when jsonb_typeof(periods) = 'array' then jsonb_array_length(periods) between 1 and 50 else false end
+  ),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, id),
+  unique (organization_id, site_id, assignee_id),
+  foreign key (organization_id, site_id) references public.sites (organization_id, id),
+  foreign key (organization_id, assignee_id) references public.operation_records (organization_id, id)
+);
+
+create index site_staff_assignments_assignee on public.site_staff_assignments (organization_id, assignee_id);
+
+alter table public.site_staff_assignments enable row level security;
+create policy site_staff_assignments_read on public.site_staff_assignments for select to authenticated using (
+  imprelio_private.has_access(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', assignee_id)
+);
+revoke all on public.site_staff_assignments from public, anon, authenticated;
+grant select on public.site_staff_assignments to authenticated;
+
+create function public.imprelio_site_staff_assignment_write(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+  site uuid;
+  assignee uuid;
+  expected_version timestamptz;
+  existing public.site_staff_assignments%rowtype;
+  periods jsonb := payload->'periods';
+  period jsonb;
+  start_day date;
+  end_day date;
+  previous_end date;
+  normalized jsonb := '[]';
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 16384
+    or coalesce(operation, '') not in ('save', 'remove')
+    or jsonb_typeof(payload->'id') is distinct from 'string'
+    or jsonb_typeof(payload->'site_id') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'expected_updated_at'), 'null') not in ('null', 'string') then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  target := (payload->>'id')::uuid;
+  site := (payload->>'site_id')::uuid;
+  expected_version := (payload->>'expected_updated_at')::timestamptz;
+
+  -- Coordina la scrittura con archiviazioni, cestino e altre assegnazioni della stessa azienda.
+  perform imprelio_private.lock_live_records(org);
+  if not exists (select 1 from public.sites where organization_id = org and id = site)
+    or imprelio_private.is_trashed(org, 'site', site) then
+    raise exception 'Cantiere non disponibile' using errcode = 'P0002';
+  end if;
+
+  select * into existing from public.site_staff_assignments where organization_id = org and id = target;
+  if found and (existing.site_id <> site or not exists (
+    select 1 from public.operation_records where organization_id = org and id = existing.assignee_id and not archived
+  ) or imprelio_private.is_trashed(org, 'operation', existing.assignee_id)) then
+    raise exception 'Assegnazione non disponibile per le modifiche' using errcode = 'P0002';
+  end if;
+
+  if operation = 'remove' then
+    if existing.id is not null and existing.updated_at is distinct from expected_version then
+      raise exception 'L’assegnazione è stata modificata. Ricarica i periodi e riprova.' using errcode = 'PT409';
+    end if;
+    delete from public.site_staff_assignments where organization_id = org and site_id = site and id = target;
+    return null;
+  end if;
+
+  if jsonb_typeof(payload->'assignee_id') is distinct from 'string' or jsonb_typeof(periods) is distinct from 'array' then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  if jsonb_array_length(periods) not between 1 and 50 then
+    raise exception 'Inserisci da uno a 50 periodi' using errcode = '22023';
+  end if;
+  assignee := (payload->>'assignee_id')::uuid;
+  if not exists (
+    select 1 from public.operation_records
+    where organization_id = org and id = assignee and kind in ('crew', 'worker', 'employee') and not archived
+  ) or imprelio_private.is_trashed(org, 'operation', assignee) then
+    raise exception 'Squadra o persona non disponibile' using errcode = 'P0002';
+  end if;
+
+  for period in select value from jsonb_array_elements(periods) order by value->>'start_date', value->>'end_date'
+  loop
+    if jsonb_typeof(period) is distinct from 'object'
+      or jsonb_typeof(period->'start_date') is distinct from 'string'
+      or jsonb_typeof(period->'end_date') is distinct from 'string'
+      or (period->>'start_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      or (period->>'end_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+      raise exception 'Inserisci date di inizio e fine valide' using errcode = '22023';
+    end if;
+    start_day := (period->>'start_date')::date;
+    end_day := (period->>'end_date')::date;
+    if end_day < start_day then
+      raise exception 'La fine del periodo precede l’inizio' using errcode = '22023';
+    end if;
+    if start_day <= previous_end then
+      raise exception 'I periodi della stessa assegnazione si sovrappongono' using errcode = '23P01';
+    end if;
+    previous_end := end_day;
+    normalized := normalized || jsonb_build_array(jsonb_build_object('start_date', period->>'start_date', 'end_date', period->>'end_date'));
+  end loop;
+
+  if existing.id is null then
+    if expected_version is not null then
+      raise exception 'L’assegnazione è stata rimossa. Ricarica i dati del cantiere.' using errcode = 'PT409';
+    end if;
+    insert into public.site_staff_assignments (organization_id, id, site_id, assignee_id, periods)
+      values (org, target, site, assignee, normalized) returning * into existing;
+  elsif (existing.assignee_id, existing.periods) is distinct from (assignee, normalized) then
+    if existing.updated_at is distinct from expected_version then
+      raise exception 'L’assegnazione è stata modificata. Ricarica i periodi e riprova.' using errcode = 'PT409';
+    end if;
+    update public.site_staff_assignments set assignee_id = assignee, periods = normalized,
+      updated_at = greatest(clock_timestamp(), existing.updated_at + interval '1 microsecond')
+      where organization_id = org and id = target returning * into existing;
+  end if;
+  return to_jsonb(existing);
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Identificativi o date dell’assegnazione non validi' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_site_staff_assignment_write(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_site_staff_assignment_write(uuid, jsonb) to authenticated;
+$imprelio_m202611180021$;
+  end if;
+
+  if partenza < '202611180022' then
+    raise notice 'Applico %', '202611180022_presenze_multiple.sql';
+    execute $imprelio_m202611180022$
+create function public.imprelio_attendance_create_batch(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  item jsonb;
+  target uuid;
+  person uuid;
+  site uuid;
+  existing public.attendance_entries%rowtype;
+  seen uuid[] := '{}';
+  saved jsonb[] := '{}';
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'array' or octet_length(payload::text) > 524288 then
+    raise exception 'Elenco di presenze non valido' using errcode = '22023';
+  end if;
+  if jsonb_array_length(payload) not between 1 and 400 then
+    raise exception 'Inserisci da una a 400 presenze per volta' using errcode = '22023';
+  end if;
+
+  -- Il salvataggio singolo e il cestino acquisiscono lo stesso lock aziendale.
+  perform imprelio_private.lock_live_records(org);
+  for item in select value from jsonb_array_elements(payload)
+  loop
+    if item->>'action' is distinct from 'save'
+      or jsonb_typeof(item->'id') is distinct from 'string'
+      or jsonb_typeof(item->'person_id') is distinct from 'string' then
+      raise exception 'Dati della presenza non validi' using errcode = '22023';
+    end if;
+    target := (item->>'id')::uuid;
+    person := (item->>'person_id')::uuid;
+    site := (item->>'site_id')::uuid;
+    if target = any(seen) then
+      raise exception 'Registrazione ripetuta nello stesso invio' using errcode = '23505';
+    end if;
+    seen := array_append(seen, target);
+
+    if imprelio_private.is_trashed(org, 'operation', person) or imprelio_private.is_trashed(org, 'site', site) then
+      raise exception 'Persona o cantiere non disponibile' using errcode = 'P0002';
+    end if;
+
+    select * into existing from public.attendance_entries where organization_id = org and id = target;
+    if found and (existing.person_id, existing.work_date, existing.kind, existing.start_time, existing.end_time,
+      existing.workplace, existing.site_id) is distinct from
+      (person, (item->>'work_date')::date, item->>'kind', (item->>'start_time')::time,
+       (item->>'end_time')::time, item->>'workplace', site) then
+      raise exception 'Identificativo già utilizzato per un’altra registrazione' using errcode = '23505';
+    end if;
+
+    -- La RPC singola applica gli stessi controlli anche ai retry con dati identici.
+    saved := array_append(saved, public.imprelio_attendance_write(org, item));
+  end loop;
+  return to_jsonb(saved);
+exception
+  when exclusion_violation or unique_violation or no_data_found or foreign_key_violation then
+    raise exception using errcode = sqlstate, message = sqlerrm, detail = target::text;
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Dati della presenza non validi' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_attendance_create_batch(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_attendance_create_batch(uuid, jsonb) to authenticated;
+$imprelio_m202611180022$;
+  end if;
+
+  if partenza < '202611180023' then
+    raise notice 'Applico %', '202611180023_supervisione_aziende.sql';
+    execute $imprelio_m202611180023$
+create table imprelio_private.platform_admins (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  email text not null unique check (
+    email = lower(btrim(email)) and length(email) between 3 and 254
+    and email ~ '^[^@[:space:]]+@[^@[:space:]]+$'
+  ),
+  active boolean not null default true
+);
+
+alter table imprelio_private.platform_admins enable row level security;
+revoke all on imprelio_private.platform_admins from public, anon, authenticated;
+
+-- Una delega appartiene alla specifica identità Auth e al suo indirizzo confermato.
+-- La modifica dell'email invalida la delega anche durante una sessione già aperta.
+create function public.imprelio_platform_access()
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1
+    from imprelio_private.platform_admins as delegated
+    join auth.users as account on account.id = delegated.user_id
+    where delegated.user_id = (select auth.uid()) and delegated.active
+      and account.email_confirmed_at is not null and delegated.email = lower(btrim(account.email))
+  );
+$$;
+revoke all on function public.imprelio_platform_access() from public, anon, authenticated;
+grant execute on function public.imprelio_platform_access() to authenticated;
+
+create function public.imprelio_platform_companies(needle text, requested_page integer)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  page_size constant integer := 12;
+  term text := lower(btrim(coalesce(needle, '')));
+begin
+  if not public.imprelio_platform_access() then
+    raise exception 'Accesso riservato alla supervisione.' using errcode = '42501';
+  end if;
+
+  return (
+    with matches as (
+      select company.id, company.name from public.organizations as company
+      where strpos(lower(company.name), term) > 0 or company.id::text = term
+    ), paging as (
+      select count(*) as total, least(greatest(coalesce(requested_page, 1), 1),
+        greatest((count(*) + page_size - 1) / page_size, 1)) as page from matches
+    ), selected as (
+      select * from matches order by lower(name), id limit page_size
+      offset (select (page - 1) * page_size from paging)
+    ), summaries as (
+      select company.id, company.name, members.users, members.active_users,
+        (select count(*) from public.clients as c where c.organization_id = company.id
+          and not exists (select from imprelio_private.trashed_records as t
+            where t.organization_id = company.id and t.entity = 'client' and t.id = c.id)) as clients,
+        (select count(*) from public.sites as s where s.organization_id = company.id
+          and not exists (select from imprelio_private.trashed_records as t
+            where t.organization_id = company.id and t.entity = 'site' and t.id = s.id)) as sites
+      from selected as company
+      cross join lateral (
+        select count(*) as users, count(*) filter (where m.active) as active_users
+        from public.organization_members as m where m.organization_id = company.id
+      ) as members
+    )
+    select jsonb_build_object('total', total, 'page', page, 'page_size', page_size,
+      'companies', coalesce((select jsonb_agg(to_jsonb(s) order by lower(s.name), s.id) from summaries as s), '[]'::jsonb))
+    from paging
+  );
+end;
+$$;
+revoke all on function public.imprelio_platform_companies(text, integer) from public, anon, authenticated;
+grant execute on function public.imprelio_platform_companies(text, integer) to authenticated;
+
+create function public.imprelio_platform_company(org uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.imprelio_platform_access() then
+    raise exception 'Accesso riservato alla supervisione.' using errcode = '42501';
+  end if;
+
+  -- La supervisione può essere indipendente da qualsiasi appartenenza aziendale.
+  -- Consultiamo direttamente le sole chiavi del cestino per riprodurre la visibilità dei registri.
+  return (
+    with trash as (
+      select entity, id from imprelio_private.trashed_records where organization_id = org
+    ), operation_counts as (
+      select jsonb_build_object(
+        'employees', count(*) filter (where r.kind = 'employee'),
+        'workers', count(*) filter (where r.kind = 'worker'),
+        'crews', count(*) filter (where r.kind = 'crew'),
+        'articles', count(*) filter (where r.kind = 'article' and (r.fields->>'category') is distinct from 'vehicles'),
+        'vehicles', count(*) filter (where r.kind = 'article' and r.fields->>'category' = 'vehicles'),
+        'movements', count(*) filter (where r.kind = 'movement'),
+        'estimates', count(*) filter (where r.kind = 'estimate'),
+        'invoices', count(*) filter (where r.kind = 'invoice'),
+        'orders', count(*) filter (where r.kind = 'order'),
+        'ddts', count(*) filter (where r.kind = 'ddt')
+      ) as counts
+      from public.operation_records as r where r.organization_id = org
+        and not exists (select from trash where entity = 'operation' and id = r.id)
+    )
+    select jsonb_build_object(
+      'id', company.id, 'name', company.name,
+      'members', coalesce((select jsonb_agg(jsonb_build_object(
+        'user_id', m.user_id, 'email', coalesce(account.email, m.email), 'role', m.role, 'active', m.active
+      ) order by lower(coalesce(account.email, m.email)), m.user_id)
+        from public.organization_members as m join auth.users as account on account.id = m.user_id
+        where m.organization_id = org), '[]'::jsonb),
+      'pending_invitations', (select count(*) from public.invitations where organization_id = org),
+      'counts', operation_counts.counts || jsonb_build_object(
+        'clients', (select count(*) from public.clients as c where c.organization_id = org
+          and not exists (select from trash where entity = 'client' and id = c.id)),
+        'sites', (select count(*) from public.sites as s where s.organization_id = org
+          and not exists (select from trash where entity = 'site' and id = s.id)),
+        'interventions', (select count(*) from public.interventions as i where i.organization_id = org
+          and not exists (select from trash where entity = 'site' and id = i.site_id)),
+        'attendance', (select count(*) from public.attendance_entries where organization_id = org),
+        'worker_deadlines', (select count(*) from public.worker_deadlines as d where d.organization_id = org
+          and not exists (select from trash where entity = 'operation' and id = d.worker_id)
+          and not exists (select from trash where entity = 'worker_deadline' and id = d.id)),
+        'site_staff_assignments', (select count(*) from public.site_staff_assignments as a where a.organization_id = org
+          and not exists (select from trash where entity = 'site' and id = a.site_id)
+          and not exists (select from trash where entity = 'operation' and id = a.assignee_id)),
+        'vehicle_assignments', (select count(*) from public.vehicle_assignments where organization_id = org),
+        'vehicle_logs', (select count(*) from public.vehicle_log_entries as l where l.organization_id = org
+          and not exists (select from trash where entity = 'operation' and id = l.vehicle_id)),
+        'documents', (select count(*) from public.document_imports as d where d.organization_id = org and d.uploaded_at is not null
+          and not exists (select from trash where entity = 'site' and id = d.site_id)
+          and not exists (select from trash where entity = 'document_import' and id = d.id)),
+        'estimate_pdfs', (select count(*) from public.estimate_pdf_files as f where f.organization_id = org and f.uploaded_at is not null
+          and not exists (select from trash where entity = 'estimate_pdf' and id = f.id)),
+        'estimate_rates', (select count(*) from public.estimate_rates where organization_id = org),
+        'estimate_quotes', (select count(*) from public.estimate_quotes where organization_id = org),
+        'financial_accounts', (select count(*) from public.financial_accounts where organization_id = org),
+        'financial_entries', (select count(*) from public.financial_entries where organization_id = org),
+        'trash', (select count(*) from trash)
+      )
+    )
+    from public.organizations as company cross join operation_counts where company.id = org
+  );
+end;
+$$;
+revoke all on function public.imprelio_platform_company(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_platform_company(uuid) to authenticated;
+$imprelio_m202611180023$;
+  end if;
+
+  if partenza < '202611180024' then
+    raise notice 'Applico %', '202611180024_fasce_orarie_veicoli.sql';
+    execute $imprelio_m202611180024$
+-- L'assegnazione usa sempre l'ora civile di Roma, indipendentemente dal fuso della sessione.
+create function imprelio_private.vehicle_booking_window(period jsonb)
+returns tsrange language plpgsql stable set search_path = '' as $$
+declare
+  first_day date;
+  last_day date;
+  begins_at timestamp;
+  ends_at timestamp;
+  boundary timestamp;
+  instant timestamptz;
+  alternative timestamptz;
+begin
+  if jsonb_typeof(period) is distinct from 'object'
+    or jsonb_typeof(period->'start_date') is distinct from 'string'
+    or jsonb_typeof(period->'end_date') is distinct from 'string'
+    or (period->>'start_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    or (period->>'end_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'Inserisci date valide per il veicolo' using errcode = '22023';
+  end if;
+  first_day := (period->>'start_date')::date;
+  last_day := (period->>'end_date')::date;
+  if last_day < first_day then
+    raise exception 'La fine del periodo precede l’inizio' using errcode = '22023';
+  end if;
+  if period->>'start_time' is null and period->>'end_time' is null then
+    return tsrange(first_day::timestamp, (last_day + 1)::timestamp, '[)');
+  end if;
+  if jsonb_typeof(period->'start_time') is distinct from 'string'
+    or jsonb_typeof(period->'end_time') is distinct from 'string'
+    or (period->>'start_time') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+    or (period->>'end_time') !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then
+    raise exception 'Inserisci entrambi gli orari nel formato HH:mm' using errcode = '22023';
+  end if;
+  begins_at := first_day + (period->>'start_time')::time;
+  ends_at := last_day + (period->>'end_time')::time;
+  if begins_at >= ends_at then
+    raise exception 'La fine della fascia deve essere successiva all’inizio' using errcode = '22023';
+  end if;
+  foreach boundary in array array[begins_at, ends_at] loop
+    instant := boundary at time zone 'Europe/Rome';
+    if instant at time zone 'Europe/Rome' <> boundary then
+      raise exception 'Orario inesistente per il cambio d’ora in Italia' using errcode = '22023';
+    end if;
+    -- Proietta entrambi gli offset dei giorni vicini sullo stesso orario.
+    -- Due istanti distinti per quel minuto rendono ambigua la prenotazione.
+    foreach alternative in array array[
+      ((boundary - interval '1 day') at time zone 'Europe/Rome') + interval '24 hours',
+      ((boundary + interval '1 day') at time zone 'Europe/Rome') - interval '24 hours'
+    ] loop
+      if alternative <> instant and alternative at time zone 'Europe/Rome' = boundary then
+        raise exception 'Orario ambiguo per il cambio d’ora in Italia' using errcode = '22023';
+      end if;
+    end loop;
+  end loop;
+  return tsrange(begins_at, ends_at, '[)');
+exception when invalid_datetime_format or datetime_field_overflow then
+  raise exception 'Inserisci date e orari validi per il veicolo' using errcode = '22023';
+end;
+$$;
+revoke all on function imprelio_private.vehicle_booking_window(jsonb) from public, anon, authenticated;
+
+create or replace function imprelio_private.check_vehicle_maintenance()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  maintenance daterange := imprelio_private.vehicle_maintenance_period(new.fields);
+begin
+  if maintenance is null then return new; end if;
+  perform imprelio_private.lock_live_records(new.organization_id);
+  if exists (
+    select 1 from public.vehicle_assignments as a cross join lateral jsonb_array_elements(a.periods) as booked(period)
+    where a.organization_id = new.organization_id and a.vehicle_id = new.id
+      and imprelio_private.vehicle_booking_window(booked.period) &&
+        tsrange(lower(maintenance)::timestamp, upper(maintenance)::timestamp, '[)')
+  ) then
+    raise exception 'Il periodo di manutenzione si sovrappone a un’assegnazione del veicolo' using errcode = '23P01';
+  end if;
+  return new;
+end;
+$$;
+
+create function imprelio_private.write_vehicle_booking(org uuid, payload jsonb, legacy boolean)
+returns jsonb language plpgsql set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+  vehicle uuid;
+  assignee uuid;
+  site uuid;
+  expected_version timestamptz;
+  existing public.vehicle_assignments%rowtype;
+  periods jsonb := payload->'periods';
+  normalized jsonb := '[]';
+  requested tsrange[] := '{}';
+  booking record;
+  previous_end timestamp;
+  maintenance daterange;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 16384
+    or coalesce(operation, '') not in ('save', 'remove')
+    or jsonb_typeof(payload->'id') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'expected_updated_at'), 'null') not in ('null','string') then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  target := (payload->>'id')::uuid;
+  expected_version := (payload->>'expected_updated_at')::timestamptz;
+  if legacy and jsonb_typeof(periods) = 'array' then
+    if exists (select 1 from jsonb_array_elements(periods) as p where p->>'start_time' is not null or p->>'end_time' is not null) then
+      raise exception 'Per assegnare un veicolo a ore usa la versione aggiornata' using errcode = '22023';
+    end if;
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  select * into existing from public.vehicle_assignments where organization_id = org and id = target;
+  if legacy and exists (
+    select 1 from jsonb_array_elements(existing.periods) as p where p->>'start_time' is not null
+  ) then
+    raise exception 'Aggiorna l’applicazione per modificare un’assegnazione a ore' using errcode = 'PT409';
+  end if;
+  if operation = 'remove' then
+    if not legacy and existing.id is not null and existing.updated_at is distinct from expected_version then
+      raise exception 'L’assegnazione è cambiata. Ricarica i dati e riprova.' using errcode = 'PT409';
+    end if;
+    delete from public.vehicle_assignments where organization_id = org and id = target;
+    return null;
+  end if;
+
+  if jsonb_typeof(payload->'vehicle_id') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'assignee_id'), 'null') not in ('string', 'null')
+    or coalesce(jsonb_typeof(payload->'site_id'), 'null') not in ('string', 'null')
+    or jsonb_typeof(periods) is distinct from 'array' then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  if jsonb_array_length(periods) not between 1 and 50 then
+    raise exception 'Inserisci da uno a 50 periodi' using errcode = '22023';
+  end if;
+  vehicle := (payload->>'vehicle_id')::uuid;
+  assignee := (payload->>'assignee_id')::uuid;
+  site := (payload->>'site_id')::uuid;
+  if num_nonnulls(assignee, site) <> 1 then
+    raise exception 'Seleziona un assegnatario o un cantiere' using errcode = '22023';
+  end if;
+  select imprelio_private.vehicle_maintenance_period(fields) into maintenance from public.operation_records
+    where organization_id = org and id = vehicle and kind = 'article' and fields->>'category' = 'vehicles'
+      and status = 'active' and not archived;
+  if not found then raise exception 'Veicolo non disponibile' using errcode = 'P0002'; end if;
+  if assignee is not null and not exists (
+    select 1 from public.operation_records where organization_id = org and id = assignee
+      and kind in ('employee','worker','crew') and not archived
+  ) then
+    raise exception 'Assegnatario non disponibile' using errcode = 'P0002';
+  end if;
+  if site is not null and (imprelio_private.is_trashed(org, 'site', site) or not exists (
+    select 1 from public.sites where organization_id = org and id = site
+  )) then
+    raise exception 'Cantiere non disponibile' using errcode = 'P0002';
+  end if;
+
+  for booking in select p, imprelio_private.vehicle_booking_window(p) as span
+    from jsonb_array_elements(periods) as p order by span
+  loop
+    if lower(booking.span) < previous_end then
+      raise exception 'I periodi della stessa assegnazione si sovrappongono' using errcode = '23P01';
+    end if;
+    previous_end := upper(booking.span);
+    requested := array_append(requested, booking.span);
+    normalized := normalized || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+      'start_date', booking.p->>'start_date', 'end_date', booking.p->>'end_date',
+      'start_time', booking.p->>'start_time', 'end_time', booking.p->>'end_time'
+    )));
+  end loop;
+  if existing.id is not null and
+    (existing.vehicle_id, existing.assignee_id, existing.site_id, existing.periods) is not distinct from
+    (vehicle, assignee, site, normalized) then
+    return to_jsonb(existing);
+  end if;
+  if not legacy and existing.updated_at is distinct from expected_version then
+    raise exception 'L’assegnazione è cambiata. Ricarica i dati e riprova.' using errcode = 'PT409';
+  end if;
+  if maintenance is not null and tsrange(lower(maintenance)::timestamp, upper(maintenance)::timestamp, '[)') && any(requested) then
+    raise exception 'Il veicolo è in manutenzione in uno dei periodi scelti' using errcode = '23P01';
+  end if;
+  if exists (
+    select 1 from public.vehicle_assignments as a cross join lateral jsonb_array_elements(a.periods) as booked(period)
+    where a.organization_id = org and a.vehicle_id = vehicle and a.id <> target
+      and imprelio_private.vehicle_booking_window(booked.period) && any(requested)
+  ) then
+    raise exception 'Il veicolo è già assegnato in uno dei periodi scelti' using errcode = '23P01';
+  end if;
+  if existing.id is null then
+    insert into public.vehicle_assignments (organization_id, id, vehicle_id, assignee_id, site_id, periods)
+      values (org, target, vehicle, assignee, site, normalized) returning * into existing;
+  else
+    update public.vehicle_assignments set vehicle_id = vehicle, assignee_id = assignee, site_id = site,
+      periods = normalized, updated_at = greatest(clock_timestamp(), existing.updated_at + interval '1 microsecond')
+      where organization_id = org and id = target returning * into existing;
+  end if;
+  return to_jsonb(existing);
+exception when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+  raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+end;
+$$;
+revoke all on function imprelio_private.write_vehicle_booking(uuid, jsonb, boolean) from public, anon, authenticated;
+
+create or replace function public.imprelio_vehicle_assignment_write(org uuid, payload jsonb)
+returns jsonb language sql security definer set search_path = '' as $$
+  select imprelio_private.write_vehicle_booking(org, payload, true);
+$$;
+create function public.imprelio_vehicle_assignment_write_v2(org uuid, payload jsonb)
+returns jsonb language sql security definer set search_path = '' as $$
+  select imprelio_private.write_vehicle_booking(org, payload, false);
+$$;
+revoke all on function public.imprelio_vehicle_assignment_write_v2(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_vehicle_assignment_write_v2(uuid, jsonb) to authenticated;
+$imprelio_m202611180024$;
+  end if;
+
+  if partenza < '202611180025' then
+    raise notice 'Applico %', '202611180025_condivisioni_documenti.sql';
+    execute $imprelio_m202611180025$
+create table imprelio_private.document_shares (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations on delete cascade,
+  source text not null check (source in ('intake', 'estimate-pdf')),
+  document_id uuid not null,
+  token_digest text not null unique check (token_digest ~ '^[0-9a-f]{64}$'),
+  created_by uuid not null references auth.users on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  revoked_at timestamptz,
+  check (expires_at > created_at and expires_at <= created_at + interval '168 hours')
+);
+
+create index document_shares_by_document on imprelio_private.document_shares
+  (organization_id, source, document_id, created_at desc, id) where revoked_at is null;
+alter table imprelio_private.document_shares enable row level security;
+revoke all on imprelio_private.document_shares from public, anon, authenticated, service_role;
+
+create function imprelio_private.share_document_metadata(org uuid, file_source text, file_id uuid)
+returns jsonb language sql stable set search_path = '' as $$
+  select case file_source
+    when 'intake' then (
+      select jsonb_build_object('file_name', file.file_name, 'mime_type', file.mime_type, 'size_bytes', file.size_bytes)
+      from public.document_imports as file
+      where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
+        and not imprelio_private.is_trashed(org, 'document_import', file.id)
+        and not imprelio_private.is_trashed(org, 'site', file.site_id)
+    )
+    when 'estimate-pdf' then (
+      select jsonb_build_object('file_name', file.file_name, 'mime_type', 'application/pdf', 'size_bytes', file.size_bytes)
+      from public.estimate_pdf_files as file
+      where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
+        and not imprelio_private.is_trashed(org, 'estimate_pdf', file.id)
+        and not imprelio_private.is_trashed(org, 'site', file.site_id)
+    )
+  end;
+$$;
+revoke all on function imprelio_private.share_document_metadata(uuid, text, uuid) from public, anon, authenticated, service_role;
+
+create function public.imprelio_create_document_share(org uuid, file_source text, file_id uuid, digest text, duration_hours integer)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved imprelio_private.document_shares%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or coalesce(file_source, '') not in ('intake', 'estimate-pdf')
+    or coalesce(digest, '') !~ '^[0-9a-f]{64}$' or coalesce(duration_hours, 0) not in (24, 168) then
+    raise exception 'Condivisione non valida' using errcode = '22023';
+  end if;
+
+  perform imprelio_private.lock_live_records(org);
+  if imprelio_private.share_document_metadata(org, file_source, file_id) is null then
+    raise exception 'Documento non disponibile' using errcode = 'P0002';
+  end if;
+
+  insert into imprelio_private.document_shares (organization_id, source, document_id, token_digest, created_by, expires_at)
+  values (org, file_source, file_id, digest, auth.uid(), now() + make_interval(hours => duration_hours)) returning * into saved;
+  return jsonb_build_object('id', saved.id, 'created_at', saved.created_at, 'expires_at', saved.expires_at, 'revoked_at', saved.revoked_at);
+end;
+$$;
+
+create function public.imprelio_list_document_shares(org uuid, file_source text, file_id uuid)
+returns table (id uuid, created_at timestamptz, expires_at timestamptz, revoked_at timestamptz)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or coalesce(file_source, '') not in ('intake', 'estimate-pdf') then
+    raise exception 'Condivisione non valida' using errcode = '22023';
+  end if;
+
+  return query select share.id, share.created_at, share.expires_at, share.revoked_at
+  from imprelio_private.document_shares as share
+  where share.organization_id = org and share.source = file_source and share.document_id = file_id
+    and share.revoked_at is null and share.expires_at > now()
+    and (share.created_by = auth.uid() or imprelio_private.has_access(org, true));
+end;
+$$;
+
+create function public.imprelio_revoke_document_share(org uuid, share_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved imprelio_private.document_shares%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  update imprelio_private.document_shares as share set revoked_at = coalesce(share.revoked_at, now())
+  where share.organization_id = org and share.id = share_id
+    and (share.created_by = auth.uid() or imprelio_private.has_access(org, true)) returning * into saved;
+  if not found then raise exception 'Condivisione non disponibile' using errcode = 'P0002'; end if;
+  return jsonb_build_object('id', saved.id, 'created_at', saved.created_at, 'expires_at', saved.expires_at, 'revoked_at', saved.revoked_at);
+end;
+$$;
+
+create function public.imprelio_resolve_document_share(digest text)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select imprelio_private.share_document_metadata(share.organization_id, share.source, share.document_id)
+    || jsonb_build_object('organization_id', share.organization_id, 'source', share.source, 'document_id', share.document_id, 'expires_at', share.expires_at)
+  from imprelio_private.document_shares as share
+  where digest ~ '^[0-9a-f]{64}$' and share.token_digest = digest and share.revoked_at is null and share.expires_at > now()
+    and exists (select from public.organization_members as issuer where issuer.organization_id = share.organization_id
+      and issuer.user_id = share.created_by and issuer.active);
+$$;
+
+revoke all on function public.imprelio_create_document_share(uuid, text, uuid, text, integer),
+  public.imprelio_list_document_shares(uuid, text, uuid), public.imprelio_revoke_document_share(uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_create_document_share(uuid, text, uuid, text, integer),
+  public.imprelio_list_document_shares(uuid, text, uuid), public.imprelio_revoke_document_share(uuid, uuid) to authenticated;
+revoke all on function public.imprelio_resolve_document_share(text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_resolve_document_share(text) to service_role;
+$imprelio_m202611180025$;
+  end if;
+
+  if partenza < '202611180026' then
+    raise notice 'Applico %', '202611180026_prezzario_regionale.sql';
+    execute $imprelio_m202611180026$
+-- Official catalog data stays private. Publication and tenant opt-in are separate operator decisions.
+create table imprelio_private.regional_catalogs (
+  id uuid primary key,
+  region_code text not null check (region_code = '11'),
+  edition text not null check (length(btrim(edition)) between 1 and 40),
+  title text not null check (length(btrim(title)) between 1 and 160),
+  decision text not null check (length(btrim(decision)) between 1 and 240),
+  source_url text not null check (source_url like 'https://www.regione.marche.it/%' and length(source_url) <= 500),
+  workbook_url text not null check (workbook_url like 'https://www.regione.marche.it/%' and length(workbook_url) <= 500),
+  valid_from date not null,
+  valid_to date not null check (valid_to >= valid_from),
+  sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
+  imported_at timestamptz not null default now(),
+  published_at timestamptz,
+  reuse_reference text,
+  unique (id, region_code),
+  unique (region_code, sha256),
+  check ((published_at is null and reuse_reference is null)
+    or (published_at is not null and coalesce(length(btrim(reuse_reference)), 0) between 1 and 700))
+);
+
+create function imprelio_private.regional_code_key(value text)
+returns text language sql immutable strict set search_path = '' as $$
+  select upper(regexp_replace(value, '[[:space:]]+', '', 'g'));
+$$;
+
+create table imprelio_private.regional_catalog_entries (
+  id uuid primary key default gen_random_uuid(),
+  catalog_id uuid not null references imprelio_private.regional_catalogs(id),
+  source_row integer not null check (source_row > 1),
+  code text not null check (length(code) <= 80 and code = btrim(code)
+    and imprelio_private.regional_code_key(code) ~ '^[A-Z0-9][A-Z0-9./_*-]{0,79}$'),
+  code_key text generated always as (imprelio_private.regional_code_key(code)) stored,
+  description text not null check (length(btrim(description)) between 1 and 8000),
+  search_text tsvector generated always as (pg_catalog.to_tsvector('pg_catalog.italian'::regconfig, description)) stored,
+  unit text not null check (length(btrim(unit)) between 1 and 40),
+  price_cents bigint not null check (price_cents between 1 and 99999999999),
+  unique (catalog_id, source_row)
+);
+
+create index regional_catalog_entry_code on imprelio_private.regional_catalog_entries (catalog_id, code_key, source_row);
+create index regional_catalog_entry_text on imprelio_private.regional_catalog_entries using gin (search_text);
+
+create table imprelio_private.regional_pricing_beta (
+  organization_id uuid primary key references public.organizations(id) on delete cascade,
+  enabled_at timestamptz not null default now()
+);
+
+alter table imprelio_private.regional_catalogs enable row level security;
+alter table imprelio_private.regional_catalog_entries enable row level security;
+alter table imprelio_private.regional_pricing_beta enable row level security;
+
+create view imprelio_private.published_regional_catalogs as
+  select id, region_code, edition, title, decision, source_url, workbook_url, valid_from, valid_to, sha256
+  from imprelio_private.regional_catalogs where published_at is not null;
+
+revoke all on imprelio_private.regional_catalogs, imprelio_private.regional_catalog_entries,
+  imprelio_private.regional_pricing_beta, imprelio_private.published_regional_catalogs from public, anon, authenticated;
+revoke all on function imprelio_private.regional_code_key(text) from public, anon, authenticated;
+
+create function imprelio_private.regional_pricing_enabled(org uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select imprelio_private.has_access(org)
+    and exists (select from imprelio_private.regional_pricing_beta as beta where beta.organization_id = org);
+$$;
+
+revoke all on function imprelio_private.regional_pricing_enabled(uuid) from public, anon, authenticated;
+grant execute on function imprelio_private.regional_pricing_enabled(uuid) to authenticated;
+
+create function public.imprelio_regional_catalog_search(org uuid, region text, requested_edition uuid, needle text)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  catalogs jsonb;
+  selected_catalog jsonb;
+  entries jsonb := '[]'::jsonb;
+  selected_catalog_id uuid;
+  query text := coalesce(btrim(needle), '');
+  code_query text;
+  description_query tsquery;
+  today date := (current_timestamp at time zone 'Europe/Rome')::date;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if region is null or region !~ '^(0[1-9]|1[0-9]|20)$' or length(query) > 140 then
+    raise exception 'Parametri di ricerca non validi' using errcode = '22023';
+  end if;
+  if not imprelio_private.regional_pricing_enabled(org) then
+    return jsonb_build_object('enabled', false, 'catalogs', '[]'::jsonb, 'catalog', null, 'entries', '[]'::jsonb);
+  end if;
+
+  select coalesce(jsonb_agg(to_jsonb(c) order by c.valid_from desc, c.edition desc, c.id), '[]'::jsonb) into catalogs
+  from imprelio_private.published_regional_catalogs as c where c.region_code = region;
+  select to_jsonb(c), c.id into selected_catalog, selected_catalog_id
+  from imprelio_private.published_regional_catalogs as c where c.region_code = region
+    and (case when requested_edition is null then today between c.valid_from and c.valid_to else c.id = requested_edition end)
+  order by c.valid_from desc, c.edition desc, c.id limit 1;
+
+  if selected_catalog_id is not null and query <> '' then
+    code_query := imprelio_private.regional_code_key(query);
+    description_query := pg_catalog.websearch_to_tsquery('pg_catalog.italian'::regconfig, query);
+    select coalesce(jsonb_agg(result.entry order by result.rank, result.code_key, result.source_row), '[]'::jsonb) into entries
+    from (
+      select jsonb_build_object('id', e.id, 'catalog_id', e.catalog_id, 'code', e.code,
+        'description', e.description, 'unit', e.unit, 'price_cents', e.price_cents) as entry,
+        case when e.code_key = code_query then 0 when starts_with(e.code_key, code_query) then 1 else 2 end as rank,
+        e.code_key, e.source_row
+      from imprelio_private.regional_catalog_entries as e where e.catalog_id = selected_catalog_id
+        and (starts_with(e.code_key, code_query) or e.search_text @@ description_query)
+      order by rank, e.code_key, e.source_row limit 24
+    ) as result;
+  end if;
+
+  return jsonb_build_object('enabled', true, 'catalogs', catalogs, 'catalog', selected_catalog, 'entries', entries);
+end;
+$$;
+
+create function public.imprelio_regional_catalog_lookup(org uuid, requested_edition uuid, codes text[])
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.regional_pricing_enabled(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if codes is null or cardinality(codes) > 350 or exists (
+    select from unnest(codes) as value(code) where code is null or length(code) > 80
+      or imprelio_private.regional_code_key(code) !~ '^[A-Z0-9][A-Z0-9./_*-]{0,79}$'
+  ) then
+    raise exception 'Codici tariffa non validi' using errcode = '22023';
+  end if;
+  if not exists (select from imprelio_private.published_regional_catalogs as c where c.id = requested_edition) then
+    raise exception 'Edizione non disponibile' using errcode = 'P0002';
+  end if;
+
+  return jsonb_build_object('entries', coalesce((
+    select jsonb_agg(jsonb_build_object('id', e.id, 'catalog_id', e.catalog_id, 'code', e.code,
+      'description', e.description, 'unit', e.unit, 'price_cents', e.price_cents) order by e.code_key, e.source_row)
+    from (select distinct imprelio_private.regional_code_key(code) as code_key from unnest(codes) as input(code)) as requested
+    cross join lateral (
+      select e.* from imprelio_private.regional_catalog_entries as e where e.catalog_id = requested_edition
+        and e.code_key = requested.code_key order by e.source_row limit 3
+    ) as e
+  ), '[]'::jsonb));
+end;
+$$;
+
+revoke all on function public.imprelio_regional_catalog_search(uuid, text, uuid, text),
+  public.imprelio_regional_catalog_lookup(uuid, uuid, text[]) from public, anon, authenticated;
+grant execute on function public.imprelio_regional_catalog_search(uuid, text, uuid, text),
+  public.imprelio_regional_catalog_lookup(uuid, uuid, text[]) to authenticated;
+
+alter table public.sites add column region_code text check (region_code ~ '^(0[1-9]|1[0-9]|20)$');
+
+-- Keep legacy site calls and the existing lock/order for site, job and jobStatus.
+create or replace function public.imprelio_write(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare operation text := payload->>'action';
+begin
+  if operation in ('site', 'job', 'jobStatus') then
+    if not imprelio_private.has_access(org) then
+      raise exception 'Accesso negato' using errcode = '42501';
+    end if;
+    perform imprelio_private.lock_live_records(org);
+  end if;
+  if operation = 'site' and payload ? 'region_code' and not (
+    jsonb_typeof(payload->'region_code') = 'null'
+    or (jsonb_typeof(payload->'region_code') = 'string' and payload->>'region_code' ~ '^(0[1-9]|1[0-9]|20)$')
+  ) then
+    raise exception 'Regione non valida' using errcode = '22023';
+  end if;
+  perform imprelio_private.imprelio_write(org, payload);
+  if operation = 'site' and payload ? 'region_code' then
+    update public.sites set region_code = payload->>'region_code'
+      where organization_id = org and id = (payload->>'id')::uuid
+        and region_code is distinct from (payload->>'region_code');
+  end if;
+end;
+$$;
+
+alter table public.estimate_quotes
+  add column region_code text check (region_code ~ '^(0[1-9]|1[0-9]|20)$'),
+  add column regional_catalog_id uuid,
+  add constraint estimate_quote_catalog_region_required check (regional_catalog_id is null or region_code is not null),
+  add constraint estimate_quote_catalog_region_fkey foreign key (regional_catalog_id, region_code)
+    references imprelio_private.regional_catalogs (id, region_code);
+
+grant insert (region_code, regional_catalog_id), update (region_code, regional_catalog_id) on public.estimate_quotes to authenticated;
+
+-- A direct quote writer can preserve or remove its existing references after opt-out.
+-- The existing tenant-checked trash restore runs as its owner and can restore the saved snapshot.
+create function imprelio_private.check_quote_regional_beta()
+returns trigger language plpgsql security invoker set search_path = '' as $$
+declare
+  previous_catalog_id uuid;
+  previous_lines jsonb;
+begin
+  if new.regional_catalog_id is null or current_user <> 'authenticated'
+    or imprelio_private.regional_pricing_enabled(new.organization_id) then return new; end if;
+
+  if tg_op = 'UPDATE' then
+    previous_catalog_id := old.regional_catalog_id;
+    previous_lines := old.lines;
+  else
+    -- PostgREST upserts run BEFORE INSERT before deciding whether to update.
+    select q.regional_catalog_id, q.lines into previous_catalog_id, previous_lines
+      from public.estimate_quotes as q where q.organization_id = new.organization_id and q.id = new.id;
+  end if;
+  if new.regional_catalog_id is distinct from previous_catalog_id then
+    raise exception 'Prezzario regionale non abilitato per l’azienda' using errcode = '42501';
+  end if;
+  if jsonb_typeof(new.lines) = 'array' and exists (
+    select item->'regionalReference' from jsonb_array_elements(new.lines) as rows(item) where item ? 'regionalReference'
+    except all
+    select item->'regionalReference' from jsonb_array_elements(previous_lines) as rows(item) where item ? 'regionalReference'
+  ) then
+    raise exception 'Prezzario regionale non abilitato per l’azienda' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.check_quote_regional_beta() from public, anon, authenticated;
+create trigger regional_beta_reference before insert or update of lines, region_code, regional_catalog_id on public.estimate_quotes
+  for each row execute function imprelio_private.check_quote_regional_beta();
+
+create function imprelio_private.validate_quote_regional_reference()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  snapshot jsonb;
+  line jsonb;
+  catalog imprelio_private.published_regional_catalogs%rowtype;
+begin
+  if jsonb_typeof(new.lines) is distinct from 'array' then return new; end if;
+  if new.regional_catalog_id is not null then
+    select c.* into catalog from imprelio_private.published_regional_catalogs as c
+      where c.id = new.regional_catalog_id and c.region_code = new.region_code;
+    if not found then raise exception 'Edizione regionale non disponibile' using errcode = '22023'; end if;
+  end if;
+  for line in select value from jsonb_array_elements(new.lines) loop
+    if not (line ? 'regionalReference') then continue; end if;
+    snapshot := line->'regionalReference';
+    if jsonb_typeof(snapshot) is distinct from 'object' or catalog.id is null then
+      raise exception 'Riferimento del prezzario non valido' using errcode = '22023';
+    end if;
+    if (select count(*) from jsonb_object_keys(snapshot)) <> 6
+      or snapshot->>'edition_id' is distinct from catalog.id::text
+      or snapshot->>'edition' is distinct from catalog.edition
+      or snapshot->>'region_code' is distinct from catalog.region_code
+      or snapshot->>'source_url' is distinct from catalog.source_url
+      or jsonb_typeof(snapshot->'edition_id') is distinct from 'string'
+      or jsonb_typeof(snapshot->'edition') is distinct from 'string'
+      or jsonb_typeof(snapshot->'region_code') is distinct from 'string'
+      or jsonb_typeof(snapshot->'source_url') is distinct from 'string'
+      or jsonb_typeof(snapshot->'code') is distinct from 'string'
+      or coalesce(length(snapshot->>'code'), 0) > 80
+      or coalesce(imprelio_private.regional_code_key(snapshot->>'code'), '') !~ '^[A-Z0-9][A-Z0-9./_*-]{0,79}$'
+      or jsonb_typeof(snapshot->'price') is distinct from 'string'
+      or coalesce(snapshot->>'price', '') !~ '^[0-9]{1,9}([.][0-9]{1,2})?$'
+      or coalesce(line->>'price', '') !~ '^[0-9]{1,9}([.][0-9]{1,2})?$' then
+      raise exception 'Riferimento del prezzario non valido' using errcode = '22023';
+    end if;
+    if (snapshot->>'price')::numeric <> (line->>'price')::numeric or not exists (
+      select from imprelio_private.regional_catalog_entries as e where e.catalog_id = catalog.id
+        and e.code_key = imprelio_private.regional_code_key(snapshot->>'code')
+        and e.price_cents = (snapshot->>'price')::numeric * 100
+    ) then
+      raise exception 'Riferimento del prezzario non coerente con il prezzo' using errcode = '22023';
+    end if;
+  end loop;
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.validate_quote_regional_reference() from public, anon, authenticated;
+create trigger regional_quote_reference before insert or update of lines, region_code, regional_catalog_id on public.estimate_quotes
+  for each row execute function imprelio_private.validate_quote_regional_reference();
+$imprelio_m202611180026$;
+  end if;
+
+  if partenza < '202611180027' then
+    raise notice 'Applico %', '202611180027_company_settings.sql';
+    execute $imprelio_m202611180027$
+create table public.company_settings (
+  organization_id uuid primary key references public.organizations(id) on delete cascade,
+  legal_name text not null check (length(btrim(legal_name)) between 1 and 140),
+  vat_number text not null check (vat_number = '' or vat_number ~ '^[0-9]{11}$'),
+  tax_code text not null check (tax_code = '' or tax_code ~ '^([0-9]{11}|[A-Z0-9]{16})$'),
+  address text not null check (length(address) <= 250),
+  email text not null check (length(email) <= 254 and (email = '' or email ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$')),
+  pec text not null check (length(pec) <= 254 and (pec = '' or pec ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$')),
+  phone text not null check (phone = '' or (length(phone) <= 50 and phone ~ '^[+0-9() ./-]+$' and phone ~ '[0-9]')),
+  sdi_code text not null check (sdi_code = '' or sdi_code ~ '^[A-Z0-9]{6,7}$'),
+  updated_at timestamptz not null default clock_timestamp()
+);
+
+alter table public.company_settings enable row level security;
+create policy company_settings_admin_read on public.company_settings for select to authenticated
+  using (imprelio_private.has_access(organization_id, true));
+revoke all on public.company_settings from public, anon, authenticated;
+grant select on public.company_settings to authenticated;
+
+create function public.imprelio_save_company_settings(org uuid, payload jsonb, expected_updated_at timestamptz)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  required_keys constant text[] := array['legal_name','vat_number','tax_code','address','email','pec','phone','sdi_code'];
+  current_profile public.company_settings%rowtype;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Impostazioni riservate agli amministratori aziendali' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 8192 then
+    raise exception 'Dati aziendali non validi' using errcode = '22023';
+  end if;
+  if not (payload ?& required_keys) or payload - required_keys <> '{}'::jsonb
+    or exists (select from jsonb_each(payload) as field where jsonb_typeof(field.value) <> 'string') then
+    raise exception 'Dati aziendali incompleti o non validi' using errcode = '22023';
+  end if;
+
+  -- Coordina anche due primi salvataggi, prima che la riga aziendale esista.
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:company-settings:' || org::text, 0));
+  select * into current_profile from public.company_settings where organization_id = org;
+  if current_profile.organization_id is not null and to_jsonb(current_profile) - array['organization_id','updated_at'] = payload then
+    return to_jsonb(current_profile) - 'organization_id';
+  end if;
+  if current_profile.updated_at is distinct from expected_updated_at then
+    raise exception 'I dati aziendali sono stati aggiornati. Ricarica prima di salvarli.' using errcode = 'PT409';
+  end if;
+
+  insert into public.company_settings as current_settings
+    (organization_id, legal_name, vat_number, tax_code, address, email, pec, phone, sdi_code)
+    values (org, btrim(payload->>'legal_name'), btrim(payload->>'vat_number'), upper(btrim(payload->>'tax_code')),
+      btrim(payload->>'address'), lower(btrim(payload->>'email')), lower(btrim(payload->>'pec')),
+      btrim(payload->>'phone'), upper(btrim(payload->>'sdi_code')))
+    on conflict (organization_id) do update set legal_name = excluded.legal_name, vat_number = excluded.vat_number,
+      tax_code = excluded.tax_code, address = excluded.address, email = excluded.email, pec = excluded.pec,
+      phone = excluded.phone, sdi_code = excluded.sdi_code,
+      updated_at = greatest(clock_timestamp(), current_settings.updated_at + interval '1 microsecond')
+    returning * into current_profile;
+  return to_jsonb(current_profile) - 'organization_id';
+end;
+$$;
+revoke all on function public.imprelio_save_company_settings(uuid,jsonb,timestamptz) from public, anon, authenticated;
+grant execute on function public.imprelio_save_company_settings(uuid,jsonb,timestamptz) to authenticated;
+$imprelio_m202611180027$;
+  end if;
+
+  if partenza < '202611180028' then
+    raise notice 'Applico %', '202611180028_regional_catalog_settings.sql';
+    execute $imprelio_m202611180028$
+-- A null organization identifies an operator-managed catalog from migration 026.
+alter table imprelio_private.regional_catalogs
+  add column organization_id uuid references public.organizations(id) on delete cascade,
+  drop constraint regional_catalogs_region_code_check,
+  drop constraint regional_catalogs_region_code_sha256_key,
+  drop constraint regional_catalogs_source_url_check,
+  drop constraint regional_catalogs_workbook_url_check,
+  add check (region_code ~ '^(0[1-9]|1[0-9]|20)$'),
+  add check (source_url ~ '^https://([A-Za-z0-9-]+[.])+[A-Za-z][A-Za-z0-9-]*([/?#][^[:space:]]*)?$' and length(source_url) <= 500),
+  add check (workbook_url ~ '^https://([A-Za-z0-9-]+[.])+[A-Za-z][A-Za-z0-9-]*([/?#][^[:space:]]*)?$' and length(workbook_url) <= 500);
+
+alter table imprelio_private.regional_catalog_entries
+  drop constraint regional_catalog_entries_catalog_id_fkey,
+  add foreign key (catalog_id) references imprelio_private.regional_catalogs(id) on delete cascade;
+
+create unique index regional_catalog_digest_scope on imprelio_private.regional_catalogs
+  (organization_id, region_code, sha256) nulls not distinct;
+
+create table imprelio_private.regional_catalog_sources (
+  organization_id uuid not null references public.organizations(id) on delete cascade,
+  region_code text not null check (region_code ~ '^(0[1-9]|1[0-9]|20)$'),
+  source_url text not null check (source_url ~ '^https://([A-Za-z0-9-]+[.])+[A-Za-z][A-Za-z0-9-]*([/?#][^[:space:]]*)?$' and length(source_url) <= 500),
+  updated_at timestamptz not null default now(),
+  last_checked_at timestamptz,
+  last_checked_sha256 text check (last_checked_sha256 ~ '^[0-9a-f]{64}$'),
+  last_checked_matches boolean,
+  primary key (organization_id, region_code)
+);
+
+alter table imprelio_private.regional_catalog_sources enable row level security;
+revoke all on imprelio_private.regional_catalog_sources from public, anon, authenticated;
+
+create or replace view imprelio_private.published_regional_catalogs as
+  select id, region_code, edition, title, decision, source_url, workbook_url, valid_from, valid_to, sha256, organization_id, published_at
+  from imprelio_private.regional_catalogs where published_at is not null;
+revoke all on imprelio_private.published_regional_catalogs from public, anon, authenticated;
+
+create function public.imprelio_regional_catalog_settings(org uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  return jsonb_build_object('available', true, 'enabled', imprelio_private.regional_pricing_enabled(org),
+    'sources', coalesce((select jsonb_agg(to_jsonb(s) - 'organization_id' order by s.region_code)
+      from imprelio_private.regional_catalog_sources as s where s.organization_id = org), '[]'::jsonb),
+    'catalogs', coalesce((select jsonb_agg(to_jsonb(c) order by c.region_code, c.valid_from desc, c.imported_at desc, c.id)
+      from (select c.id, c.region_code, c.edition, c.title, c.decision, c.source_url, c.workbook_url, c.valid_from, c.valid_to,
+        c.sha256, c.organization_id, c.imported_at, c.published_at,
+        (select count(*) from imprelio_private.regional_catalog_entries as e where e.catalog_id = c.id) as entries_count
+        from imprelio_private.regional_catalogs as c where c.published_at is not null
+          and (c.organization_id = org or c.organization_id is null)) as c), '[]'::jsonb));
+end;
+$$;
+
+create function public.imprelio_regional_source_set(org uuid, selected_region text, url text)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if selected_region is null or selected_region !~ '^(0[1-9]|1[0-9]|20)$' or url is null
+    or url !~ '^https://([A-Za-z0-9-]+[.])+[A-Za-z][A-Za-z0-9-]*([/?#][^[:space:]]*)?$' or length(url) > 500 then
+    raise exception 'Regione o fonte non valida' using errcode = '22023';
+  end if;
+  insert into imprelio_private.regional_catalog_sources as current (organization_id, region_code, source_url)
+    values (org, selected_region, url)
+    on conflict (organization_id, region_code) do update set source_url = excluded.source_url, updated_at = now(),
+      last_checked_at = null, last_checked_sha256 = null, last_checked_matches = null
+      where current.source_url is distinct from excluded.source_url;
+end;
+$$;
+
+create function public.imprelio_regional_marche_check(org uuid, fingerprint text)
+returns boolean language plpgsql security definer set search_path = '' as $$
+declare verified boolean := fingerprint = '148e55cf620f754047e461986918646bc91975563f8827cc6ebc7c19caabf9a4';
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if fingerprint is null or fingerprint !~ '^[0-9a-f]{64}$' then
+    raise exception 'Impronta del file non valida' using errcode = '22023';
+  end if;
+  insert into imprelio_private.regional_catalog_sources (organization_id, region_code, source_url,
+    last_checked_at, last_checked_sha256, last_checked_matches)
+    values (org, '11', 'https://www.regione.marche.it/Regione-Utile/Edilizia-e-Lavori-Pubblici/Prezzario-regionale-lavori-pubblici',
+      now(), fingerprint, verified)
+    on conflict (organization_id, region_code) do update set last_checked_at = excluded.last_checked_at,
+      last_checked_sha256 = excluded.last_checked_sha256, last_checked_matches = excluded.last_checked_matches;
+  return verified;
+end;
+$$;
+
+create function public.imprelio_regional_catalog_import(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  selected_region text := payload->>'region_code';
+  fingerprint text := payload->>'sha256';
+  release text := btrim(payload->>'edition');
+  reference text := btrim(payload->>'reuse_reference');
+  workbook_kind text := payload->>'format';
+  source text;
+  workbook text;
+  decision text := 'Importazione aziendale da CSV';
+  starts_on date;
+  ends_on date;
+  saved_id uuid;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 35000000
+    or coalesce(selected_region, '') !~ '^(0[1-9]|1[0-9]|20)$' or coalesce(fingerprint, '') !~ '^[0-9a-f]{64}$'
+    or coalesce(length(release), 0) not between 1 and 40 or coalesce(length(reference), 0) not between 1 and 700
+    or coalesce(workbook_kind, '') not in ('csv', 'marche_xlsx')
+    or jsonb_typeof(payload->'entries') is distinct from 'array' then
+    raise exception 'Dati di importazione non validi' using errcode = '22023';
+  end if;
+  if jsonb_array_length(payload->'entries') not between 1 and 20000
+    or coalesce(length(btrim(payload->>'title')), 0) not between 1 and 160 then
+    raise exception 'Dati di importazione non validi' using errcode = '22023';
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:regional-catalog:' || org::text, 0));
+  if workbook_kind = 'marche_xlsx' then
+    if selected_region <> '11' or fingerprint <> '148e55cf620f754047e461986918646bc91975563f8827cc6ebc7c19caabf9a4'
+      or jsonb_array_length(payload->'entries') <> 18538 then
+      raise exception 'Il file Excel Marche non corrisponde all’edizione verificata' using errcode = '22023';
+    end if;
+    source := 'https://www.regione.marche.it/Regione-Utile/Edilizia-e-Lavori-Pubblici/Prezzario-regionale-lavori-pubblici';
+    workbook := 'https://www.regione.marche.it/portals/0/ITE/PREZZARIO/2026/File%204.xlsx';
+    decision := 'Copia aziendale · DGR Marche 833 del 29 giugno 2026';
+    release := '2026';
+    starts_on := '2026-07-01';
+    ends_on := '2026-12-31';
+  else
+    select s.source_url into source from imprelio_private.regional_catalog_sources as s
+      where s.organization_id = org and s.region_code = selected_region;
+    if source is null then raise exception 'Aggiungi la fonte della regione prima di importare' using errcode = 'P0002'; end if;
+    workbook := source;
+    starts_on := (payload->>'valid_from')::date;
+    ends_on := (payload->>'valid_to')::date;
+    if starts_on is null or ends_on is null or starts_on > ends_on then
+      raise exception 'Periodo di validità non valido' using errcode = '22023';
+    end if;
+  end if;
+
+  select c.id into saved_id from imprelio_private.regional_catalogs as c
+    where c.organization_id = org and c.region_code = selected_region and c.sha256 = fingerprint;
+  if saved_id is not null then return jsonb_build_object('id', saved_id, 'imported', false); end if;
+
+  if exists (select from jsonb_to_recordset(payload->'entries') as e(code text)
+    group by imprelio_private.regional_code_key(e.code) having count(*) > 1) then
+    raise exception 'Il file contiene codici duplicati' using errcode = '22023';
+  end if;
+  saved_id := gen_random_uuid();
+  insert into imprelio_private.regional_catalogs (id, organization_id, region_code, edition, title, decision,
+    source_url, workbook_url, valid_from, valid_to, sha256, published_at, reuse_reference)
+    values (saved_id, org, selected_region, release, btrim(payload->>'title'), decision,
+      source, workbook, starts_on, ends_on, fingerprint, now(), reference);
+  insert into imprelio_private.regional_catalog_entries (catalog_id, source_row, code, description, unit, price_cents)
+    select saved_id, e.source_row, e.code, e.description, e.unit, e.price_cents
+    from jsonb_to_recordset(payload->'entries') as e(source_row integer, code text, description text, unit text, price_cents bigint);
+  insert into imprelio_private.regional_pricing_beta (organization_id) values (org) on conflict do nothing;
+  return jsonb_build_object('id', saved_id, 'imported', true);
+exception when invalid_text_representation or datetime_field_overflow or check_violation or not_null_violation or unique_violation then
+  raise exception 'Dati di importazione non validi' using errcode = '22023';
+end;
+$$;
+
+create function public.imprelio_backup_regional_rows(org uuid, dataset text)
+returns table (key text, data jsonb) language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  case dataset
+    when 'regional_catalog_sources' then
+      return query select s.region_code, to_jsonb(s) from imprelio_private.regional_catalog_sources as s where s.organization_id = org;
+    when 'regional_catalogs' then
+      return query select c.id::text, to_jsonb(c) from imprelio_private.regional_catalogs as c where c.organization_id = org;
+    when 'regional_catalog_entries' then
+      return query select e.id::text, to_jsonb(e) - 'code_key' - 'search_text'
+        from imprelio_private.regional_catalog_entries as e join imprelio_private.regional_catalogs as c on c.id = e.catalog_id
+        where c.organization_id = org;
+    when 'regional_pricing_beta' then
+      return query select b.organization_id::text, to_jsonb(b) from imprelio_private.regional_pricing_beta as b where b.organization_id = org;
+    else raise exception 'Dataset non valido' using errcode = '22023';
+  end case;
+end;
+$$;
+
+revoke all on function public.imprelio_regional_catalog_settings(uuid), public.imprelio_regional_source_set(uuid, text, text),
+  public.imprelio_regional_marche_check(uuid, text), public.imprelio_regional_catalog_import(uuid, jsonb),
+  public.imprelio_backup_regional_rows(uuid, text) from public, anon, authenticated;
+grant execute on function public.imprelio_regional_catalog_settings(uuid), public.imprelio_regional_source_set(uuid, text, text),
+  public.imprelio_regional_marche_check(uuid, text), public.imprelio_regional_catalog_import(uuid, jsonb),
+  public.imprelio_backup_regional_rows(uuid, text) to authenticated;
+
+
+-- A catalog referenced in quotes or searches must be shared or belong to that company.
+create or replace function public.imprelio_regional_catalog_search(org uuid, region text, requested_edition uuid, needle text)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  catalogs jsonb;
+  selected_catalog jsonb;
+  entries jsonb := '[]'::jsonb;
+  selected_catalog_id uuid;
+  query text := coalesce(btrim(needle), '');
+  code_query text;
+  description_query tsquery;
+  today date := (current_timestamp at time zone 'Europe/Rome')::date;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if region is null or region !~ '^(0[1-9]|1[0-9]|20)$' or length(query) > 140 then
+    raise exception 'Parametri di ricerca non validi' using errcode = '22023';
+  end if;
+  if not imprelio_private.regional_pricing_enabled(org) then
+    return jsonb_build_object('enabled', false, 'catalogs', '[]'::jsonb, 'catalog', null, 'entries', '[]'::jsonb);
+  end if;
+
+  select coalesce(jsonb_agg((to_jsonb(c) - 'published_at') order by c.valid_from desc, (c.organization_id is not null) desc, c.published_at desc, c.id), '[]'::jsonb) into catalogs
+  from imprelio_private.published_regional_catalogs as c where c.region_code = region and (c.organization_id = org or c.organization_id is null);
+  select (to_jsonb(c) - 'published_at'), c.id into selected_catalog, selected_catalog_id
+  from imprelio_private.published_regional_catalogs as c where c.region_code = region and (c.organization_id = org or c.organization_id is null)
+    and (case when requested_edition is null then today between c.valid_from and c.valid_to else c.id = requested_edition end)
+  order by c.valid_from desc, (c.organization_id is not null) desc, c.published_at desc, c.id limit 1;
+
+  if selected_catalog_id is not null and query <> '' then
+    code_query := imprelio_private.regional_code_key(query);
+    description_query := pg_catalog.websearch_to_tsquery('pg_catalog.italian'::regconfig, query);
+    select coalesce(jsonb_agg(result.entry order by result.rank, result.code_key, result.source_row), '[]'::jsonb) into entries
+    from (
+      select jsonb_build_object('id', e.id, 'catalog_id', e.catalog_id, 'code', e.code,
+        'description', e.description, 'unit', e.unit, 'price_cents', e.price_cents) as entry,
+        case when e.code_key = code_query then 0 when starts_with(e.code_key, code_query) then 1 else 2 end as rank,
+        e.code_key, e.source_row
+      from imprelio_private.regional_catalog_entries as e where e.catalog_id = selected_catalog_id
+        and (starts_with(e.code_key, code_query) or e.search_text @@ description_query)
+      order by rank, e.code_key, e.source_row limit 24
+    ) as result;
+  end if;
+
+  return jsonb_build_object('enabled', true, 'catalogs', catalogs, 'catalog', selected_catalog, 'entries', entries);
+end;
+$$;
+
+create or replace function public.imprelio_regional_catalog_lookup(org uuid, requested_edition uuid, codes text[])
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.regional_pricing_enabled(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if codes is null or cardinality(codes) > 350 or exists (
+    select from unnest(codes) as value(code) where code is null or length(code) > 80
+      or imprelio_private.regional_code_key(code) !~ '^[A-Z0-9][A-Z0-9./_*-]{0,79}$'
+  ) then
+    raise exception 'Codici tariffa non validi' using errcode = '22023';
+  end if;
+  if not exists (select from imprelio_private.published_regional_catalogs as c where c.id = requested_edition and (c.organization_id = org or c.organization_id is null)) then
+    raise exception 'Edizione non disponibile' using errcode = 'P0002';
+  end if;
+
+  return jsonb_build_object('entries', coalesce((
+    select jsonb_agg(jsonb_build_object('id', e.id, 'catalog_id', e.catalog_id, 'code', e.code,
+      'description', e.description, 'unit', e.unit, 'price_cents', e.price_cents) order by e.code_key, e.source_row)
+    from (select distinct imprelio_private.regional_code_key(code) as code_key from unnest(codes) as input(code)) as requested
+    cross join lateral (
+      select e.* from imprelio_private.regional_catalog_entries as e where e.catalog_id = requested_edition
+        and e.code_key = requested.code_key order by e.source_row limit 3
+    ) as e
+  ), '[]'::jsonb));
+end;
+$$;
+
+create or replace function imprelio_private.validate_quote_regional_reference()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  snapshot jsonb;
+  line jsonb;
+  catalog imprelio_private.published_regional_catalogs%rowtype;
+begin
+  if jsonb_typeof(new.lines) is distinct from 'array' then return new; end if;
+  if new.regional_catalog_id is not null then
+    select c.* into catalog from imprelio_private.published_regional_catalogs as c
+      where c.id = new.regional_catalog_id and c.region_code = new.region_code
+        and (c.organization_id = new.organization_id or c.organization_id is null);
+    if not found then raise exception 'Edizione regionale non disponibile' using errcode = '22023'; end if;
+  end if;
+  for line in select value from jsonb_array_elements(new.lines) loop
+    if not (line ? 'regionalReference') then continue; end if;
+    snapshot := line->'regionalReference';
+    if jsonb_typeof(snapshot) is distinct from 'object' or catalog.id is null then
+      raise exception 'Riferimento del prezzario non valido' using errcode = '22023';
+    end if;
+    if (select count(*) from jsonb_object_keys(snapshot)) <> 6
+      or snapshot->>'edition_id' is distinct from catalog.id::text
+      or snapshot->>'edition' is distinct from catalog.edition
+      or snapshot->>'region_code' is distinct from catalog.region_code
+      or snapshot->>'source_url' is distinct from catalog.source_url
+      or jsonb_typeof(snapshot->'edition_id') is distinct from 'string'
+      or jsonb_typeof(snapshot->'edition') is distinct from 'string'
+      or jsonb_typeof(snapshot->'region_code') is distinct from 'string'
+      or jsonb_typeof(snapshot->'source_url') is distinct from 'string'
+      or jsonb_typeof(snapshot->'code') is distinct from 'string'
+      or coalesce(length(snapshot->>'code'), 0) > 80
+      or coalesce(imprelio_private.regional_code_key(snapshot->>'code'), '') !~ '^[A-Z0-9][A-Z0-9./_*-]{0,79}$'
+      or jsonb_typeof(snapshot->'price') is distinct from 'string'
+      or coalesce(snapshot->>'price', '') !~ '^[0-9]{1,9}([.][0-9]{1,2})?$'
+      or coalesce(line->>'price', '') !~ '^[0-9]{1,9}([.][0-9]{1,2})?$' then
+      raise exception 'Riferimento del prezzario non valido' using errcode = '22023';
+    end if;
+    if (snapshot->>'price')::numeric <> (line->>'price')::numeric or not exists (
+      select from imprelio_private.regional_catalog_entries as e where e.catalog_id = catalog.id
+        and e.code_key = imprelio_private.regional_code_key(snapshot->>'code')
+        and e.price_cents = (snapshot->>'price')::numeric * 100
+    ) then
+      raise exception 'Riferimento del prezzario non coerente con il prezzo' using errcode = '22023';
+    end if;
+  end loop;
+  return new;
+end;
+$$;
+$imprelio_m202611180028$;
+  end if;
+
+  if partenza < '202611180029' then
+    raise notice 'Applico %', '202611180029_condivisioni_documenti_avanzate.sql';
+    execute $imprelio_m202611180029$
+create function imprelio_private.valid_share_recipient(candidate text)
+returns boolean language sql immutable strict set search_path = '' as $$
+  select length(candidate) <= 254 and length(split_part(candidate, '@', 1)) <= 64
+    and candidate = lower(btrim(candidate))
+    and candidate ~ '^[a-z0-9_!#$%&''*+/=?^`{|}~-]+([.][a-z0-9_!#$%&''*+/=?^`{|}~-]+)*@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$';
+$$;
+revoke all on function imprelio_private.valid_share_recipient(text) from public, anon, authenticated, service_role;
+
+alter table imprelio_private.document_shares
+  alter column expires_at drop not null,
+  add column mode text not null default 'original' check (mode in ('original', 'preview')),
+  add column recipient_email text check (imprelio_private.valid_share_recipient(recipient_email)),
+  add check (expires_at is not null or recipient_email is not null);
+
+create function public.imprelio_create_advanced_document_share(
+  org uuid, file_source text, file_id uuid, digest text, duration_hours integer, mode text, recipient_email text
+) returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved imprelio_private.document_shares%rowtype;
+  recipient text := lower(btrim(recipient_email));
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or file_source is null or file_source not in ('intake', 'estimate-pdf')
+    or digest is null or digest !~ '^[0-9a-f]{64}$'
+    or mode is null or mode not in ('original', 'preview')
+    or (recipient is not null and not imprelio_private.valid_share_recipient(recipient))
+    or (duration_hours is null and recipient is null) or duration_hours not in (24, 168) then
+    raise exception 'Condivisione non valida' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if imprelio_private.share_document_metadata(org, file_source, file_id) is null then
+    raise exception 'Documento non disponibile' using errcode = 'P0002';
+  end if;
+  insert into imprelio_private.document_shares
+    (organization_id, source, document_id, token_digest, created_by, expires_at, mode, recipient_email)
+  values (org, file_source, file_id, digest, auth.uid(), now() + make_interval(hours => duration_hours), mode, recipient)
+  returning * into saved;
+  return jsonb_build_object('id', saved.id, 'created_at', saved.created_at, 'expires_at', saved.expires_at,
+    'revoked_at', saved.revoked_at, 'mode', saved.mode, 'recipient_email', saved.recipient_email);
+end;
+$$;
+
+create function public.imprelio_list_advanced_document_shares(org uuid, file_source text, file_id uuid)
+returns table (id uuid, created_at timestamptz, expires_at timestamptz, revoked_at timestamptz, mode text, recipient_email text)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or coalesce(file_source, '') not in ('intake', 'estimate-pdf') then
+    raise exception 'Condivisione non valida' using errcode = '22023';
+  end if;
+  return query select s.id, s.created_at, s.expires_at, s.revoked_at, s.mode, s.recipient_email
+    from imprelio_private.document_shares as s
+    where s.organization_id = org and s.source = file_source and s.document_id = file_id
+      and s.revoked_at is null and (s.expires_at is null or s.expires_at > now())
+      and (s.created_by = auth.uid() or imprelio_private.has_access(org, true))
+    order by s.created_at desc, s.id;
+end;
+$$;
+
+-- I client della migrazione 025 conoscono solo le scadenze finite di link pubblici.
+create or replace function public.imprelio_list_document_shares(org uuid, file_source text, file_id uuid)
+returns table (id uuid, created_at timestamptz, expires_at timestamptz, revoked_at timestamptz)
+language sql stable security definer set search_path = '' as $$
+  select s.id, s.created_at, s.expires_at, s.revoked_at
+    from public.imprelio_list_advanced_document_shares(org, file_source, file_id) as s
+    where s.mode = 'original' and s.recipient_email is null and s.expires_at is not null;
+$$;
+
+create function public.imprelio_revoke_advanced_document_share(org uuid, share_id uuid)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved imprelio_private.document_shares%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  update imprelio_private.document_shares as s set revoked_at = coalesce(s.revoked_at, now())
+    where s.organization_id = org and s.id = share_id
+      and (s.created_by = auth.uid() or imprelio_private.has_access(org, true))
+    returning * into saved;
+  if not found then raise exception 'Condivisione non disponibile' using errcode = 'P0002'; end if;
+  return jsonb_build_object('id', saved.id, 'created_at', saved.created_at, 'expires_at', saved.expires_at,
+    'revoked_at', saved.revoked_at, 'mode', saved.mode, 'recipient_email', saved.recipient_email);
+end;
+$$;
+
+revoke all on function public.imprelio_create_advanced_document_share(uuid, text, uuid, text, integer, text, text),
+  public.imprelio_list_advanced_document_shares(uuid, text, uuid), public.imprelio_revoke_advanced_document_share(uuid, uuid)
+  from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_create_advanced_document_share(uuid, text, uuid, text, integer, text, text),
+  public.imprelio_list_advanced_document_shares(uuid, text, uuid), public.imprelio_revoke_advanced_document_share(uuid, uuid)
+  to authenticated;
+
+create function public.imprelio_resolve_advanced_document_share(digest text)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select imprelio_private.share_document_metadata(s.organization_id, s.source, s.document_id)
+    || jsonb_build_object('organization_id', s.organization_id, 'source', s.source, 'document_id', s.document_id,
+      'expires_at', s.expires_at, 'mode', s.mode, 'recipient_email', s.recipient_email)
+    from imprelio_private.document_shares as s
+    where digest ~ '^[0-9a-f]{64}$' and s.token_digest = digest and s.revoked_at is null
+      and (s.expires_at is null or s.expires_at > now())
+      and exists (select from public.organization_members as issuer where issuer.organization_id = s.organization_id
+        and issuer.user_id = s.created_by and issuer.active);
+$$;
+revoke all on function public.imprelio_resolve_advanced_document_share(text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_resolve_advanced_document_share(text) to service_role;
+
+-- Un server 025 consegnerebbe sempre i byte originali. Il suo resolver riconosce
+-- esclusivamente i link che permettono proprio tale accesso.
+create or replace function public.imprelio_resolve_document_share(digest text)
+returns jsonb language sql stable security definer set search_path = '' as $$
+  select value - array['mode','recipient_email']
+    from public.imprelio_resolve_advanced_document_share(digest) as resolved(value)
+    where value->>'mode' = 'original' and value->>'recipient_email' is null and value->>'expires_at' is not null;
+$$;
+
+-- I codici arrivano al database già protetti da HMAC e legati al singolo link.
+create table imprelio_private.document_share_codes (
+  share_id uuid primary key references imprelio_private.document_shares(id) on delete cascade,
+  code_digest text check (code_digest ~ '^[0-9a-f]{64}$'),
+  expires_at timestamptz,
+  failures integer not null default 0 check (failures between 0 and 5),
+  requests timestamptz[] not null default '{}' check (cardinality(requests) <= 5),
+  failed_attempts timestamptz[] not null default '{}' check (cardinality(failed_attempts) <= 10),
+  check ((expires_at is null) = (code_digest is null))
+);
+alter table imprelio_private.document_share_codes enable row level security;
+revoke all on imprelio_private.document_share_codes from public, anon, authenticated, service_role;
+
+-- Sia il primo invio sia i tentativi concorrenti si serializzano sulla condivisione,
+-- la stessa riga che viene bloccata da una revoca.
+create function imprelio_private.lock_document_share_for_code(digest text)
+returns imprelio_private.document_shares language plpgsql set search_path = '' as $$
+declare
+  target imprelio_private.document_shares%rowtype;
+begin
+  if digest is null or digest !~ '^[0-9a-f]{64}$' then return null; end if;
+  select * into target from imprelio_private.document_shares as s
+    where s.token_digest = digest and s.recipient_email is not null for update;
+  if not found or target.revoked_at is not null or target.expires_at <= clock_timestamp()
+    or public.imprelio_resolve_advanced_document_share(digest) is null then return null; end if;
+  return target;
+end;
+$$;
+revoke all on function imprelio_private.lock_document_share_for_code(text) from public, anon, authenticated, service_role;
+
+create function public.imprelio_issue_document_share_code(digest text, code_digest text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  target imprelio_private.document_shares%rowtype;
+  history imprelio_private.document_share_codes%rowtype;
+  stamp timestamptz;
+  recent_requests timestamptz[];
+begin
+  if code_digest is null or code_digest !~ '^[0-9a-f]{64}$' then return null; end if;
+  target := imprelio_private.lock_document_share_for_code(digest);
+  if target.id is null then return null; end if;
+  stamp := clock_timestamp();
+  select * into history from imprelio_private.document_share_codes as c where c.share_id = target.id;
+  recent_requests := array(select t from unnest(history.requests) as t where t > stamp - interval '1 hour' order by t);
+  if cardinality(recent_requests) >= 5 or recent_requests[cardinality(recent_requests)] > stamp - interval '60 seconds'
+    or (select count(*) from unnest(history.failed_attempts) as t where t > stamp - interval '1 hour') >= 10 then
+    return null;
+  end if;
+  insert into imprelio_private.document_share_codes (share_id, code_digest, expires_at, requests)
+    values (target.id, code_digest, least(stamp + interval '10 minutes', target.expires_at), array_append(recent_requests, stamp))
+    on conflict (share_id) do update set code_digest = excluded.code_digest, expires_at = excluded.expires_at,
+      requests = excluded.requests, failures = 0;
+  return jsonb_build_object('recipient_email', target.recipient_email);
+end;
+$$;
+
+create function public.imprelio_confirm_document_share_code(digest text, code_digest text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  target imprelio_private.document_shares%rowtype;
+  history imprelio_private.document_share_codes%rowtype;
+  stamp timestamptz;
+  recent_failures timestamptz[];
+  stored_bytes bytea;
+  supplied_bytes bytea;
+begin
+  if code_digest is null or code_digest !~ '^[0-9a-f]{64}$' then return null; end if;
+  target := imprelio_private.lock_document_share_for_code(digest);
+  if target.id is null then return null; end if;
+  stamp := clock_timestamp();
+  select * into history from imprelio_private.document_share_codes as c where c.share_id = target.id;
+  if not found or history.code_digest is null or history.expires_at <= stamp or history.failures >= 5 then return null; end if;
+  recent_failures := array(select t from unnest(history.failed_attempts) as t where t > stamp - interval '1 hour' order by t);
+  if cardinality(recent_failures) >= 10 then return null; end if;
+  stored_bytes := decode(history.code_digest, 'hex');
+  supplied_bytes := decode(code_digest, 'hex');
+  if (select bit_or(get_byte(stored_bytes, i) # get_byte(supplied_bytes, i)) from generate_series(0, 31) as i) <> 0 then
+    update imprelio_private.document_share_codes set failures = failures + 1, failed_attempts = array_append(recent_failures, stamp)
+      where share_id = target.id;
+    return null;
+  end if;
+  update imprelio_private.document_share_codes set code_digest = null, expires_at = null,
+    failures = 0, failed_attempts = recent_failures where share_id = target.id;
+  return jsonb_build_object('recipient_email', target.recipient_email);
+end;
+$$;
+
+revoke all on function public.imprelio_issue_document_share_code(text,text),
+  public.imprelio_confirm_document_share_code(text,text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_issue_document_share_code(text,text),
+  public.imprelio_confirm_document_share_code(text,text) to service_role;
+$imprelio_m202611180029$;
+  end if;
+
+  if partenza < '202611180030' then
+    raise notice 'Applico %', '202611180030_condivisione_documento_semplice.sql';
+    execute $imprelio_m202611180030$
+-- I link precedenti mantengono le proprie regole. Solo la creazione esplicita di
+-- un link semplice consente di condividere un originale senza destinatario né scadenza.
+alter table imprelio_private.document_shares
+  drop constraint document_shares_check1,
+  add column simple boolean not null default false,
+  add constraint document_shares_access_type check (
+    (simple and mode = 'original' and expires_at is null and recipient_email is null)
+    or (not simple and (expires_at is not null or recipient_email is not null))
+  );
+
+create function public.imprelio_create_simple_document_share(org uuid, src text, file_id uuid, digest text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved imprelio_private.document_shares%rowtype;
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if file_id is null or src is null or src not in ('intake', 'estimate-pdf') or digest is null or digest !~ '^[0-9a-f]{64}$' then
+    raise exception 'Condivisione non valida' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if imprelio_private.share_document_metadata(org, src, file_id) is null then
+    raise exception 'Documento non disponibile' using errcode = 'P0002';
+  end if;
+  insert into imprelio_private.document_shares
+    (organization_id, source, document_id, token_digest, created_by, simple)
+    values (org, src, file_id, digest, auth.uid(), true)
+    returning * into saved;
+  return jsonb_build_object('id', saved.id, 'created_at', saved.created_at, 'expires_at', saved.expires_at,
+    'revoked_at', saved.revoked_at, 'mode', saved.mode, 'recipient_email', saved.recipient_email);
+end;
+$$;
+revoke all on function public.imprelio_create_simple_document_share(uuid,text,uuid,text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_create_simple_document_share(uuid,text,uuid,text) to authenticated;
+$imprelio_m202611180030$;
+  end if;
+
+  execute rileva into arrivo, controlli;
+  if arrivo is distinct from '202611180030' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180030. Aggiornamento annullato.';
+  end if;
+  perform pg_catalog.set_config('search_path', percorso, true);
+  raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
+end;
+$imprelio_aggiornamento$;
+
+with
+riferimento(tipo, oggetto, firma) as (values
+-- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.document_share_codes', ''),
+  ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.platform_admins', ''),
+  ('tabella', 'imprelio_private.regional_catalog_entries', ''),
+  ('tabella', 'imprelio_private.regional_catalog_sources', ''),
+  ('tabella', 'imprelio_private.regional_catalogs', ''),
+  ('tabella', 'imprelio_private.regional_pricing_beta', ''),
+  ('tabella', 'imprelio_private.trashed_records', ''),
+  ('tabella', 'public.attendance_entries', ''),
+  ('tabella', 'public.clients', ''),
+  ('tabella', 'public.company_settings', ''),
+  ('tabella', 'public.document_imports', ''),
+  ('tabella', 'public.estimate_pdf_files', ''),
+  ('tabella', 'public.estimate_quotes', ''),
+  ('tabella', 'public.estimate_rates', ''),
+  ('tabella', 'public.financial_accounts', ''),
+  ('tabella', 'public.financial_entries', ''),
+  ('tabella', 'public.interventions', ''),
+  ('tabella', 'public.invitations', ''),
+  ('tabella', 'public.notification_history', ''),
+  ('tabella', 'public.operation_records', ''),
+  ('tabella', 'public.organization_members', ''),
+  ('tabella', 'public.organizations', ''),
+  ('tabella', 'public.site_staff_assignments', ''),
+  ('tabella', 'public.sites', ''),
+  ('tabella', 'public.vehicle_assignments', ''),
+  ('tabella', 'public.vehicle_log_entries', ''),
+  ('tabella', 'public.worker_deadlines', '')
+-- FINE FIRME GENERATE
+),
+contesto as materialized (select pg_catalog.set_config('search_path', 'pg_catalog', true)),
+ruoli as (
+  select r.oid, r.rolname, r.rolsuper, r.rolbypassrls, r.rolreplication
+  from pg_catalog.pg_roles r where r.rolname in ('anon', 'authenticated')
+),
+tabelle as materialized (
+  select c.oid, n.nspname || '.' || c.relname as nome, c.relkind, c.relrowsecurity, c.relforcerowsecurity
+  from contesto, pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+  where c.relkind in ('r', 'p') and (
+    n.nspname = 'imprelio_private' or n.nspname = 'public' and exists (
+      select 1 from riferimento r where r.tipo = 'tabella' and r.oggetto = n.nspname || '.' || c.relname
+    )
+  )
+),
+funzioni as (
+  select p.*, l.lanname, n.nspname || '.' || p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')' as nome
+  from contesto, pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid = p.pronamespace join pg_catalog.pg_language l on l.oid = p.prolang
+  where n.nspname = 'imprelio_private'
+    or n.nspname = 'public' and (left(p.proname, 9) = 'imprelio_' or p.proname = 'claim_imprelio_invitations')
+),
+policy_targets as (
+  select oid, nome, false as storage from tabelle
+  union all
+  select pg_catalog.to_regclass('storage.objects'), 'storage.objects', true
+),
+lettura(tipo, oggetto, attributi) as (
+  select 'ruolo', rolname::text, jsonb_build_array(rolsuper, rolbypassrls, rolreplication) from ruoli
+  union all
+  select 'schema', n.nspname::text, (
+    select jsonb_agg(jsonb_build_array(r.rolname, pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE'),
+      pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')) order by r.rolname)
+    from ruoli r
+  ) from pg_catalog.pg_namespace n where n.nspname = 'imprelio_private'
+  union all
+  select 'tabella', t.nome, jsonb_build_array(t.relkind, t.relrowsecurity, t.relforcerowsecurity, (
+    select jsonb_agg(jsonb_build_array(r.rolname, (
+      select jsonb_agg(pg_catalog.has_table_privilege(r.oid, t.oid, op) order by op)
+      from unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) op
+    )) order by r.rolname) from ruoli r
+  )) from tabelle t
+  union all
+  select 'colonna', t.nome || '.' || a.attname, jsonb_build_array(
+    pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity, a.attgenerated,
+    pg_catalog.pg_get_expr(d.adbin, d.adrelid), (
+      select jsonb_agg(jsonb_build_array(r.rolname, (
+        select jsonb_agg(pg_catalog.has_column_privilege(r.oid, t.oid, a.attnum, op) order by op)
+        from unnest(array['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) op
+      )) order by r.rolname) from ruoli r
+    ))
+  from tabelle t join pg_catalog.pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
+  left join pg_catalog.pg_attrdef d on (d.adrelid, d.adnum) = (t.oid, a.attnum)
+  union all
+  select 'vincolo', t.nome || '.' || c.conname,
+    jsonb_build_array(c.contype, c.convalidated, c.condeferrable, c.condeferred, pg_catalog.pg_get_constraintdef(c.oid, false))
+  from tabelle t join pg_catalog.pg_constraint c on c.conrelid = t.oid and c.contype <> 'n'
+  union all
+  select 'indice', t.nome || '.' || c.relname,
+    jsonb_build_array(i.indisvalid, i.indisready, pg_catalog.pg_get_indexdef(i.indexrelid))
+  from tabelle t join pg_catalog.pg_index i on i.indrelid = t.oid join pg_catalog.pg_class c on c.oid = i.indexrelid
+  union all
+  select 'trigger', t.nome || '.' || g.tgname,
+    jsonb_build_array(g.tgenabled, pg_catalog.pg_get_triggerdef(g.oid, false))
+  from tabelle t join pg_catalog.pg_trigger g on g.tgrelid = t.oid and not g.tgisinternal
+  union all
+  select 'funzione', f.nome, jsonb_build_array(
+    f.lanname, f.prosecdef, f.proleakproof, f.proisstrict, f.provolatile, f.proparallel, f.proretset,
+    pg_catalog.format_type(f.prorettype, null), f.proargnames, f.proargmodes,
+    array(select pg_catalog.format_type(a, null) from unnest(f.proallargtypes) a),
+    pg_catalog.pg_get_expr(f.proargdefaults, 0), f.proconfig,
+    replace(btrim(f.prosrc, chr(10) || chr(13) || chr(9) || ' '), chr(13) || chr(10), chr(10)),
+    (
+      select jsonb_agg(jsonb_build_array(r.rolname, pg_catalog.has_function_privilege(r.oid, f.oid, 'EXECUTE')) order by r.rolname)
+      from ruoli r
+    ),
+    f.proowner in (select oid from ruoli)
+  ) from funzioni f
+  union all
+  select 'policy', t.nome || '.' || p.polname, jsonb_build_array(
+    p.polcmd, p.polpermissive, array(
+      select case when id = 0 then 'public' else r.rolname::text end
+      from unnest(p.polroles) id left join pg_catalog.pg_roles r on r.oid = id
+      order by 1
+    ), pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
+  from policy_targets t join pg_catalog.pg_policy p on p.polrelid = t.oid
+  -- Le policy restrittive dei bucket Imprelio restano efficaci con le policy altrui.
+  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_'
+  union all
+  select 'protezione', 'storage.objects', jsonb_build_array(c.relkind, c.relrowsecurity)
+  from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
+  union all
+  select 'bucket', b.id, jsonb_build_array(b.name, b.public, b.file_size_limit,
+    array(select mime from unnest(b.allowed_mime_types) mime order by mime))
+  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals')
+),
+attuale as (
+  select tipo, oggetto, md5(attributi::text) as firma from lettura
+)
+,
+versioni(migrazione, file_sql, controlli, firma) as (values
+  ('202611180011', '202611180011_scadenze_operai.sql', 334, '6315e1dbb1d8952542c154db360ffa5a'),
+  ('202611180012', '202611180012_notifiche.sql', 336, '983017cf477f5020c407dcfb0fe18289'),
+  ('202611180013', '202611180013_cestino_schede.sql', 341, '05f9e704985d91bb91ea29822f4bbf20'),
+  ('202611180014', '202611180014_cestino_controlli.sql', 356, 'cf2c03e209d7bef0d2e28afcc7aaf717'),
+  ('202611180015', '202611180015_cronologia_notifiche.sql', 371, '671a725041d4c60830ab25ed82935886'),
+  ('202611180016', '202611180016_registro_veicoli.sql', 405, '7986f777549dfce0eb5996b15ace9509'),
+  ('202611180017', '202611180017_archivio_documenti.sql', 444, 'ab7cefc23f893196efee5bad69660adc'),
+  ('202611180018', '202611180018_cestino_rls.sql', 444, 'a52a358f261c1fd2821ac0864e4ac886'),
+  ('202611180019', '202611180019_cestino_documenti.sql', 446, 'a72d8a8cb79e856536d6e4bbd5c5d826'),
+  ('202611180020', '202611180020_veicoli_senza_giacenza.sql', 449, '2b0d3185830cdeb6c8990da16ad6a64d'),
+  ('202611180021', '202611180021_assegnazioni_personale.sql', 468, '66e94c90be9b0e8f25a6acd8bbe4cbc4'),
+  ('202611180022', '202611180022_presenze_multiple.sql', 469, 'f85143e0d4db80729b48bedc172d9cda'),
+  ('202611180023', '202611180023_supervisione_aziende.sql', 482, 'bcc170a72e7f392de08f0165bc1be7dc'),
+  ('202611180024', '202611180024_fasce_orarie_veicoli.sql', 485, 'a6c319bbceeac1fe63d423f43a48ad0e'),
+  ('202611180025', '202611180025_condivisioni_documenti.sql', 510, '7be58d7cb94ff2a40217aedba4fec627'),
+  ('202611180026', '202611180026_prezzario_regionale.sql', 582, '3231ec7aa43b6d3014ef33eb3b44b964'),
+  ('202611180027', '202611180027_company_settings.sql', 606, '80b65b47f62680ad9d129d4180757563'),
+  ('202611180028', '202611180028_regional_catalog_settings.sql', 626, '46d6f7c13c317bc5126a1dfc87f16c78'),
+  ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
+  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687')
+),
+impronta as (select count(*)::integer as controlli,
+  md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
+    order by tipo collate "C", oggetto collate "C")) as firma from attuale),
+rilevata as (
+  select v.migrazione from versioni v join impronta i using (controlli, firma)
+)
+select case when v.migrazione = '202611180030' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180030' as migrazione_attesa, i.controlli as controlli
+from impronta i left join rilevata v on true;

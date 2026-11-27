@@ -1,5 +1,6 @@
 'use client';
 
+import { notifyUrgentChanges } from '@/lib/notification-changes';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CalendarCheck, CalendarDays, List, Plus } from 'lucide-react';
@@ -113,6 +114,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites }: {
     } else {
       await requestWorkspace(new URLSearchParams({ azienda: identity.org.id }), undefined, action);
     }
+    notifyUrgentChanges(identity.org.id);
     const staysInView = inAgenda(action, range);
     closeEditor(!staysInView);
     setNotice('Intervento salvato.');

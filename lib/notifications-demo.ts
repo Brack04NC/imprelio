@@ -5,10 +5,10 @@ import { estimatePdfFileName } from './estimate-pdf-archive';
 import { listEstimatePdfs } from './estimate-pdf-archive-client';
 import { estimatePricingKey, localPrices } from './estimate-pricing-demo';
 import { buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, notificationCategories, notificationAgendaDays,
-  type NotificationCategory, type NotificationFeed, type NotificationItem, type NotificationSources } from './notifications';
-import { localOperations, operationsKey } from './operations-demo';
+  type NotificationCategory, type NotificationFeed, type NotificationItem, type NotificationSources, type UrgentNotificationCount } from './notifications';
+import { demoOperationsBacking, localOperations, operationsKey } from './operations-demo';
 import { demoTrashedQuotes, demoTrashedQuotesKey } from './trash-demo';
-import { demoTrashKey } from './trash-storage';
+import { demoTombstoneIds, demoTrashKey } from './trash-storage';
 import { localWorkerDeadlineEntries, workerDeadlinesKey } from './worker-deadlines-demo';
 import type { WorkerDeadline } from './worker-deadlines';
 
@@ -24,6 +24,19 @@ function workerReminders(entries: WorkerDeadline[], operations: NotificationSour
 
 function agendaReminders(store: ReturnType<typeof getDemo>, today: string, history = false) {
   return demoAgenda(store, { to: plusDays(today, notificationAgendaDays), openOnly: !history }).items;
+}
+
+export function readDemoUrgentCount(today: string): UrgentNotificationCount {
+  const store = getDemo(today);
+  const removed = demoTombstoneIds('operation');
+  const records = demoOperationsBacking(today).filter(record => !removed.has(record.id) && !record.archived);
+  const operations = records.filter(record => record.kind === 'invoice' || record.kind === 'order' || record.kind === 'article');
+  let workerDeadlines: NotificationSources['workerDeadlines'] = [];
+  let partial = false;
+  try { workerDeadlines = workerReminders(localWorkerDeadlineEntries(today), records); }
+  catch { partial = true; }
+  const items = buildNotifications({ agenda: agendaReminders(store, today), operations, workerDeadlines, quotes: [], pendingPdfs: [] }, today);
+  return { count: items.filter(item => item.priority === 'urgent').length, partial };
 }
 
 const historySchema = z.array(z.object({ key: z.string(), recorded_at: z.iso.datetime(), item: z.object({
