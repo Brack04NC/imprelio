@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180030.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180032.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180030. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180032. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -35,6 +35,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.invitations', ''),
   ('tabella', 'public.notification_history', ''),
   ('tabella', 'public.operation_records', ''),
+  ('tabella', 'public.organization_branding', ''),
   ('tabella', 'public.organization_members', ''),
   ('tabella', 'public.organizations', ''),
   ('tabella', 'public.site_staff_assignments', ''),
@@ -163,7 +164,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180027', '202611180027_company_settings.sql', 606, '80b65b47f62680ad9d129d4180757563'),
   ('202611180028', '202611180028_regional_catalog_settings.sql', 626, '46d6f7c13c317bc5126a1dfc87f16c78'),
   ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
-  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687')
+  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687'),
+  ('202611180031', '202611180031_organization_branding.sql', 669, '76d966d4b5277dc5c9f0e3bce5ebf8fc'),
+  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -183,7 +186,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180030' then
+  if partenza = '202611180032' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -2956,9 +2959,125 @@ grant execute on function public.imprelio_create_simple_document_share(uuid,text
 $imprelio_m202611180030$;
   end if;
 
+  if partenza < '202611180031' then
+    raise notice 'Applico %', '202611180031_organization_branding.sql';
+    execute $imprelio_m202611180031$
+create function imprelio_private.valid_sidebar_logo(logo text)
+returns boolean language plpgsql immutable strict set search_path = '' as $$
+declare
+  payload text;
+  image bytea;
+  riff_size bigint;
+begin
+  if octet_length(logo) > 65536 or logo !~ '^data:image/webp;base64,[A-Za-z0-9+/]+={0,2}$' then return false; end if;
+  payload := substr(logo, length('data:image/webp;base64,') + 1);
+  if length(payload) % 4 <> 0 then return false; end if;
+  image := decode(payload, 'base64');
+  if octet_length(image) < 21 or replace(encode(image, 'base64'), chr(10), '') <> payload then return false; end if;
+  riff_size := get_byte(image, 4) + 256 * get_byte(image, 5) + 65536 * get_byte(image, 6)
+    + 16777216::bigint * get_byte(image, 7);
+  return substring(image from 1 for 4) = decode('52494646','hex') -- RIFF
+    and riff_size = octet_length(image) - 8
+    and substring(image from 9 for 4) = decode('57454250','hex') -- WEBP
+    and encode(substring(image from 13 for 4), 'hex') in ('56503820','5650384c','56503858'); -- VP8 / VP8L / VP8X
+end;
+$$;
+revoke all on function imprelio_private.valid_sidebar_logo(text) from public, anon, authenticated, service_role;
+
+create table public.organization_branding (
+  organization_id uuid primary key references public.organizations(id) on delete cascade,
+  sidebar_name text check (length(sidebar_name) between 1 and 80 and sidebar_name !~ '^[[:space:]]|[[:space:]]$|[[:cntrl:]]'),
+  sidebar_logo text check (imprelio_private.valid_sidebar_logo(sidebar_logo)),
+  updated_at timestamptz not null default clock_timestamp()
+);
+alter table public.organization_branding enable row level security;
+create policy organization_branding_member_read on public.organization_branding for select to authenticated
+  using (imprelio_private.has_access(organization_id));
+revoke all on public.organization_branding from public, anon, authenticated, service_role;
+grant select on public.organization_branding to authenticated;
+
+create function public.imprelio_save_organization_branding(org uuid, sidebar_name text, sidebar_logo text, expected_updated_at timestamptz)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  saved public.organization_branding%rowtype;
+  display_name text;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Personalizzazione riservata agli amministratori aziendali' using errcode = '42501';
+  end if;
+  display_name := regexp_replace(sidebar_name, '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  if length(display_name) not between 1 and 80 or display_name ~ '[[:cntrl:]]' then
+    raise exception 'Inserisci un nome tra 1 e 80 caratteri' using errcode = '22023';
+  end if;
+  if not imprelio_private.valid_sidebar_logo(sidebar_logo) then
+    raise exception 'Il logo deve essere un’immagine WebP valida di dimensioni consentite' using errcode = '22023';
+  end if;
+
+  -- Il lock per azienda serializza anche i salvataggi prima della creazione della riga.
+  perform pg_advisory_xact_lock(hashtextextended('imprelio:organization-branding:' || org::text, 0));
+  select * into saved from public.organization_branding where organization_id = org;
+  if saved.organization_id is not null and saved.sidebar_name is not distinct from display_name
+    and saved.sidebar_logo is not distinct from sidebar_logo then
+    return to_jsonb(saved) - 'organization_id';
+  end if;
+  if saved.updated_at is distinct from expected_updated_at then
+    raise exception 'La personalizzazione aziendale è stata aggiornata. Ricarica prima di salvarla.' using errcode = 'PT409';
+  end if;
+  insert into public.organization_branding as current_branding (organization_id, sidebar_name, sidebar_logo)
+    values (org, display_name, sidebar_logo)
+    on conflict (organization_id) do update set
+      sidebar_name = excluded.sidebar_name, sidebar_logo = excluded.sidebar_logo,
+      updated_at = greatest(clock_timestamp(), current_branding.updated_at + interval '1 microsecond')
+    returning * into saved;
+  return to_jsonb(saved) - 'organization_id';
+end;
+$$;
+revoke all on function public.imprelio_save_organization_branding(uuid,text,text,timestamptz) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_save_organization_branding(uuid,text,text,timestamptz) to authenticated;
+$imprelio_m202611180031$;
+  end if;
+
+  if partenza < '202611180032' then
+    raise notice 'Applico %', '202611180032_profili_membri.sql';
+    execute $imprelio_m202611180032$
+alter table public.organization_members
+  add column profile_alias text,
+  add column profile_icon text not null default 'initials',
+  add constraint organization_members_profile_alias_check check (
+    length(profile_alias) between 1 and 60 and profile_alias !~ '^[[:space:]]|[[:space:]]$|[[:cntrl:]]'
+  ),
+  add constraint organization_members_profile_icon_check check (
+    profile_icon in ('initials', 'user', 'hard-hat', 'briefcase', 'building', 'truck', 'clipboard', 'shield')
+  );
+
+create function public.imprelio_save_member_profile(org uuid, member_id uuid, profile_alias text, profile_icon text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  display_alias text;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Personalizzazione riservata agli amministratori aziendali' using errcode = '42501';
+  end if;
+  if profile_alias ~ '[[:cntrl:]]' then
+    raise exception 'L’alias contiene caratteri di controllo' using errcode = '22023';
+  end if;
+  display_alias := regexp_replace(profile_alias, '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  update public.organization_members as member
+    set profile_alias = display_alias, profile_icon = imprelio_save_member_profile.profile_icon
+    where member.organization_id = org and member.user_id = member_id;
+  if not found then raise exception 'Membro non presente in questa azienda' using errcode = 'P0002'; end if;
+exception when check_violation or not_null_violation then
+  raise exception 'Inserisci un alias di massimo 60 caratteri oppure rimuovilo e scegli un’icona valida' using errcode = '22023';
+end;
+$$;
+revoke all on function public.imprelio_save_member_profile(uuid,uuid,text,text) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_save_member_profile(uuid,uuid,text,text) to authenticated;
+$imprelio_m202611180032$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180030' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180030. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180032' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180032. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -2989,6 +3108,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.invitations', ''),
   ('tabella', 'public.notification_history', ''),
   ('tabella', 'public.operation_records', ''),
+  ('tabella', 'public.organization_branding', ''),
   ('tabella', 'public.organization_members', ''),
   ('tabella', 'public.organizations', ''),
   ('tabella', 'public.site_staff_assignments', ''),
@@ -3117,7 +3237,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180027', '202611180027_company_settings.sql', 606, '80b65b47f62680ad9d129d4180757563'),
   ('202611180028', '202611180028_regional_catalog_settings.sql', 626, '46d6f7c13c317bc5126a1dfc87f16c78'),
   ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
-  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687')
+  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687'),
+  ('202611180031', '202611180031_organization_branding.sql', 669, '76d966d4b5277dc5c9f0e3bce5ebf8fc'),
+  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -3125,6 +3247,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180030' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180030' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180032' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180032' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

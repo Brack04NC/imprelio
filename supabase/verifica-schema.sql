@@ -176,9 +176,15 @@ riferimento(tipo, oggetto, firma) as (values
   ('colonna', 'public.operation_records.status', '31f0cc21dbbc118582647850f0e142ce'),
   ('colonna', 'public.operation_records.title', '31f0cc21dbbc118582647850f0e142ce'),
   ('colonna', 'public.operation_records.updated_at', 'cce8019a7822b71e263af34b3605905d'),
+  ('colonna', 'public.organization_branding.organization_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.organization_branding.sidebar_logo', 'f2ce296df4ba0c24c5ad1b1943c68b8e'),
+  ('colonna', 'public.organization_branding.sidebar_name', 'f2ce296df4ba0c24c5ad1b1943c68b8e'),
+  ('colonna', 'public.organization_branding.updated_at', 'f186c72a00d87f0bbc2b3e7a2d9b9606'),
   ('colonna', 'public.organization_members.active', 'da8a20f8966504ef8631fda924786698'),
   ('colonna', 'public.organization_members.email', '31f0cc21dbbc118582647850f0e142ce'),
   ('colonna', 'public.organization_members.organization_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.organization_members.profile_alias', 'f2ce296df4ba0c24c5ad1b1943c68b8e'),
+  ('colonna', 'public.organization_members.profile_icon', '360b24c1d5c8a54e65ef2b876b845b52'),
   ('colonna', 'public.organization_members.role', '31f0cc21dbbc118582647850f0e142ce'),
   ('colonna', 'public.organization_members.user_id', '0043fca4c6b7c9af635b37a39179ce3f'),
   ('colonna', 'public.organizations.id', 'e48f1099c1b021af365f1c86da15c968'),
@@ -259,6 +265,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'imprelio_private.valid_document_extraction(jsonb, text)', '25dddc70e2f21764c5899048f22f0207'),
   ('funzione', 'imprelio_private.valid_estimate_quote_lines(jsonb)', '93c41a4fd51ca48f2f010e29dac96597'),
   ('funzione', 'imprelio_private.valid_share_recipient(text)', '360a51466d593797e06cb1f2edf9c203'),
+  ('funzione', 'imprelio_private.valid_sidebar_logo(text)', '3ba9d79648ea8ed673a663c62579886d'),
   ('funzione', 'imprelio_private.validate_quote_regional_reference()', '633ef21784859ec3c410d56c449c5b3d'),
   ('funzione', 'imprelio_private.vehicle_booking_window(jsonb)', '5118572b3db17d30f940f7401fb7df31'),
   ('funzione', 'imprelio_private.vehicle_maintenance_period(jsonb)', '52c5d68069d24960f4f7b13b1abc5822'),
@@ -299,6 +306,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_revoke_advanced_document_share(uuid, uuid)', '8b4defd0f141af807851572c9f3fe2f7'),
   ('funzione', 'public.imprelio_revoke_document_share(uuid, uuid)', '3c3e079a7901bc139f226bc6303874e5'),
   ('funzione', 'public.imprelio_save_company_settings(uuid, jsonb, timestamp with time zone)', '69a1d22ed3ef585d61b87062e6b73690'),
+  ('funzione', 'public.imprelio_save_member_profile(uuid, uuid, text, text)', '68f232ae1331b3b0ef4007243b7d4a41'),
+  ('funzione', 'public.imprelio_save_organization_branding(uuid, text, text, timestamp with time zone)', '1de01c7b2a54e01fef9bf666cf32ad67'),
   ('funzione', 'public.imprelio_site_staff_assignment_write(uuid, jsonb)', '872bab126a2b6f377d0db13428d93058'),
   ('funzione', 'public.imprelio_trash_list(uuid)', '7375927694bf2b76bf1646bd13a1d1a2'),
   ('funzione', 'public.imprelio_trash_write(uuid, text, uuid, text)', '6501ec5c4fc85c00d00b6fa97cfc06a6'),
@@ -359,6 +368,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('indice', 'public.operation_records.operation_records_pkey', 'a6961e935a6a2f46c085dcd634410725'),
   ('indice', 'public.operation_records.operation_records_site', '40bd09064710fb00ce2b4b769483f82a'),
   ('indice', 'public.operation_records.operation_records_stock', 'd3f29ac0decb633bf3a713e83e83ca04'),
+  ('indice', 'public.organization_branding.organization_branding_pkey', 'b67dea5f57ed4ad83915b2b6f22f99c8'),
   ('indice', 'public.organization_members.organization_members_pkey', '93271dc7dc7ee410b600019838a8d127'),
   ('indice', 'public.organizations.organizations_pkey', '0216c4dbaf19f50b3778efbfca594354'),
   ('indice', 'public.site_staff_assignments.site_staff_assignments_assignee', '6a2ac84eff55a25e35104e9acd3789a2'),
@@ -392,6 +402,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('policy', 'public.invitations.invitations_read', 'bbb32c781626140b1bcaa32e25b8098b'),
   ('policy', 'public.notification_history.notification_history_read', '042c0a37761a6843f9e645fea76454e7'),
   ('policy', 'public.operation_records.operation_records_read', 'd16c0cbd29db587608073fa54c97099d'),
+  ('policy', 'public.organization_branding.organization_branding_member_read', '4b6c9cf1ac9da34bddd1374010240772'),
   ('policy', 'public.organization_members.members_read', 'cc8cb7135352b9d37bff1c91a9cb11f9'),
   ('policy', 'public.organizations.organizations_read', '72e87b3a461aa18f59af1e4e04af55f7'),
   ('policy', 'public.site_staff_assignments.site_staff_assignments_read', 'd9f16e34ac3467d6fe8935b8e521c895'),
@@ -438,6 +449,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.invitations', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.notification_history', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.operation_records', 'e43d520cc58328f8950a1cdd37c03f0b'),
+  ('tabella', 'public.organization_branding', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.organization_members', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.organizations', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.site_staff_assignments', 'e43d520cc58328f8950a1cdd37c03f0b'),
@@ -614,8 +626,14 @@ riferimento(tipo, oggetto, firma) as (values
   ('vincolo', 'public.operation_records.operation_records_status_check', 'fc18ce8ffeaae00ec3d5ebc4881b3b2a'),
   ('vincolo', 'public.operation_records.operation_records_title_check', '5831f87a623e72b1dbcbf8f85847025b'),
   ('vincolo', 'public.operation_records.operation_records_vehicle_has_no_stock', '9f8be3cc83b8442159571b952752176b'),
+  ('vincolo', 'public.organization_branding.organization_branding_organization_id_fkey', '27650037b4d37e1588a059bfd94be347'),
+  ('vincolo', 'public.organization_branding.organization_branding_pkey', '8e6fa2f0e19764a43b28199bcb41e2c3'),
+  ('vincolo', 'public.organization_branding.organization_branding_sidebar_logo_check', 'ea27f3d9f9ae393ba84c37b8b80d2dad'),
+  ('vincolo', 'public.organization_branding.organization_branding_sidebar_name_check', 'e65cb9e4a3eb469cd51e9e120aacbf66'),
   ('vincolo', 'public.organization_members.organization_members_organization_id_fkey', '27650037b4d37e1588a059bfd94be347'),
   ('vincolo', 'public.organization_members.organization_members_pkey', '5a0d898fb153c21d15ae5488712172f5'),
+  ('vincolo', 'public.organization_members.organization_members_profile_alias_check', 'ec2173d5a059edc3051a602d085e0b79'),
+  ('vincolo', 'public.organization_members.organization_members_profile_icon_check', '9a55b69a18f44eae6c3e122e21c6899c'),
   ('vincolo', 'public.organization_members.organization_members_role_check', 'd1d6a6af186b1f6cd901f38c087c4945'),
   ('vincolo', 'public.organization_members.organization_members_user_id_fkey', '5307c73a19bc02a4b30f0faf5ec0366e'),
   ('vincolo', 'public.organizations.organizations_name_check', '253f31742da9031645f2156b01c38051'),
@@ -784,7 +802,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180027', '202611180027_company_settings.sql', 606, '80b65b47f62680ad9d129d4180757563'),
   ('202611180028', '202611180028_regional_catalog_settings.sql', 626, '46d6f7c13c317bc5126a1dfc87f16c78'),
   ('202611180029', '202611180029_condivisioni_documenti_avanzate.sql', 654, '03f075c8aaa5c6c7900266987f6dc6b3'),
-  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687')
+  ('202611180030', '202611180030_condivisione_documento_semplice.sql', 656, '6be3220aff9ff377959694bb789bc687'),
+  ('202611180031', '202611180031_organization_branding.sql', 669, '76d966d4b5277dc5c9f0e3bce5ebf8fc'),
+  ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -802,11 +822,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180030' then 'OK'
+  case when v.migrazione = '202611180032' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180030' as migrazione_attesa,
+  '202611180032' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)

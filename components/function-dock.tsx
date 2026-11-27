@@ -51,8 +51,10 @@ export function FunctionDock({ items, current }: { items: DockItem[]; current: s
     <ul id={trackId} ref={track} className={styles.track}>
       {items.map(({ id, label, href, icon: Icon }) => <li key={id}>
         <Link href={href} prefetch={false} className={styles.link} data-section={id} aria-current={current === id ? 'page' : undefined}>
-          <span className={styles.tile}><Icon size={18} aria-hidden="true"/></span>
-          <span>{label}</span>
+          <span className={styles.shortcut}>
+            <span className={styles.tile}><Icon size={18} aria-hidden="true"/></span>
+            <span>{label}</span>
+          </span>
         </Link>
       </li>)}
     </ul>

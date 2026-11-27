@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
+import { memberProfileSchema, type MemberProfile } from './member-profile.ts';
+import type { OrganizationBranding } from './organization-branding.ts';
 
 export const siteStates = ['active', 'planned', 'paused', 'closed'] as const;
 export const jobStates = ['scheduled', 'progress', 'done'] as const;
@@ -31,8 +33,8 @@ export type Job = {
 };
 export type Row = Site & { client: string; nextJob: Job | null };
 export type AgendaItem = Job & { site: Pick<Site, 'id' | 'name' | 'city'> };
-export type Organization = { id: string; name: string; role: 'admin' | 'coordinator' };
-export type Identity = { name: string; email: string; org: Organization; orgs: Organization[]; demo: boolean };
+export type Organization = { id: string; name: string; role: 'admin' | 'coordinator'; branding?: OrganizationBranding };
+export type Identity = { name: string; email: string; org: Organization; orgs: Organization[]; demo: boolean; profile?: MemberProfile };
 export type Workspace = {
   rows: Row[]; agenda: AgendaItem[]; clients: Client[]; current: { site: Row; jobs: Job[] } | null;
   total: number; page: number; counts: { active: number; week: number; overdue: number; today: number };
@@ -40,7 +42,7 @@ export type Workspace = {
 export type WorkspaceInput = {
   q: string; status: SiteState | 'all'; page: number; siteId: string | null;
 };
-export type Member = { user_id: string; email: string; role: 'admin' | 'coordinator'; active: boolean };
+export type Member = { user_id: string; email: string; role: 'admin' | 'coordinator'; active: boolean } & Partial<MemberProfile>;
 export type Invitation = { email: string; created_at: string };
 export type Access = { members: Member[]; invitations: Invitation[] };
 
@@ -59,6 +61,7 @@ export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('jobStatus'), id, site_id: id, status: z.enum(jobStates) }),
   z.object({ action: z.literal('invite'), email: z.email().max(254).transform(email => email.toLowerCase()) }),
   z.object({ action: z.literal('member'), id, active: z.boolean() }),
+  z.strictObject({ action: z.literal('memberProfile'), id, ...memberProfileSchema.shape }),
 ]);
 export type Action = z.infer<typeof actionSchema>;
 

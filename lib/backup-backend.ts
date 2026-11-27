@@ -30,6 +30,7 @@ const tables: Table[] = [
     legacy: 'id,site_id,file_name,size_bytes,created_at,uploaded_at', finalized: true },
   { name: 'document_imports', columns: 'id,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction', finalized: true },
   { name: 'company_settings', columns: 'organization_id,legal_name,vat_number,tax_code,address,email,pec,phone,sdi_code,updated_at', order: 'organization_id' },
+  { name: 'organization_branding', columns: 'organization_id,sidebar_name,sidebar_logo,updated_at', order: 'organization_id' },
 ];
 const regionalTables = ['regional_catalog_sources', 'regional_catalogs', 'regional_catalog_entries', 'regional_pricing_beta'];
 

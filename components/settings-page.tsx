@@ -9,6 +9,7 @@ import { canVisitSection, dockSections, workspaceNavigation, type WorkspaceSecti
 import { defaultAppearance, defaultWorkspacePreferences, sidebarPreferenceKey, workspaceFonts, workspaceSizes, workspaceThemes,
   type AppearancePreferences, type DockPreferences } from '@/lib/workspace-preferences';
 import { CompanySettings } from './company-settings';
+import { OrganizationBrandingSettings } from './organization-branding-settings';
 import { RegionalCatalogSettings } from './regional-catalog-settings';
 import { BackupSettings } from './backup-settings';
 import { orgLink } from './shell';
@@ -34,7 +35,7 @@ export function SettingsPage({ identity, selected }: { identity: Identity; selec
     </nav>
     {selected === 'aspetto' && <AppearanceSettings/>}
     {selected === 'scorciatoie' && <DockSettings identity={identity}/>}
-    {selected === 'azienda' && <CompanySettings identity={identity}/>}
+    {selected === 'azienda' && <><OrganizationBrandingSettings identity={identity}/><CompanySettings identity={identity}/></>}
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}
     {selected === 'backup' && <WorkspaceBackup identity={identity}/>}
   </div>;
@@ -140,7 +141,7 @@ function DockSettings({ identity }: { identity: Identity }) {
 
   return <section aria-labelledby="dock-title" className={styles.panel}>
     <header className={styles.panelHead}><h2 id="dock-title">Dock delle funzioni</h2>
-      <p>Scegli quali scorciatoie mostrare e in quale ordine.</p></header>
+      <p>Scegli quali scorciatoie mostrare e in quale ordine. Con il dock attivo, il menu laterale su desktop mostra solo le icone.</p></header>
     <form className={styles.editor} onSubmit={event => {
       event.preventDefault();
       if (draft.enabled && draft.sections.length === 0) {

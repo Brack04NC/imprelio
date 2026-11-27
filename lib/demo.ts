@@ -125,6 +125,13 @@ export function updateDemo(store: Demo, action: Action): Demo {
     case 'member':
       next.access.members = next.access.members.map(member => member.user_id === action.id && member.role === 'coordinator' ? { ...member, active: action.active } : member);
       break;
+    case 'memberProfile': {
+      const member = next.access.members.find(person => person.user_id === action.id);
+      if (!member) throw new Error('Il profilo non è più disponibile in questa azienda.');
+      member.profile_alias = action.profile_alias;
+      member.profile_icon = action.profile_icon;
+      break;
+    }
   }
   return next;
 }

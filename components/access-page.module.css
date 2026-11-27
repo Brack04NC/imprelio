@@ -1,0 +1,117 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.preview > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.preview small, .alias p {
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.previewAvatar {
+  width: 44px;
+  height: 44px;
+  font-size: .875rem;
+}
+
+.alias p {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.iconField {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.iconField legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 118px), 1fr));
+  gap: 8px;
+}
+
+.options .option {
+  display: flex;
+  align-items: center;
+  position: relative;
+  min-height: 46px;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.option:has(input:checked) {
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 1px var(--brand);
+  background: color-mix(in srgb, var(--surface) 94%, var(--brand));
+}
+
+.option:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.options .option input {
+  appearance: auto;
+  accent-color: var(--brand);
+  flex: none;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.option > [data-profile-icon] {
+  width: 24px;
+  height: 24px;
+}
+
+.option > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reset {
+  justify-self: start;
+  white-space: normal;
+  text-align: start;
+}
+
+@media (max-width: 620px) {
+  .members li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .actions {
+    grid-column: 1 / -1;
+  }
+}

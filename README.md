@@ -24,6 +24,8 @@ L’amministratore accede con email e password. Al primo invito il coordinatore 
 
 Dopo la [migrazione 023](supabase/migrations/202611180023_supervisione_aziende.sql), esegui [bootstrap-platform-admin.sql](supabase/bootstrap-platform-admin.sql) per abilitare il proprietario di Imprelio già confermato in Supabase Auth. Da **Gestione accessi → Aziende e utenti** il proprietario può consultare le aziende del progetto Supabase, i relativi utenti e i conteggi per sezione. La delega è personale e controllata nel database. Per usare `admin@imprelio.it`, crea e conferma quell’account in Auth e imposta il suo indirizzo nel bootstrap. Un proprietario con la sola delega di piattaforma apre direttamente **Aziende e utenti** dopo il login.
 
+Da **Gestione accessi → Utenti → Modifica profilo**, gli amministratori possono impostare un alias e un’icona per il profilo di ciascun membro della propria azienda. La personalizzazione appare in Gestione accessi e nel menu del profilo del membro. Per usare il nome predefinito lascia vuoto l’alias. Per ripristinare l’icona seleziona **Iniziali**. Il salvataggio in produzione richiede la [migrazione 032](supabase/migrations/202611180032_profili_membri.sql).
+
 Le policy RLS limitano le letture all’azienda. Le scritture passano da funzioni PostgreSQL che verificano l’accesso. Le chiavi esterne composte impediscono di collegare schede di aziende diverse. I nuovi cantieri richiedono un cliente. Puoi assegnare un cliente ai cantieri precedenti che ne erano privi.
 
 Il magazzino calcola le giacenze dai carichi e dagli scarichi registrati. Fatture, ordini e DDT sono registri interni. Il computo calcola le quantità a partire dalle misure e gli importi dai prezzi unitari.
@@ -91,6 +93,8 @@ values ('<uuid azienda>'::uuid) on conflict do nothing;
 Dal menu principale o dal profilo, **Impostazioni** consente di scegliere tema, colori, carattere, dimensione e peso del testo. In **Scorciatoie** puoi riordinare le funzioni del dock, aggiungerle, rimuoverle o nascondere il dock. Il browser conserva queste preferenze per profilo e azienda.
 
 Gli amministratori possono aggiornare l’**Anagrafica aziendale** dopo aver applicato la [migrazione 027](supabase/migrations/202611180027_company_settings.sql). Con la [migrazione 028](supabase/migrations/202611180028_regional_catalog_settings.sql), **Prezzari regionali** verifica il file ufficiale Marche 2026, gestisce le fonti per altre regioni e importa CSV con intestazione `codice;descrizione;unita;prezzo`. Le edizioni importate dall’azienda compaiono nella ricerca dei preventivi della stessa azienda.
+
+In **Impostazioni → Azienda → Logo e nome del menu laterale**, un amministratore può personalizzare il riquadro in fondo al menu per tutti i membri. Il logo accetta PNG, JPG e WebP fino a 2 MB. Per attivare il salvataggio su Supabase applica la [migrazione 031](supabase/migrations/202611180031_organization_branding.sql).
 
 **Backup** scarica uno ZIP con dati operativi, anagrafica, preferenze del browser, allegati disponibili e un manifesto. Conserva il file insieme agli altri backup aziendali. Il manifesto elenca le sorgenti e gli allegati eventualmente assenti.
 

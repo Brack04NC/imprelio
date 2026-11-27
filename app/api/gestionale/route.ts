@@ -28,7 +28,8 @@ export async function POST(request: NextRequest) {
     if (!identity || !db || identity.org.id !== query.get('azienda')) return NextResponse.json({ error: 'Accesso richiesto.' }, { status: 401 });
     const parsed = actionSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: 'Controlla i dati inseriti.' }, { status: 400 });
-    if ((parsed.data.action === 'invite' || parsed.data.action === 'member') && identity.org.role !== 'admin') {
+    const { action } = parsed.data;
+    if ((action === 'invite' || action === 'member' || action === 'memberProfile') && identity.org.role !== 'admin') {
       return NextResponse.json({ error: 'Accesso riservato.' }, { status: 403 });
     }
     const error = await write(db, identity.org, parsed.data);

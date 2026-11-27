@@ -7,6 +7,7 @@ import { romeDate, type Identity } from './domain';
 import { localPrices } from './estimate-pricing-demo';
 import { localFinance } from './finance';
 import { areas, type OperationArea } from './operation-types';
+import { readDemoOrganizationBranding } from './organization-branding';
 import { localOperations } from './operations-demo';
 import { readLocalSiteStaffAssignments } from './site-staff-assignments-demo';
 import { readDemoTrash } from './trash-demo';
@@ -21,6 +22,7 @@ export async function readDemoBackup(identity: Identity, signal: AbortSignal): P
   const prices = localPrices();
   const finance = localFinance(today);
   const company = readDemoCompanySettings(identity.org);
+  const branding = readDemoOrganizationBranding(identity.org.id);
   const workers = new Set(operations.filter(record => record.kind === 'worker').map(record => record.id));
   const vehicleLogs = operations.filter(record => record.kind === 'article' && record.fields.category === 'vehicles')
     .flatMap(vehicle => localVehicleLogs(today, vehicle.id));
@@ -31,7 +33,9 @@ export async function readDemoBackup(identity: Identity, signal: AbortSignal): P
     attendance_entries: localAttendanceRange(today, '0001-01-01', '9999-12-31'),
     worker_deadlines: localWorkerDeadlineEntries(today).filter(entry => workers.has(entry.worker_id)),
     estimate_rates: prices.rates, estimate_quotes: prices.quotes, financial_accounts: finance.accounts, financial_entries: finance.entries,
-    company_settings: company.updated_at ? [{ organization_id: identity.org.id, ...company }] : [], trash_summary: readDemoTrash(today),
+    company_settings: company.updated_at ? [{ organization_id: identity.org.id, ...company }] : [],
+    organization_branding: branding.updated_at ? [{ organization_id: identity.org.id, ...branding }] : [],
+    trash_summary: readDemoTrash(today),
   };
   const documents = await listDocuments(identity, signal);
   return {

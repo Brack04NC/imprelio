@@ -36,22 +36,28 @@
 .link {
   --tile-ink: #294da0;
   --tile-bg: #e2ebfc;
+  position: relative;
   display: grid;
-  grid-template-rows: auto 1fr;
-  justify-items: center;
-  align-items: center;
-  gap: 3px;
   inline-size: 4.875rem;
   min-block-size: 4.25rem;
-  padding: 5px 3px 4px;
-  border: 1px solid transparent;
-  border-radius: 12px;
   color: #364966;
   font-size: .6875rem;
   font-weight: min(900, calc(640 + var(--reading-weight-increase, 0)));
   line-height: 1.2;
   text-align: center;
   touch-action: manipulation;
+}
+
+.shortcut {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  place-items: center;
+  gap: 3px;
+  padding: 5px 3px 4px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  box-shadow: var(--shortcut-shadow, none);
+  pointer-events: none;
 }
 
 .tile {
@@ -83,12 +89,18 @@
 
 .link[aria-current='page'] {
   color: var(--dock-active, #223d76);
-  background: var(--accent-tint, #e9effb);
-  border-color: #c4d2ef;
-  box-shadow: inset 0 -2px var(--dock-active, #4263ae);
 }
 
-.link:not([aria-current]):is(:hover, :focus-visible) { color: #213b73; background: #edf2fb; }
+.link[aria-current='page'] .shortcut {
+  background: var(--accent-tint, #e9effb);
+  border-color: #c4d2ef;
+  box-shadow: inset 0 -2px var(--dock-active, #4263ae), var(--shortcut-shadow, 0 0 transparent);
+}
+
+.link:not([aria-current]):is(:hover, :focus-visible) {
+  color: #213b73;
+}
+.link:not([aria-current]):is(:hover, :focus-visible) .shortcut { background: #edf2fb; }
 .link:focus-visible { outline-offset: 0; }
 
 .arrow {
@@ -110,9 +122,28 @@
 .dock:not(:has(.arrow[aria-disabled='false'])) .arrow { visibility: hidden; }
 .arrow:focus-visible { outline-offset: -2px; }
 
-@media (prefers-reduced-motion: no-preference) and (hover: hover) {
-  .tile { transition: transform .15s ease-out; }
-  .link:is(:hover, :focus-visible) .tile { transform: translateY(-2px) scale(1.07); }
+@media (hover: hover) and (pointer: fine) {
+  .link:hover {
+    z-index: 1;
+    --shortcut-shadow: 0 6px 14px -5px #182e5563;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  /* Leave room for the raised shortcut within the horizontal scroll area. */
+  .track {
+    margin-block-start: -14px;
+    padding-block-start: 20px;
+    padding-inline: 8px;
+    scroll-padding-inline: 8px;
+    pointer-events: none;
+  }
+  .link { pointer-events: auto; }
+  .shortcut {
+    transform-origin: center bottom;
+    transition: transform .16s ease-out;
+  }
+  .link:hover .shortcut { transform: translateY(-4px) scale(1.1); }
 }
 
 @media (max-height: 420px) {

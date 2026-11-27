@@ -89,9 +89,11 @@ a.nav-link:hover { background: #ffffff12; color: white; }
 .nav-active svg { color: var(--nav-accent, #ffc279); }
 .nav-upcoming, .nav-upcoming svg { color: #a7b5cb; }
 .sidebar-footer { display: flex; align-items: center; gap: 10px; margin: auto 0 0; padding: 15px 8px 3px; border-top: 1px solid #2a3b54; font-size: .8125rem; }
+.sidebar-footer > div:last-child { min-width: 0; }
 .sidebar-footer small, .sidebar-footer strong { display: block; overflow-wrap: anywhere; }
 .sidebar-footer small { margin-top: 4px; color: #a7b5cb; font-size: .6875rem; }
 .org-icon { width: 36px; height: 36px; border-radius: 9px; flex: none; display: grid; place-items: center; background: #ffffff12; color: #d3deef; }
+.org-logo { display: block; object-fit: contain; padding: 3px; background: var(--surface); }
 
 .topbar { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 32px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .sidebar-toggle { margin-inline-start: -8px; }
@@ -112,6 +114,7 @@ kbd { font: inherit; font-size: .6875rem; border: 1px solid #e0e6f0; background:
 .avatar { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; background: #e9edfb; color: #2f4996; border-radius: 50%; font-size: .6875rem; font-weight: min(900, calc(730 + var(--reading-weight-increase, 0))); }
 .profile-name { font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); font-size: .8125rem; white-space: nowrap; max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
 .profile-menu { position: absolute; z-index: 3; right: 0; top: 50px; min-width: 220px; max-width: 290px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 22px #15284922; }
+.profile-menu > strong { display: block; overflow-wrap: anywhere; }
 .profile-menu small { display: block; color: var(--muted); margin: 4px 0 8px; overflow-wrap: anywhere; }
 .profile-menu a, .profile-menu button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 5px 8px; border: 0; background: none; text-align: start; border-radius: 7px; }
 .profile-menu a:hover, .profile-menu button:hover { background: var(--bg); }
@@ -294,10 +297,50 @@ kbd { font: inherit; font-size: .6875rem; border: 1px solid #e0e6f0; background:
   .site-table th:nth-child(2), .site-table .row-client { display: none; }
 }
 
-@media (min-width: 1061px) {
-  .app-shell[data-sidebar-collapsed] { grid-template-columns: minmax(0, 1fr); }
-  .app-shell[data-sidebar-collapsed] .sidebar { display: none; }
-  .app-shell[data-sidebar-collapsed] .content { max-width: none; }
+@media screen and (min-width: 1061px) {
+  .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) { grid-template-columns: minmax(0, 1fr); }
+  .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) .sidebar { display: none; }
+  .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) .content { max-width: none; }
+
+  .app-shell:has([data-function-dock]) { grid-template-columns: 72px minmax(0, 1fr); }
+  .app-shell:has([data-function-dock]) .sidebar-toggle { display: none; }
+  .app-shell:has([data-function-dock]) .sidebar {
+    padding: 22px 6px 12px;
+    scrollbar-width: thin;
+  }
+  .app-shell:has([data-function-dock]) .sidebar .sidebar-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .app-shell:has([data-function-dock]) .sidebar .brand { margin-inline: auto; padding: 0; }
+  .app-shell:has([data-function-dock]) .sidebar .nav-main { margin-block: 22px 10px; }
+  .app-shell:has([data-function-dock]) .sidebar .nav-label { display: none; }
+  .app-shell:has([data-function-dock]) .sidebar .roadmap-label {
+    display: block;
+    margin: 12px 8px;
+    padding: 0;
+    border-top: 1px solid #2a3b54;
+    font-size: 0;
+    line-height: 0;
+  }
+  .app-shell:has([data-function-dock]) .sidebar .nav-link {
+    justify-content: center;
+    min-height: 44px;
+    padding: 0;
+  }
+  .app-shell:has([data-function-dock]) .sidebar .nav-pending-icon {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .app-shell:has([data-function-dock]) .sidebar .sidebar-footer {
+    justify-content: center;
+    padding-inline: 0;
+  }
 }
 
 @media (max-width: 1060px) {

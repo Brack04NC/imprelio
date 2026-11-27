@@ -5,14 +5,18 @@ import Link, { useLinkStatus } from 'next/link';
 import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Search, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
   PanelLeftClose, PanelLeftOpen, ArrowUpRight } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { signOut } from '@/app/login/actions';
-import type { Identity } from '@/lib/domain';
+import { demoKey, getDemoBacking } from '@/lib/demo';
+import { romeDate, type Identity } from '@/lib/domain';
+import { demoMemberProfileChange, memberProfileSchema, type MemberProfile } from '@/lib/member-profile';
 import { canVisitSection, managementSections, operationSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
 import { sidebarPreferenceKey } from '@/lib/workspace-preferences';
 import { NotificationBell } from './notification-bell';
 import { FeedbackHost } from './feedback-toast';
 import { FunctionDock } from './function-dock';
+import { useOrganizationBranding } from './use-organization-branding';
+import { UserAvatar } from './user-avatar';
 import { usePreferenceStore, WorkspacePreferencesProvider } from './workspace-preferences';
 
 function NavigationHint({ label }: { label: string }) {
@@ -43,6 +47,8 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   onSearch?: () => void; children: ReactNode;
 }) {
   const preferenceStore = usePreferenceStore(identity);
+  const { dock } = preferenceStore.preferences;
+  const branding = useOrganizationBranding(identity);
   const mobile = useRef<HTMLDialogElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
@@ -50,6 +56,27 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   const profile = useRef<HTMLDetailsElement>(null);
   const [shortcutLabel, setShortcutLabel] = useState('Ctrl K');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [unavailableLogo, setUnavailableLogo] = useState<string>();
+  const [demoProfile, setDemoProfile] = useState<MemberProfile>();
+  const { demo, email } = identity;
+  useLayoutEffect(() => {
+    if (!demo) return;
+    function load() {
+      const member = getDemoBacking(romeDate()).access.members.find(person => person.email === email);
+      const result = memberProfileSchema.safeParse(member);
+      setDemoProfile(result.success ? result.data : undefined);
+    }
+    function onStorage(event: StorageEvent) {
+      if (event.key === null || event.key === demoKey) load();
+    }
+    load();
+    window.addEventListener(demoMemberProfileChange, load);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(demoMemberProfileChange, load);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [demo, email]);
   useEffect(() => {
     try {
       setSidebarCollapsed(window.localStorage.getItem(sidebarPreferenceKey) === 'true');
@@ -90,40 +117,47 @@ export function Shell({ identity, section, detail, onSearch, children }: {
     } catch { /* Keep the current page usable when storage is unavailable. */ }
   }
   const sidebarToggleLabel = sidebarCollapsed ? 'Mostra menu laterale' : 'Nascondi menu laterale';
-  const initials = identity.name.split(/[ ._-]+/).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || 'IM';
+  const activeProfile = demo ? demoProfile : identity.profile;
+  const displayName = activeProfile?.profile_alias ?? identity.name;
   const home = orgLink(workspaceNavigation.dashboard.href, identity);
   const access = orgLink(workspaceNavigation.accessi.href, identity);
   const { label: sectionLabel, href: sectionPath } = workspaceNavigation[section];
   const parentHref = section === 'cantieri' || section === 'agenda' || managementSections.includes(section) ? orgLink(sectionPath, identity) : undefined;
-  function navLink(page: WorkspaceSection) {
+  function navLink(page: WorkspaceSection, compact: boolean) {
     const { label, href, icon: Icon } = workspaceNavigation[page];
     return <Link key={page} href={orgLink(href, identity)} prefetch={false} onNavigate={() => mobile.current?.close()}
-      aria-current={section === page ? 'page' : undefined} className={'nav-link ' + (section === page ? 'nav-active' : '')}>
-      <Icon size={18} aria-hidden="true"/> {label}<NavigationHint label={label}/>
+      title={compact ? label : undefined} aria-current={section === page ? 'page' : undefined}
+      className={'nav-link ' + (section === page ? 'nav-active' : '')}>
+      <Icon size={18} aria-hidden="true"/> <span className="sidebar-label">{label}</span><NavigationHint label={label}/>
     </Link>;
   }
-  function sidebar() {
+  function sidebar(compact = false) {
+    const organizationName = branding.sidebar_name ?? identity.org.name;
     return <>
-      <Link href={home} prefetch={false} className="brand" onNavigate={() => mobile.current?.close()}>
+      <Link href={home} prefetch={false} className="brand" title={compact ? 'Imprelio' : undefined} onNavigate={() => mobile.current?.close()}>
         <Image src="/brand/imprelio-simbolo-originale.png" alt="" width={44} height={44} className="brand-icon" unoptimized/>
-        <span>Imprelio<small>Gestione cantieri</small></span>
+        <span className="sidebar-label">Imprelio<small>Gestione cantieri</small></span>
       </Link>
       <nav className="nav-main" aria-label="Menu principale">
         <p className="nav-label">OPERATIVITÀ</p>
-        {operationSections.filter(page => canVisitSection(page, identity)).map(navLink)}
+        {operationSections.filter(page => canVisitSection(page, identity)).map(page => navLink(page, compact))}
         <p className="nav-label roadmap-label">GESTIONE</p>
-        {managementSections.map(navLink)}
+        {managementSections.map(page => navLink(page, compact))}
       </nav>
-      <div className="sidebar-footer">
-        <div className="org-icon"><BriefcaseBusiness size={17} /></div>
-        <div><strong>{identity.org.name}</strong><small>{identity.demo ? 'Spazio dimostrativo' : 'Spazio di lavoro'}</small></div>
+      <div className="sidebar-footer" title={compact ? organizationName : undefined}>
+        {branding.sidebar_logo && branding.sidebar_logo !== unavailableLogo
+          ? <Image src={branding.sidebar_logo} alt="" width={36} height={36} className="org-icon org-logo" unoptimized
+            onError={event => setUnavailableLogo(event.currentTarget.getAttribute('src') ?? undefined)}/>
+          : <div className="org-icon"><BriefcaseBusiness size={17} aria-hidden="true"/></div>}
+        <div className="sidebar-label"><strong translate="no">{organizationName}</strong>
+          <small>{identity.demo ? 'Spazio dimostrativo' : 'Spazio di lavoro'}</small></div>
       </div>
     </>;
   }
   return <WorkspacePreferencesProvider store={preferenceStore}><div className="app-shell" data-sidebar-collapsed={sidebarCollapsed || undefined}>
     <div id="navigation-status" role="status" aria-atomic="true"/>
     <a className="skip" href="#contenuto">Vai al contenuto</a>
-    <aside id="desktop-sidebar" ref={desktopNav} className="sidebar">{sidebar()}</aside>
+    <aside id="desktop-sidebar" ref={desktopNav} className="sidebar">{sidebar(dock.enabled)}</aside>
     <dialog ref={mobile} className="mobile-nav" aria-label="Navigazione" onClick={event => {
       if (event.target === event.currentTarget) event.currentTarget.close();
     }}>
@@ -159,9 +193,9 @@ export function Shell({ identity, section, detail, onSearch, children }: {
               event.currentTarget.querySelector('summary')?.focus();
             }
           }}>
-            <summary><span className="avatar" aria-hidden="true">{initials}</span><span className="profile-name">{identity.name}</span><span className="sr-only"> · Profilo e azienda</span><ChevronDown size={13} className="profile-chevron" aria-hidden="true"/></summary>
+            <summary><UserAvatar name={displayName} icon={activeProfile?.profile_icon}/><span className="profile-name" translate="no">{displayName}</span><span className="sr-only"> · Profilo e azienda</span><ChevronDown size={13} className="profile-chevron" aria-hidden="true"/></summary>
             <div className="profile-menu">
-              <strong>{identity.name}</strong>
+              <strong translate="no">{displayName}</strong>
               <small>{identity.demo ? 'Profilo dimostrativo' : identity.email}</small>
               {identity.orgs.length > 1 && identity.orgs.map(org => <Link key={org.id} prefetch={false} href={'/?azienda=' + org.id}><ArrowUpRight size={16}/> {org.name}</Link>)}
               <Link href={orgLink(workspaceNavigation.impostazioni.href, identity)} prefetch={false}><Settings size={16} aria-hidden="true"/> Impostazioni</Link>
@@ -172,7 +206,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
         </div>
       </header>
       <main id="contenuto" tabIndex={-1} className="content">{children}</main>
-      {preferenceStore.preferences.dock.enabled && <FunctionDock current={section} items={preferenceStore.preferences.dock.sections.map(id => ({
+      {dock.enabled && <FunctionDock current={section} items={dock.sections.map(id => ({
         ...workspaceNavigation[id], id, href: orgLink(workspaceNavigation[id].href, identity),
       }))}/>}
       <FeedbackHost/>
