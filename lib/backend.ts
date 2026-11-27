@@ -1,11 +1,12 @@
 import 'server-only';
 import { createServerClient } from '@supabase/ssr';
 import { createClient, type User } from '@supabase/supabase-js';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { demoIdentity } from './demo';
 import type { Access, Action, Client, Identity, Organization, Workspace, WorkspaceInput } from './domain';
-import { memberProfileSchema, type MemberProfile } from './member-profile';
+import { memberProfileSchema } from './member-profile';
 import { organizationBrandingSchema } from './organization-branding';
+import { missingProfileColumns, profileColumns, readSessionMemberships, sessionSubjectHeader } from './session-memberships';
 
 export const demoMode = !process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY && !process.env.SUPABASE_SECRET_KEY;
 
@@ -28,40 +29,16 @@ export async function database() {
 
 type Database = Awaited<ReturnType<typeof database>>;
 
-const profileColumns = 'profile_alias,profile_icon';
-const missingProfileColumns = (code?: string) => code === '42703' || code === 'PGRST204';
-
 export async function session(preferred: string | null = null, claim = false, checkAuthService = false) {
   if (demoMode) return { identity: demoIdentity, db: null, signedIn: true };
   const db = await database();
-  const { data: { user }, error: authError } = await db.auth.getUser();
-  if (checkAuthService && authError && (!authError.status || authError.status === 429 || authError.status >= 500)
-    && authError.name !== 'AuthSessionMissingError') throw authError;
+  const hint = claim ? null : (await headers()).get(sessionSubjectHeader);
+  const { user, members } = await readSessionMemberships(db, hint, claim, checkAuthService);
   if (!user) return { identity: null, db, signedIn: false };
-  if (claim) {
-    const { error } = await db.rpc('claim_imprelio_invitations');
-    if (error) throw error;
-  }
-  type MemberRow = Partial<MemberProfile> & {
-    role: Organization['role'];
-    organizations: { id: string; name: string; organization_branding?: unknown };
-  };
-  const memberships = (columns: string) => db.from('organization_members').select(columns)
-    .eq('user_id', user.id).eq('active', true).order('organization_id')
-    .overrideTypes<MemberRow[], { merge: false }>();
-  const withBranding = 'role,organizations!inner(id,name,organization_branding(sidebar_name,sidebar_logo,updated_at))';
-  let { data, error } = await memberships(profileColumns + ',' + withBranding);
-  if (missingProfileColumns(error?.code)) {
-    ({ data, error } = await memberships(withBranding));
-  }
-  if (['PGRST200', 'PGRST205', '42P01'].includes(error?.code ?? '')) {
-    ({ data, error } = await memberships('role, organizations!inner(id,name)'));
-  }
-  if (error) throw error;
-  const orgs: Organization[] = (data ?? []).map(({ organizations, role }) => ({ id: organizations.id, name: organizations.name, role }));
+  const orgs: Organization[] = members.map(({ organizations, role }) => ({ id: organizations.id, name: organizations.name, role }));
   const org = orgs.find(item => item.id === preferred) ?? orgs[0];
   const email = user.email ?? '';
-  const membership = data?.find(member => member.organizations.id === org?.id);
+  const membership = members.find(member => member.organizations.id === org?.id);
   const branding = organizationBrandingSchema.safeParse(membership?.organizations.organization_branding);
   const profile = memberProfileSchema.safeParse(membership);
   const identity: Identity | null = org ? { email, name: email.split('@')[0], accountId: user.id,

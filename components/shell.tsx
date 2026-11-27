@@ -97,10 +97,12 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       window.removeEventListener('storage', onStorage);
     };
   }, [demo, email]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     try {
       setSidebarCollapsed(window.localStorage.getItem(sidebarPreferenceKey) === 'true');
     } catch { /* The menu can still be toggled when storage is unavailable. */ }
+  }, []);
+  useEffect(() => {
     if (/Mac|iPhone|iPad/i.test(navigator.platform)) setShortcutLabel('⌘ K');
     function shortcut(event: KeyboardEvent) {
       if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' || event.shiftKey || event.altKey
@@ -141,7 +143,6 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   }
   function navigateFromSidebar() {
     if (mobile.current?.open) closeMobileMenu();
-    else rememberSidebarScroll(desktopScrollKey, desktopNav.current);
   }
   function toggleSidebar() {
     const collapsed = !sidebarCollapsed;

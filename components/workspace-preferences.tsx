@@ -1,15 +1,23 @@
 'use client';
 
-import { createContext, useContext, useLayoutEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer, useSyncExternalStore,
+  type CSSProperties, type ReactNode } from 'react';
 import type { Identity } from '@/lib/domain';
 import { cleanWorkspacePreferences, defaultAppearance, defaultWorkspacePreferences, readableAccent, workspaceFonts, workspacePreferencesKey,
   workspaceSizes, workspaceThemes, type AppearancePreferences, type WorkspacePreferences } from '@/lib/workspace-preferences';
 
 type PreferenceStore = { preferences: WorkspacePreferences; save: (update: Partial<WorkspacePreferences>) => boolean };
 const PreferenceContext = createContext<PreferenceStore | null>(null);
+const preferencesChangedEvent = 'imprelio:workspace-preferences-changed';
+const serverSnapshot = () => null;
 
-function readStoredPreferences(key: string, identity: Identity) {
-  try { return cleanWorkspacePreferences(JSON.parse(window.localStorage.getItem(key) ?? 'null'), identity); }
+function readStoredPreferences(key: string) {
+  try { return window.localStorage.getItem(key); }
+  catch { return null; }
+}
+
+function parsePreferences(stored: string | null, identity: Identity) {
+  try { return cleanWorkspacePreferences(JSON.parse(stored ?? 'null'), identity); }
   catch { return defaultWorkspacePreferences(identity); }
 }
 
@@ -37,27 +45,34 @@ export function workspaceAppearanceStyle(appearance: AppearancePreferences) {
 
 export function usePreferenceStore(identity: Identity): PreferenceStore {
   const key = workspacePreferencesKey(identity);
-  const [stored, setStored] = useState(() => ({ key, preferences: defaultWorkspacePreferences(identity) }));
-  const preferences = stored.key === key ? stored.preferences : defaultWorkspacePreferences(identity);
-
-  useLayoutEffect(() => {
-    function load() {
-      setStored({ key, preferences: readStoredPreferences(key, identity) });
-    }
+  const getSnapshot = useCallback(() => readStoredPreferences(key), [key]);
+  const subscribe = useCallback((onChange: () => void) => {
     function onStorage(event: StorageEvent) {
-      if (event.key === null || event.key === key) load();
+      if (event.key === null || event.key === key) onChange();
     }
-    load();
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [identity, key]);
+    window.addEventListener(preferencesChangedEvent, onChange);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(preferencesChangedEvent, onChange);
+    };
+  }, [key]);
+  const stored = useSyncExternalStore(subscribe, getSnapshot, serverSnapshot);
+  const preferences = useMemo(() => parsePreferences(stored, identity), [stored, identity]);
+  const [, syncBeforePaint] = useReducer((revision: number) => revision + 1, 0);
+
+  // Only initial hydration uses the server snapshot. Apply browser preferences before
+  // the next paint, and use the browser snapshot directly on client-side mounts.
+  useLayoutEffect(() => {
+    if (getSnapshot() !== stored) syncBeforePaint();
+  }, [getSnapshot, stored]);
 
   function save(update: Partial<WorkspacePreferences>) {
-    const next = cleanWorkspacePreferences({ ...readStoredPreferences(key, identity), ...update }, identity);
+    const next = cleanWorkspacePreferences({ ...parsePreferences(getSnapshot(), identity), ...update }, identity);
     try {
       window.localStorage.setItem(key, JSON.stringify(next));
     } catch { return false; }
-    setStored({ key, preferences: next });
+    window.dispatchEvent(new Event(preferencesChangedEvent));
     return true;
   }
 

@@ -298,6 +298,8 @@ kbd { font: inherit; font-size: .6875rem; border: 1px solid #e0e6f0; background:
 }
 
 @media screen and (min-width: 1061px) {
+  /* The selected item shows progress. Keep its announcement available to screen readers. */
+  #navigation-status { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) { grid-template-columns: minmax(0, 1fr); }
   .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) .sidebar { display: none; }
   .app-shell[data-sidebar-collapsed]:not(:has([data-function-dock])) .content { max-width: none; }
