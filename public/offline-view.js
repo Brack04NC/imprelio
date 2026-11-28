@@ -190,7 +190,7 @@ function vaultChoice() {
 }
 
 function permittedVault(metadata) {
-  return (!requestedOrg || metadata.orgId === requestedOrg) && (!context?.orgId || metadata.orgId === context.orgId) &&
+  return !metadata.blocked && (!requestedOrg || metadata.orgId === requestedOrg) && (!context?.orgId || metadata.orgId === context.orgId) &&
     (!context?.accountId || metadata.accountId === context.accountId);
 }
 
@@ -747,6 +747,10 @@ function offerOnline(metadata, signIn = false) {
 
 function verifyConnection(manual = false) {
   if (embedded && !context) return Promise.resolve();
+  if (embedded && context.sharedHealth) {
+    if (navigator.onLine) notifyParent('imprelio-request-health');
+    return Promise.resolve();
+  }
   const metadata = unlocked?.metadata || vaultChoice();
   const identity = metadata?.id || context?.orgId || '';
   if (checkPromise) return checkIdentity === identity ? checkPromise : checkPromise.then(() => verifyConnection(manual));
@@ -760,6 +764,7 @@ function verifyConnection(manual = false) {
   if (metadata) {
     params.set('azienda', metadata.orgId);
     params.set('vault', metadata.id);
+    if (metadata.schema === 2) params.set('format', '2');
   } else if (embedded && context.orgId) params.set('azienda', context.orgId);
   checkPromise = (async () => {
     const controller = new AbortController();
@@ -784,6 +789,12 @@ function verifyConnection(manual = false) {
         if (metadata && (status.accountId !== metadata.accountId || status.role !== metadata.role || status.scopeRevision !== metadata.scopeRevision)) {
           lock({ notice: 'I permessi sono cambiati. Prepara una nuova copia dalle impostazioni dopo l’accesso online.', prohibit: true });
           await deleteVault(metadata.id).catch(() => {});
+        }
+        if (metadata?.schema === 2 && metadata.catalogScopes?.some(scope => !status.catalogScopes?.includes(scope))) {
+          lock({ notice: 'Il catalogo disponibile è cambiato. Aggiorna la copia dalle impostazioni.', prohibit: true });
+          const vault = await import('/pwa-vault.js');
+          if (vault.blockVault) await vault.blockVault(metadata.id, metadata.updatedAt);
+          else await deleteVault(metadata.id);
         }
         connection('Connessione ripristinata · verifica completata');
         offerOnline(metadata);
@@ -819,7 +830,7 @@ window.addEventListener('message', event => {
   if (!embedded || event.source !== window.parent || event.origin !== location.origin) return;
   if (event.data?.type === 'imprelio-offline-context') {
     const path = typeof event.data.path === 'string' && /^\/(?![\\/])/.test(event.data.path) ? event.data.path : undefined;
-    context = { orgId: event.data.orgId, accountId: event.data.accountId, path };
+    context = { orgId: event.data.orgId, accountId: event.data.accountId, sharedHealth: event.data.sharedHealth === true, path };
     if (unlocked && !permittedVault(unlocked.metadata)) lock();
     void readChoices().then(refreshWhenVisible).catch(showUnavailable);
   }

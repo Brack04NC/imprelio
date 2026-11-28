@@ -1,44 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { pwaConnection as connection, type PwaHealth } from '@/lib/pwa-connection';
 import type { Identity } from '@/lib/domain';
 import { clearOfflineFiles, offlineFiles, offlineFilesClearedEvent, offlineFileScope, openOfflineFile, type OfflineFile } from '@/lib/pwa-files';
-import { offlineRequest, OfflineRequestError, vaultModule, type OfflineAccess } from '@/lib/pwa-offline-client';
+import { applyCopyAccess, statusParams, offlineRequest, OfflineRequestError, vaultModule, type OfflineAccess } from '@/lib/pwa-offline-client';
 import { SessionFilePreview } from './session-file-preview';
 import styles from './pwa-workspace.module.css';
 
 let lastScope = '';
-
-export function PwaSessionLifecycle() {
-  useEffect(() => {
-    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('imprelio-offline-session') : null;
-    function logout(event: SubmitEvent) {
-      const form = event.target;
-      if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-pwa-signout') || form.dataset.pwaSignout === 'ready') return;
-      event.preventDefault();
-      form.dataset.pwaSignout = 'ready';
-      clearOfflineFiles();
-      void vaultModule().then(vault => vault.deleteAllVaults()).catch(() => {}).finally(() => {
-        channel?.postMessage('logout');
-        form.requestSubmit();
-      });
-    }
-    function onMessage(event: MessageEvent) {
-      if (event.data !== 'logout') return;
-      clearOfflineFiles();
-      window.dispatchEvent(new Event('imprelio-remote-signout'));
-    }
-    document.addEventListener('submit', logout, true);
-    window.addEventListener('pagehide', clearOfflineFiles);
-    channel?.addEventListener('message', onMessage);
-    return () => {
-      document.removeEventListener('submit', logout, true);
-      window.removeEventListener('pagehide', clearOfflineFiles);
-      channel?.close();
-    };
-  }, []);
-  return null;
-}
 
 async function revalidateVaults(accountId: string, org: string, signal: AbortSignal) {
   const vault = await vaultModule().catch(() => null);
@@ -47,22 +17,24 @@ async function revalidateVaults(accountId: string, org: string, signal: AbortSig
   await Promise.all(copies.map(async copy => {
     signal.throwIfAborted();
     if (copy.accountId !== accountId) {
-      await vault.deleteVault(copy.id);
+      await vault.deleteVault(copy.id, copy.updatedAt);
     } else {
       let authorized = false;
       try {
-        const access = await offlineRequest<OfflineAccess>(copy.orgId, { mode: 'status', vault: copy.id }, { signal });
-        authorized = access.accountId === accountId && access.scopeRevision === copy.scopeRevision && access.role === copy.role;
+        const validationSignal = typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.any([signal, AbortSignal.timeout(3500)]) : signal;
+        const access = await offlineRequest<OfflineAccess>(copy.orgId, statusParams(copy), { signal: validationSignal });
+        signal.throwIfAborted();
+        authorized = await applyCopyAccess(vault, copy, access);
       } catch (error) {
         if (!(error instanceof OfflineRequestError) || ![401, 403, 404].includes(error.status)) {
-          if (copy.orgId === org) throw error;
+          signal.throwIfAborted();
           return;
         }
+        signal.throwIfAborted();
+        await vault.deleteVault(copy.id, copy.updatedAt);
       }
-      if (!authorized) {
-        await vault.deleteVault(copy.id);
-        if (copy.orgId === org) clearOfflineFiles();
-      }
+      if (!authorized && copy.orgId === org && !signal.aborted) clearOfflineFiles();
     }
   }));
 }
@@ -73,6 +45,9 @@ export function PwaWorkspace({ identity, children }: { identity: Identity; child
   const scope = offlineFileScope(identity);
   const frame = useRef<HTMLIFrameElement>(null);
   const disconnected = useRef(false);
+  const offlineDialog = useRef<HTMLDialogElement>(null);
+  const resumeFocus = useRef<HTMLElement | null>(null);
+  const optimized = useRef(false);
   const [offline, setOffline] = useState(false);
   const [file, setFile] = useState<OfflineFile | null>(null);
 
@@ -84,36 +59,47 @@ export function PwaWorkspace({ identity, children }: { identity: Identity; child
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production') return;
     let active = true;
-    let request: AbortController | null = null;
-
+    let attempt = 0;
     function goOffline() {
+      attempt++;
+      connection.invalidate();
       if (disconnected.current) return;
       disconnected.current = true;
-      for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) dialog.close();
+      resumeFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setOffline(true);
     }
 
-    async function check() {
-      if (!active || request || document.visibilityState === 'hidden') return;
+    async function check(fresh = false) {
+      if (!active || document.visibilityState === 'hidden') return;
       if (!navigator.onLine) { goOffline(); return; }
-      const controller = new AbortController();
-      request = controller;
-      const timer = window.setTimeout(() => controller.abort(), 8000);
+      const current = ++attempt;
       try {
-        const { signal } = controller;
-        const health = await offlineRequest<{ ok: boolean; accountId?: string; role?: string }>(org, { mode: 'health' }, { signal });
-        if (!active) return;
-        if (health.ok !== true) throw new Error('Servizio non raggiungibile.');
+        const health = await connection.check(JSON.stringify([org, role, accountId, demo]), async signal => {
+          const status = await offlineRequest<PwaHealth>(org, { mode: 'health' }, { signal });
+          if (status.ok !== true) throw new Error('Servizio non raggiungibile.');
+          if (accountId && status.accountId === accountId) {
+            await revalidateVaults(accountId, org, signal);
+          }
+          return status;
+        }, fresh);
+        if (!active || current !== attempt || !navigator.onLine) return;
+        optimized.current = Boolean(health.coalesceChecks);
         if (!demo && health.accountId !== accountId) {
+          connection.invalidate();
           clearOfflineFiles();
           await vaultModule().then(vault => vault.deleteAllVaults()).catch(() => {});
-          window.location.replace('/');
-          return;
+          if (active) window.location.replace('/');
+        } else if ((!demo && health.role !== role) || (disconnected.current && !optimized.current)) {
+          connection.invalidate();
+          clearOfflineFiles();
+          window.location.reload();
+        } else if (disconnected.current) {
+          disconnected.current = false;
+          setFile(null);
+          setOffline(false);
         }
-        if (accountId) await revalidateVaults(accountId, org, signal);
-        if (active && navigator.onLine && (disconnected.current || (!demo && health.role !== role))) window.location.reload();
       } catch (error) {
-        if (!active) return;
+        if (!active || current !== attempt || (error instanceof DOMException && error.name === 'AbortError' && disconnected.current)) return;
         if (error instanceof OfflineRequestError && [401, 403].includes(error.status)) {
           goOffline();
           clearOfflineFiles();
@@ -121,42 +107,53 @@ export function PwaWorkspace({ identity, children }: { identity: Identity; child
             if (error.status === 401) await vault.deleteAllVaults();
             else for (const copy of await vault.listVaults()) if (copy.orgId === org) await vault.deleteVault(copy.id);
           }).catch(() => {});
-          window.location.replace(error.status === 401 ? '/login' : '/');
+          if (active) window.location.replace(error.status === 401 ? '/login' : '/');
         } else goOffline();
-      } finally {
-        window.clearTimeout(timer);
-        request = null;
       }
     }
 
+    function onCheck() { void check(); }
+    function onOnline() { void check(true); }
+    function onPageShow(event: PageTransitionEvent) { void check(event.persisted); }
     function onVerified(event: MessageEvent) {
       if (event.origin !== window.location.origin || event.source !== frame.current?.contentWindow) return;
-      if (['imprelio-verified-online', 'imprelio-offline-signin'].includes(event.data?.type)) void check();
+      if (['imprelio-verified-online', 'imprelio-offline-signin', 'imprelio-request-health'].includes(event.data?.type)) void check();
     }
     function onSignout() { goOffline(); window.location.replace('/login'); }
     void check();
-    const timer = window.setInterval(check, 60_000);
+    const timer = window.setInterval(onCheck, 60_000);
     window.addEventListener('offline', goOffline);
-    window.addEventListener('online', check);
-    window.addEventListener('pageshow', check);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pageshow', onPageShow);
     window.addEventListener('message', onVerified);
     window.addEventListener('imprelio-remote-signout', onSignout);
-    document.addEventListener('visibilitychange', check);
+    document.addEventListener('visibilitychange', onCheck);
     return () => {
       active = false;
-      request?.abort();
       window.clearInterval(timer);
       window.removeEventListener('offline', goOffline);
-      window.removeEventListener('online', check);
-      window.removeEventListener('pageshow', check);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('message', onVerified);
       window.removeEventListener('imprelio-remote-signout', onSignout);
-      document.removeEventListener('visibilitychange', check);
+      document.removeEventListener('visibilitychange', onCheck);
     };
   }, [org, role, accountId, demo]);
 
+  useEffect(() => {
+    if (!offline) return;
+    const dialog = offlineDialog.current;
+    dialog?.showModal();
+    return () => {
+      if (dialog?.open) dialog.close();
+      const trigger = resumeFocus.current;
+      resumeFocus.current = null;
+      requestAnimationFrame(() => { if (trigger?.isConnected) trigger.focus({ preventScroll: true }); });
+    };
+  }, [offline]);
+
   function sendContext() {
-    frame.current?.contentWindow?.postMessage({ type: 'imprelio-offline-context', orgId: org, accountId,
+    frame.current?.contentWindow?.postMessage({ type: 'imprelio-offline-context', orgId: org, accountId, sharedHealth: optimized.current,
       path: window.location.pathname + window.location.search }, window.location.origin);
   }
 
@@ -187,8 +184,9 @@ export function PwaWorkspace({ identity, children }: { identity: Identity; child
 
   return <>
     <div hidden={offline} inert={offline}>{children}</div>
-    {offline && <iframe className={styles.offline} title="Imprelio in sola lettura" ref={frame}
-      src="/offline.html#incorporato=1" onLoad={sendContext}/>}
+    {offline && <dialog ref={offlineDialog} aria-label="Consultazione offline" className={styles.overlay} onCancel={event => event.preventDefault()}>
+      <iframe className={styles.offline} title="Imprelio in sola lettura" ref={frame}
+      src="/offline.html#incorporato=1" onLoad={sendContext}/></dialog>}
     {offline && file && <SessionFilePreview file={file} onClose={() => setFile(null)}/>}
   </>;
 }

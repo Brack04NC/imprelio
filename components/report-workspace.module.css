@@ -49,3 +49,9 @@
   .report :global(.panel) { box-shadow: none; }
   .statisticsIndicators > div { box-shadow: none; break-inside: avoid; }
 }
+
+.printFailure { display: none; }
+@media print {
+  .report[data-print-failed] > :not(.printFailure) { display: none; }
+  .report .printFailure { display: block; }
+}

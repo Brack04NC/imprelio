@@ -46,3 +46,19 @@ export function dashboardStorageKey(identity: Identity) {
   const account = identity.demo ? 'demo' : encodeURIComponent(identity.email.trim().toLowerCase());
   return `imprelio-dashboard-v1:${identity.org.id}:${account}`;
 }
+
+export const widgetRequestSchema = z.object({ kind: widgetSchema.shape.kind, target: widgetSchema.shape.target, limit: z.literal([4, 8]).default(8) });
+export type WidgetRequest = z.infer<typeof widgetRequestSchema>;
+export function widgetDataKey(widget: Pick<WidgetRequest, 'kind' | 'target'>) {
+  return widget.kind + ':' + (widget.target ?? '');
+}
+export function widgetRequests(widgets: readonly DashboardWidget[], mobile = false, expanded = false): WidgetRequest[] {
+  const requests = new Map<string, WidgetRequest>();
+  for (const widget of widgets) {
+    const key = widgetDataKey(widget);
+    const height = mobile ? widget.mobileHeight ?? 2 : widget.height;
+    const limit = expanded || height === 2 || requests.get(key)?.limit === 8 ? 8 : 4;
+    requests.set(key, { kind: widget.kind, target: widget.target, limit });
+  }
+  return [...requests.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, request]) => request);
+}

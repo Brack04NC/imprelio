@@ -6,7 +6,9 @@ import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from '
 import { demoKey } from '@/lib/demo';
 import { formatDate, type Identity } from '@/lib/domain';
 import { dashboardStorageKey, dashboardWidgetLabels, defaultDashboardWidgets, maxDashboardWidgets,
-  parseDashboardWidgets, type DashboardWidget, type DashboardWidgetKind } from '@/lib/home-dashboard';
+  parseDashboardWidgets, widgetDataKey, widgetRequests, type DashboardWidget, type DashboardWidgetKind } from '@/lib/home-dashboard';
+import { collectOptions, type OptionPage } from '@/lib/option-pages';
+import type { Option } from '@/lib/operation-types';
 import type { DashboardData } from '@/lib/home-dashboard-data';
 import { readDemoDashboard } from '@/lib/home-dashboard-demo';
 import { operationsKey } from '@/lib/operations-demo';
@@ -24,12 +26,22 @@ const icons = {
 const kinds = Object.keys(icons) as DashboardWidgetKind[];
 const defaultLayout = () => [...defaultDashboardWidgets];
 type Dimensions = Partial<Pick<DashboardWidget, 'width' | 'height' | 'mobileHeight'>>;
+async function dashboardRequest<T>(org: string, body: object, signal: AbortSignal): Promise<T> {
+  const response = await fetch('/api/dashboard?' + new URLSearchParams({ azienda: org }), { method: 'POST', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  if (!response.ok) throw new Error('Impossibile caricare i dati.');
+  return response.json() as Promise<T>;
+}
+
 const singleColumn = '(max-width: 780px)';
 
-export function HomeDashboard({ identity, today: serverToday, initial }: { identity: Identity; today: string; initial: DashboardData }) {
+export function HomeDashboard({ identity, today: serverToday, initial, previews }: { identity: Identity; today: string; initial: DashboardData; previews: boolean }) {
   const key = dashboardStorageKey(identity);
-  const today = useRomeToday(serverToday, identity.demo);
+  const today = useRomeToday(serverToday, identity.demo || previews);
   const [widgets, setWidgets] = useState(defaultLayout);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [previewsFor, setPreviewsFor] = useState<{ key: string; values: Record<string, DashboardData | null> }>();
   const [mobile, setMobile] = useState(false);
   const [data, setData] = useState(initial);
   const [customizing, setCustomizing] = useState(false);
@@ -45,6 +57,20 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
   const dialogTrigger = useRef<HTMLButtonElement>(null);
   const selected = widgets.find(widget => widget.id === focused);
   const modified = JSON.stringify(widgets) !== JSON.stringify(defaultDashboardWidgets);
+
+  const requests = widgetRequests(selected ? [selected] : widgets, mobile, Boolean(selected));
+  const requestKey = JSON.stringify(requests);
+  const version = JSON.stringify([requestKey,today,attempt]);
+  useEffect(() => {
+    if (!previews || !layoutReady || requestKey === '[]') return;
+    const controller = new AbortController();
+    const requested = JSON.parse(requestKey) as ReturnType<typeof widgetRequests>;
+    dashboardRequest<Record<string, DashboardData | null>>(identity.org.id, { mode: 'preview', widgets: requested }, controller.signal)
+      .then(values => { if (!controller.signal.aborted) setPreviewsFor({ key: version, values }); })
+      .catch(() => { if (!controller.signal.aborted) setPreviewsFor({ key: version, values: Object.fromEntries(requested.map(w => [widgetDataKey(w),null])) }); });
+    return () => controller.abort();
+  }, [previews, layoutReady, requestKey, version, identity.org.id]);
+  const previewValues = previewsFor?.key === version ? previewsFor.values : undefined;
 
   useEffect(() => {
     const viewport = window.matchMedia(singleColumn);
@@ -65,6 +91,7 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
         setWidgets(layout ?? defaultLayout());
         setStorageWarning(false);
       } catch { setStorageWarning(true); }
+      finally { setLayoutReady(true); }
     }
     function onStorage(event: StorageEvent) {
       if (event.key === null || event.key === key) load();
@@ -188,8 +215,11 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
             aria-label={`Espandi ${title}`} onClick={() => expand(widget)}><Maximize2 size={18} aria-hidden="true"/></button>}
         </div>}
       </header>
-      <div className={styles.widgetBody}><HomeDashboardWidget widget={expanded ? { ...widget, width: 2, height: 2 } : { ...widget, height: previewHeight }}
-        data={data} identity={identity} today={today}/></div>
+      <div className={styles.widgetBody}>{previews && !previewValues
+        ? <p role="status">Caricamento…</p> : previews && !previewValues?.[widgetDataKey(widget)]
+          ? <div role="alert"><p>Impossibile caricare il widget.</p><button type="button" className="button secondary" onClick={() => setAttempt(value => value + 1)}>Riprova</button></div>
+          : <HomeDashboardWidget widget={expanded ? { ...widget, width: 2, height: 2 } : { ...widget, height: previewHeight }}
+            data={previews ? previewValues![widgetDataKey(widget)]! : data} identity={identity} today={today}/>}</div>
       {customizing && !expanded && <footer className={styles.cardFooter}>
         <span>{mobile ? (widget.mobileHeight === 2 ? 'Altezza doppia' : widget.mobileHeight === 1 ? 'Altezza standard' : 'Altezza automatica')
           : `${widget.width === 2 ? 'Largo' : 'Metà larghezza'} · ${widget.height === 2 ? 'Alto' : 'Altezza standard'}`}</span>
@@ -201,7 +231,8 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
   }
 
   return <Shell identity={identity} section="dashboard">
-    <header className={styles.heading}>
+    <header className={styles.heading} data-performance-ready={layoutReady && (!previews || requests.length === 0 ||
+      (previewValues && requests.every(widget => previewValues[widgetDataKey(widget)]))) ? 'dashboard' : undefined}>
       <div><h1>Dashboard</h1><div className={styles.date}><CalendarDays size={16} aria-hidden="true"/>
         <time dateTime={today}>{formatDate(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</time>
       </div></div>
@@ -233,7 +264,7 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
           <Plus size={18} aria-hidden="true"/> Aggiungi widget
         </button>}
       </section>}
-    {editor !== null && <WidgetEditor key={editor === 'new' ? 'new' : editor.id} widget={editor === 'new' ? null : editor} data={data}
+    {editor !== null && <WidgetEditor key={editor === 'new' ? 'new' : editor.id} widget={editor === 'new' ? null : editor} data={data} remoteOrg={previews ? identity.org.id : null}
       onSave={updateWidget} onClose={closeDialog} onRemove={editor === 'new' ? undefined : () => {
         saveLayout(widgets.filter(widget => widget.id !== editor.id), 'Widget rimosso.');
         closeDialog();
@@ -248,7 +279,7 @@ export function HomeDashboard({ identity, today: serverToday, initial }: { ident
   </Shell>;
 }
 
-function WidgetEditor({ widget, data, onSave, onClose, onRemove }: { widget: DashboardWidget | null; data: DashboardData;
+function WidgetEditor({ widget, data, remoteOrg, onSave, onClose, onRemove }: { widget: DashboardWidget | null; data: DashboardData; remoteOrg: string | null;
   onSave: (widget: DashboardWidget) => void; onClose: () => void; onRemove?: () => void }) {
   const [kind, setKind] = useState<DashboardWidgetKind>(widget?.kind ?? 'calendar');
   const [target, setTarget] = useState(widget?.target ?? '');
@@ -256,8 +287,20 @@ function WidgetEditor({ widget, data, onSave, onClose, onRemove }: { widget: Das
   const [height, setHeight] = useState<DashboardWidget['height']>(widget?.height ?? 1);
   const [mobileHeight, setMobileHeight] = useState<DashboardWidget['mobileHeight']>(widget?.mobileHeight);
   const targetLabel = dashboardTargetLabel(kind);
-  const options = dashboardTargetOptions(kind, data);
-  const missing = Boolean(target && !options.some(option => option.value === target));
+  const [catalog, setCatalog] = useState<{ kind: DashboardWidgetKind; options: Option[] | null }>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!remoteOrg) return;
+    const controller = new AbortController();
+    collectOptions(offset => dashboardRequest<OptionPage>(remoteOrg, { mode: 'options', kind, offset }, controller.signal))
+      .then(options => { if (!controller.signal.aborted) setCatalog({ kind, options }); })
+      .catch(() => { if (!controller.signal.aborted) setCatalog({ kind, options: null }); });
+    return () => controller.abort();
+  }, [remoteOrg,kind,attempt]);
+  const options = remoteOrg ? catalog?.kind === kind ? catalog.options ?? [] : [] : dashboardTargetOptions(kind, data);
+  const optionsLoading = !!remoteOrg && catalog?.kind !== kind;
+  const optionsError = !!remoteOrg && catalog?.kind === kind && catalog.options === null;
+  const missing = Boolean(!optionsLoading && !optionsError && target && !options.some(option => option.value === target));
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -271,11 +314,14 @@ function WidgetEditor({ widget, data, onSave, onClose, onRemove }: { widget: Das
         <label>Funzione<select autoFocus value={kind} onChange={event => { setKind(event.target.value as DashboardWidgetKind); setTarget(''); }}>
           {kinds.map(value => <option key={value} value={value}>{dashboardWidgetLabels[value]}</option>)}
         </select></label>
-        {targetLabel && <label>{targetLabel}<select value={target} onChange={event => setTarget(event.target.value)}>
+        {targetLabel && <label>{targetLabel}<select disabled={optionsLoading || optionsError} value={target} onChange={event => setTarget(event.target.value)}>
           <option value="">{dashboardTargetPlaceholder(kind)}</option>
+          {optionsLoading && target && <option value={target}>Caricamento…</option>}
           {missing && <option value={target}>Elemento non disponibile</option>}
           {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select></label>}
+        {optionsError && <div role="alert">Impossibile caricare le opzioni. <button type="button" className="button secondary"
+          onClick={() => setAttempt(value => value + 1)}>Riprova</button></div>}
         <fieldset className={styles.desktopDimensions}><legend>Su desktop</legend><div className={`form-pair ${styles.dimensions}`}>
           <label>Larghezza<select value={width} onChange={event => setWidth(event.target.value === '2' ? 2 : 1)}>
             <option value="1">Metà larghezza</option><option value="2">Tutta larghezza</option>

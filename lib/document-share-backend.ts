@@ -6,7 +6,10 @@ import { cookies } from 'next/headers';
 import { z } from 'zod';
 import type { database } from './backend';
 import { documentMaxBytes, documentMimeSchema } from './document-intake';
-import { DocumentIntakeError, verifiedDocumentOriginal } from './document-intake-backend';
+import { DocumentIntakeError, verifiedDocumentOriginal, verifiedOriginalVersion } from './document-intake-backend';
+import type { DocumentPreviewFile } from './document-share-preview';
+import { createPreviewCache } from './document-preview-cache';
+import { performanceEnabled } from './performance-rollout';
 import { documentByteRange, documentContentDisposition, documentShareHours, documentShareMode, documentShareRecipientEmail,
   documentShareSchema, documentShareSource, documentShareToken, type DocumentShare, type DocumentShareDuration,
   type DocumentShareMode, type DocumentShareSource, type InternalDocument } from './document-share';
@@ -174,6 +177,7 @@ export async function serveInternalDocument(request: Request, db: Database, targ
   } catch (failure) { return originalUnavailable(failure); }
 }
 
+const cachedOriginal = createPreviewCache<Uint8Array>(96 * 1024 * 1024, 5 * 60_000, bytes => bytes.byteLength);
 const watermarkDate = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Rome' });
 
 export async function getAuthorizedPreviewFile(request: Request, token: string) {
@@ -181,18 +185,37 @@ export async function getAuthorizedPreviewFile(request: Request, token: string) 
   const service = serviceDatabase();
   const share = await resolveShare(token, service);
   if (!share || share.mode !== 'preview' || !await recipientCanAccess(share, token)) return null;
-  const url = await verifiedDocumentOriginal(service, share.organization_id, share.document_id, share.source, share.mime_type, 60);
-  const response = await fetch(url, { headers: { 'Accept-Encoding': 'identity' }, redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]) });
-  if (response.status !== 200 || !validOriginal(response, share.mime_type, share.size_bytes, null)) {
-    await response.body?.cancel().catch(() => {});
-    if (response.status === 404) return null;
-    throw new Error('Originale non disponibile per l’anteprima.');
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength !== share.size_bytes) throw new Error('Dimensione dell’originale non valida.');
+  const { url, etag, ranges } = await verifiedOriginalVersion(service, share.organization_id, share.document_id, share.source, share.mime_type, 60);
+  const enabled = performanceEnabled('pdf', share.organization_id);
+  const key = enabled && etag ? JSON.stringify([share.organization_id, share.source, share.document_id, share.size_bytes, etag]) : null;
   const viewer = share.recipient_email ?? `Rif. ${digest(token).slice(0, 10).toUpperCase()}`;
-  return { bytes, mime_type: share.mime_type, watermark: `${viewer} · ${watermarkDate.format(new Date())} · Imprelio` };
+  const watermark = `${viewer} · ${watermarkDate.format(new Date())} · Imprelio`;
+  const readBytes = async (slice?: { start: number; end: number }) => {
+    const headers = new Headers({ 'Accept-Encoding': 'identity' });
+    if (etag && !etag.startsWith('W/')) headers.set('If-Match', etag);
+    if (slice) headers.set('Range', `bytes=${slice.start}-${slice.end - 1}`);
+    const response = await fetch(url, { headers, redirect: 'error', cache: 'no-store',
+      signal: key ? AbortSignal.timeout(20_000) : AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]) });
+    const expectedBytes = slice ? slice.end - slice.start : share.size_bytes;
+    const expectedRange = slice ? `bytes ${slice.start}-${slice.end - 1}/${share.size_bytes}` : null;
+    if (response.status !== (slice ? 206 : 200) || !validOriginal(response, share.mime_type, expectedBytes, expectedRange)
+        || (etag && response.headers.get('etag') !== etag)) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 404) throw new DocumentIntakeError('Pagina non disponibile.', 404, 'not_found');
+      throw new Error('Originale non disponibile per l’anteprima.');
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength !== expectedBytes) throw new Error('Dimensione dell’originale non valida.');
+    return bytes;
+  };
+  const read = async (): Promise<DocumentPreviewFile> => {
+    if (key && ranges && share.mime_type === 'application/pdf' && share.size_bytes > 1024 * 1024) {
+      return { watermark, mime_type: 'application/pdf', size: share.size_bytes,
+        readRange: (start, end) => cachedOriginal(JSON.stringify([key, start, end]), () => readBytes({ start, end })) };
+    }
+    return { bytes: await cachedOriginal(key, readBytes), watermark, mime_type: share.mime_type };
+  };
+  return { key, watermark, read };
 }
 
 function validOriginal(response: Response, mime: string, size: number, range: string | null) {

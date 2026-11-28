@@ -102,7 +102,7 @@ In **Impostazioni → Azienda → Logo e nome del menu laterale**, un amministra
 
 Apri **Impostazioni → App e dispositivi** dal dominio HTTPS. Il pulsante di installazione compare sui browser che lo supportano. Su iPhone usa **Condividi → Aggiungi alla schermata Home**. In locale prova il service worker con `npm run build` e `npm start` su localhost.
 
-Per il pilota, applica [aggiorna-schema.sql](supabase/aggiorna-schema.sql) nell’ambiente di test e verifica la versione `202611180035` con [verifica-schema.sql](supabase/verifica-schema.sql). La consultazione offline e le notifiche push si abilitano separatamente per azienda.
+Per il pilota, applica l’aggiornamento dello schema nell’ambiente di test e verifica la versione `202611180046` prima di avviare l’app candidata. La consultazione offline e le notifiche push si abilitano separatamente per azienda. [Aggiornamento](supabase/aggiorna-schema.sql) · [Verifica](supabase/verifica-schema.sql)
 
 - Per l’offline, l’utente richiede l’autorizzazione dal dispositivo personale. L’amministratore approva la richiesta in **App e dispositivi**. L’utente sceglie una passphrase e prepara la copia cifrata. La copia resta consultabile per 24 ore dall’ultima preparazione e include i moduli autorizzati. Aggiornala prima di uscire dalla copertura.
 - Offline sono disponibili ricerca, filtri e dettagli in sola lettura. I PDF e le foto già aperti negli archivi restano visibili nella stessa scheda finché i file rimangono in memoria. Un ricaricamento o la chiusura della scheda svuota la memoria. Gli altri allegati appaiono disabilitati.
@@ -110,6 +110,8 @@ Per il pilota, applica [aggiorna-schema.sql](supabase/aggiorna-schema.sql) nell�
 - Per i push, genera una coppia di chiavi con `npx web-push generate-vapid-keys --json` e un segreto con `openssl rand -hex 32`. Compila `IMPRELIO_VAPID_PUBLIC_KEY`, `IMPRELIO_VAPID_PRIVATE_KEY`, `IMPRELIO_VAPID_SUBJECT` e `CRON_SECRET` nelle variabili Vercel. Il mittente VAPID deve essere un contatto `mailto:` valido o un URL HTTPS. Conserva lato server la chiave privata e il segreto del cron.
 - L’amministratore abilita il push per l’azienda e ciascun utente conferma il permesso nel browser, poi sceglie le categorie da ricevere. Su iPhone la web app deve essere installata sulla Home e iOS deve supportare Web Push (16.4 o successivo).
 - Vercel verifica gli urgenti ogni giorno alle 07:00 UTC, cioè 08:00 in inverno e 09:00 in estate a Roma. Per una frequenza maggiore serve un piano Vercel compatibile o uno scheduler autorizzato che esegua `GET /api/pwa/push/dispatch` con `Authorization: Bearer <CRON_SECRET>`. Cambiare le chiavi VAPID richiede la riattivazione delle sottoscrizioni.
+
+I selettori per azienda, le misure del pilota e i risultati del collaudo sono nella [guida alle prestazioni](docs/prestazioni.md).
 
 ## Verifica del database Supabase
 

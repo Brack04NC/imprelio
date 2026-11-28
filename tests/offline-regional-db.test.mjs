@@ -4,7 +4,7 @@ import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Il prezzario offline verifica appartenenza e abilitazione, con pagine isolate per azienda', async t => {
-  const db = await openReferenceSchema('202611180035');
+  const db = await openReferenceSchema('202611180042');
   t.after(() => db.close());
   const [org, otherOrg, user, otherUser, ownEdition, sharedEdition, otherEdition, unpublished] = Array.from({ length: 8 }, randomUUID);
   await db.query("insert into public.organizations values ($1,'Prima'),($2,'Seconda')", [org, otherOrg]);
@@ -52,7 +52,35 @@ test('Il prezzario offline verifica appartenenza e abilitazione, con pagine isol
   assert.equal(new Set([...first, ...second].map(row => row.id)).size, 62);
   assert.deepEqual(new Set([...first, ...second].map(row => row.catalog_id)), new Set([ownEdition, sharedEdition]));
   await assert.rejects(entries(otherOrg), { code: '42501' });
+  const manifest = async company => (await db.query(
+    'select public.imprelio_offline_regional_manifest($1) as editions', [company])).rows[0].editions;
+  const page = async (id, version, cursor = null) => (await db.query(
+    'select public.imprelio_offline_regional_block($1,$2,$3,$4) as page', [org, id, version, cursor])).rows[0].page;
+  const visible = await manifest(org);
+  assert.deepEqual(new Set(visible.map(edition => edition.id)), new Set([ownEdition, sharedEdition]));
+  const ownVersion = visible.find(edition => edition.id === ownEdition).version;
+  assert.equal((await page(ownEdition, ownVersion)).rows.length, 31);
+  await assert.rejects(page(ownEdition, 'wrong'), { code: '42501' });
+  await assert.rejects(page(otherEdition, ownVersion), { code: '42501' });
+  await db.exec('reset role');
+  await db.query(`insert into imprelio_private.regional_catalog_entries (catalog_id,source_row,code,description,unit,price_cents)
+    select $1, i, '02.' || i, repeat('Voce è ',160), 'm²', 100 from generate_series(33, 1532) as i`, [ownEdition]);
+  await signIn(user);
+  let cursor = null, count = 0, requests = 0;
+  const rowIds = new Set();
+  do {
+    const block = await page(ownEdition, ownVersion, cursor);
+    assert.ok(Buffer.byteLength(JSON.stringify(block)) <= 512 * 1024);
+    for (const row of block.rows) rowIds.add(row.id);
+    count += block.rows.length;
+    requests++;
+    cursor = block.nextCursor;
+  } while (cursor !== null);
+  assert.equal(count, 1531);
+  assert.equal(rowIds.size, count);
+  assert.ok(requests <= 6); // Legacy RPC needs 31 requests on this sample.
   await signIn(otherUser);
+  assert.equal(await manifest(otherOrg), null);
   assert.equal(await revision(otherOrg), 'disabled');
   assert.deepEqual(await entries(otherOrg), []);
   await assert.rejects(catalogs(org), { code: '42501' });
@@ -60,6 +88,7 @@ test('Il prezzario offline verifica appartenenza e abilitazione, con pagine isol
   await db.exec('reset role');
   await db.query("update imprelio_private.regional_catalogs set published_at = null, reuse_reference = null where id = $1", [ownEdition]);
   await signIn(user);
+  await assert.rejects(page(ownEdition, ownVersion), { code: '42501' });
   assert.notEqual(await revision(org), enabled);
   assert.deepEqual(new Set((await entries(org)).map(row => row.catalog_id)), new Set([sharedEdition]));
 });

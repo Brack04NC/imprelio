@@ -21,6 +21,7 @@ import { orgLink } from './shell';
 import { StatisticsCharts } from './statistics-charts';
 import { useRomeMinute } from './use-rome-minute';
 import styles from './report-workspace.module.css';
+import { useReportInvoices } from './use-report-invoices';
 
 type Report = ReturnType<typeof buildBusinessReport>;
 type Mode = 'statistics' | 'balance';
@@ -60,6 +61,7 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
   const focusResult = useRef(false);
   const clock = useRomeMinute(today, initialTime);
   const report = useMemo(() => local ? buildBusinessReport(local, filters, clock.today, clock.time) : initial, [local, filters, clock, initial]);
+  const details = useReportInvoices(identity.org.id, report);
   const refreshedAt = useRef('');
   useEffect(() => {
     if (identity.demo || mode !== 'statistics') return;
@@ -78,6 +80,7 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
   const siteLabel = selected?.name ?? (missingSite ? 'Cantiere non disponibile' : '');
   const path = mode === 'balance' ? '/gestione/bilanci' : '/gestione/statistiche';
   const statistics = mode === 'statistics';
+  const ready = !pending && (!identity.demo || local !== null) && (!statistics || attendance?.state === 'ready');
   const dateLabel = (date: string) => formatDate(date, { day: 'numeric', month: 'long', year: 'numeric' });
 
   useEffect(() => { setFilterError(''); }, [filters.from, filters.to, filters.site]);
@@ -181,12 +184,12 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
     ]);
   }
 
-  function exportInvoices() {
+  function exportInvoices(invoices: Report['invoices']) {
     const euro = (value: bigint | null) => value === null ? '' : centsToEuroInput(value);
     const stateLabels: Record<string, string> = { open: 'Da saldare', paid: 'Saldata', draft: 'Bozza' };
     downloadCsv('imprelio-resoconto-fatture-' + filters.from + '.csv', [
       ['Data fattura', 'Numero', 'Controparte', 'Tipo', 'Cantiere', 'Stato', 'Da completare', 'Scadenza', 'Data saldo', 'Imponibile (EUR)', 'IVA (EUR)', 'Totale (EUR)'],
-      ...report.invoices.map(invoice => [
+      ...invoices.map(invoice => [
         invoice.date, invoice.title, invoice.party,
         invoice.direction === 'incoming' ? 'Ricevuta' : invoice.direction === 'outgoing' ? 'Emessa' : 'Da verificare',
         invoice.siteName, invoice.overdue ? 'Scaduta' : stateLabels[invoice.status ?? ''] ?? 'Da verificare',
@@ -197,13 +200,17 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
 
   const exportActions = <div className={styles.exports}>
     <button type="button" className="button secondary" disabled={pending} onClick={exportSummary}><Download size={16} aria-hidden="true"/> Riepilogo CSV</button>
-    <button type="button" className="button secondary" disabled={pending || !report.invoices.length} onClick={exportInvoices}><Download size={16} aria-hidden="true"/> Resoconto fatture CSV</button>
-    <button type="button" className="button secondary" disabled={pending} onClick={() => window.print()}><Printer size={16} aria-hidden="true"/> Stampa resoconto</button>
+    <button type="button" className="button secondary" disabled={pending || details.busy || !report.invoiceCount} onClick={() => details.exportAll(exportInvoices)}><Download size={16} aria-hidden="true"/> Resoconto fatture CSV</button>
+    <button type="button" className="button secondary" disabled={pending || details.busy} onClick={details.print}><Printer size={16} aria-hidden="true"/> Stampa resoconto</button>
   </div>;
 
   const siteHref = (id: string) => orgLink(path + '?' + new URLSearchParams({ dal: filters.from, al: filters.to, cantiere: id }), identity);
 
-  return <section className={styles.report} aria-label="Riepilogo e resoconti">
+  return <section className={styles.report} aria-label="Riepilogo e resoconti"
+    data-print-failed={details.printFailure || undefined}
+    data-performance-ready={ready ? (statistics ? 'statistiche' : 'bilanci') : undefined}>
+    {details.printFailure && <p className={styles.printFailure}>Resoconto non disponibile per la stampa.
+      Torna a Imprelio e riprova con «Stampa resoconto».</p>}
     <div className={`panel ${styles.controls}${statistics ? ` ${styles.statisticsControls}` : ''}`}>
       <form className={styles.filters} onSubmit={applyFilters} onChange={() => { if (filterError) setFilterError(''); }}
         key={`${filters.from}/${filters.to}/${filters.site}/${missingSite}`}>
@@ -222,6 +229,10 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
       {!statistics && exportActions}
     </div>
     <p className={styles.scope} ref={scope} tabIndex={-1}>{dateLabel(filters.from)} – {dateLabel(filters.to)}{siteLabel && ' · ' + siteLabel}</p>
+    {details.error && <div className="form-error" role="alert">{details.error}
+      {details.changed && <> <button type="button" className="button secondary" disabled={pending} onClick={() =>
+        startTransition(() => router.refresh())}>Aggiorna resoconto</button></>}
+    </div>}
     <div aria-busy={pending} className={statistics ? styles.statistics : undefined}>
       {statistics && <>
         <StatisticsIndicators activity={report.activity} workMinutes={attendance?.state === 'ready' ? attendance.report.summary.workMinutes : undefined}/>
@@ -240,7 +251,9 @@ export function ReportWorkspace({ identity, mode, initial, initialAttendance, si
           else router.refresh();
         }}>Riprova a caricare le presenze</button>
       </section>}
-      <BusinessReportView mode={mode} report={report} filters={filters} today={today}/>
+
+      <BusinessReportView mode={mode} report={{ ...report, invoices: details.invoices, settledInvoices: details.settledInvoices }}
+        filters={filters} today={today} more={details.more} busy={details.busy}/>
       {statistics && <section className={`panel ${styles.statisticsExports}`} aria-labelledby="report-exports">
         <h2 id="report-exports">Esportazioni e stampa</h2>
         {exportActions}

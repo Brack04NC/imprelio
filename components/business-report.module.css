@@ -133,3 +133,10 @@
   :is(.dataDetails, .economicDetails) summary { list-style: none; }
   .economicDetails > div { padding-inline: 0; }
 }
+
+.loadMore { margin: 8px 16px; }
+.printHint { display: none; }
+@media print {
+  .loadMore { display: none; }
+  .printHint { display: block; }
+}

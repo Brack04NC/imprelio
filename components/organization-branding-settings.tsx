@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState, useTransition, type FormEvent } fro
 import type { Identity } from '@/lib/domain';
 import {
   organizationBrandingConflictMessage, organizationBrandingDemoChange, organizationBrandingLogoMimeTypes, organizationBrandingNameMaxLength,
-  organizationBrandingNameSchema, organizationBrandingSchema, organizationBrandingUploadMaxBytes,
+  organizationBrandingNameSchema, brandingDisplaySchema, organizationBrandingUploadMaxBytes,
   saveDemoOrganizationBranding, type OrganizationBranding,
 } from '@/lib/organization-branding';
 import { StatusToast } from './feedback-toast';
@@ -105,13 +105,13 @@ function BrandingForm({ identity }: { identity: Identity }) {
         form.set('logo_action', action);
         form.set('expected_updated_at', base.updated_at ?? '');
         if (replacement) form.set('logo', replacement.file);
-        const response = await fetch('/api/organization-branding?' + new URLSearchParams({ azienda: identity.org.id }), {
+        const response = await fetch('/api/organization-branding?' + new URLSearchParams({ azienda: identity.org.id, format: 'summary' }), {
           method: 'POST', body: form, cache: 'no-store',
         });
         if (response.status === 409) throw new Error(organizationBrandingConflictMessage);
         const body = await response.json().catch(() => null);
         if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'Impossibile salvare il nome e il logo. Riprova.');
-        const result = organizationBrandingSchema.safeParse(body?.branding);
+        const result = brandingDisplaySchema.safeParse(body?.branding);
         if (!result.success) throw new Error('La risposta di salvataggio è incompleta. Ricarica la pagina prima di riprovare.');
         record = result.data;
       }

@@ -34,7 +34,7 @@ export type Job = {
 export type Row = Site & { client: string; nextJob: Job | null };
 export type AgendaItem = Job & { site: Pick<Site, 'id' | 'name' | 'city'> };
 export type Organization = { id: string; name: string; role: 'admin' | 'coordinator'; branding?: OrganizationBranding };
-export type Identity = { name: string; email: string; org: Organization; orgs: Organization[]; demo: boolean; profile?: MemberProfile; accountId?: string };
+export type Identity = { name: string; email: string; org: Organization; orgs: Organization[]; demo: boolean; performancePilot?: boolean; profile?: MemberProfile; accountId?: string };
 export type Workspace = {
   rows: Row[]; agenda: AgendaItem[]; clients: Client[]; current: { site: Row; jobs: Job[] } | null;
   total: number; page: number; counts: { active: number; week: number; overdue: number; today: number };

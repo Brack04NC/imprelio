@@ -71,6 +71,11 @@ export async function listDemoEstimateExtractions() {
   return new Map(stored.map(({ id, extraction }) => [id, extraction]));
 }
 
+export async function getDemoEstimateExtraction(id: string) {
+  const row = await transact<EstimateExtraction | undefined>('estimate-extractions', 'readonly', store => store.get(id));
+  return row?.extraction;
+}
+
 export async function saveDemoEstimateExtraction(id: string, extraction: DocumentExtraction) {
   await transact('estimate-extractions', 'readwrite', store => store.put({ id, extraction }));
 }

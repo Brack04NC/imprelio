@@ -98,7 +98,8 @@ test('I mezzi della demo conservano lo storico senza partecipare alle giacenze',
 
   assert.throws(() => updateLocalOperation(today, { ...movement, id: crypto.randomUUID(), action: 'save' }), /usa le assegnazioni/);
   assert.throws(() => updateLocalOperation(today, { id: movement.id, kind: 'movement', action: 'restore' }), /usa le assegnazioni/);
-  assert.throws(() => updateLocalOperation(today, { ...article, fields: { category: 'vehicles' }, action: 'save' }), /movimenti attivi/);
+  assert.throws(() => updateLocalOperation(today, { ...article, fields: { category: 'vehicles' }, action: 'save',
+    expected_updated_at: article.updated_at }), /movimenti attivi/);
   await trash('operation', vehicle.id);
   await trash('operation', movement.id);
   await trash('operation', movement.id, 'restore');

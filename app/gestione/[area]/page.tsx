@@ -4,8 +4,11 @@ import { notFound, redirect } from 'next/navigation';
 import { z } from 'zod';
 import { OperationPage } from '@/components/operation-page';
 import { Shell } from '@/components/shell';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
+import { performanceEnabled } from '@/lib/performance-rollout';
+import { warehouseStart } from '@/lib/warehouse';
+import { readWarehousePage } from '@/lib/warehouse-backend';
 import { operationSites, readOperations } from '@/lib/operations-backend';
 import { demoSiteOptions, forArea, operationSamples } from '@/lib/operations-demo';
 import { areas } from '@/lib/operation-types';
@@ -17,15 +20,17 @@ export async function generateMetadata({ params }: { params: Promise<{ area: str
 }
 
 export default async function OperationalArea({ params, searchParams }: {
-  params: Promise<{ area: string }>; searchParams: Promise<{ azienda?: string; cantiere?: string; tipo?: string; veicolo?: string; scheda?: string; modifica?: string }>;
+  params: Promise<{ area: string }>; searchParams: Promise<{ azienda?: string | string[]; cantiere?: string; tipo?: string; veicolo?: string; scheda?: string; modifica?: string; articolo?: string }>;
 }) {
   const [{ area }, query] = await Promise.all([params, searchParams]);
   if (!isArea(area)) notFound();
-  const { identity, db, signedIn } = await session(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
+  const isPaged = !!db && area === 'magazzino' && performanceEnabled('magazzino', identity.org.id, identity.demo);
+  const filters = warehouseStart(today, query);
   const data = db ? await Promise.all([
-    readOperations(db, identity.org.id, area),
+    isPaged ? readWarehousePage(db, identity.org.id, filters) : readOperations(db, identity.org.id, area),
     operationSites(db, identity.org.id),
   ]).catch((error: { code?: string }) => {
     if (error.code === '42P01' || error.code === 'PGRST205') return null;
@@ -38,12 +43,14 @@ export default async function OperationalArea({ params, searchParams }: {
       <Link href="/cantieri" className="button secondary">Torna ai cantieri</Link>
     </section>
   </Shell>;
-  const [records, sites] = data;
-  const vehicle = area === 'magazzino' && typeof query.veicolo === 'string' ? query.veicolo : undefined;
+  const [result, sites] = data;
+  const warehouse = Array.isArray(result) ? undefined : result;
+  const records = Array.isArray(result) ? result : result.records;
+  const vehicle = area === 'magazzino' ? filters.vehicle ?? undefined : undefined;
   const editVehicle = Boolean(vehicle && query.modifica === '1');
   const parsedRecord = z.uuid().safeParse(query.scheda);
   const record = parsedRecord.success ? parsedRecord.data.toLowerCase() : undefined;
-  return <OperationPage key={JSON.stringify([identity.org.id, area, query.cantiere, query.tipo, vehicle, record, editVehicle])} identity={identity}
-    area={area} today={today} initial={records} sites={sites} requestedSite={query.cantiere} requestedKind={query.tipo}
-    requestedVehicle={vehicle} requestedRecord={record} editVehicle={editVehicle}/>;
+  return <OperationPage key={JSON.stringify([identity.org.id, identity.accountId, identity.org.role, area, query.cantiere, query.tipo, vehicle, record, editVehicle, filters.article])} identity={identity}
+    area={area} today={today} warehouse={warehouse} initial={records} sites={sites} requestedSite={query.cantiere} requestedKind={query.tipo}
+    requestedArticle={filters.article ?? undefined} requestedVehicle={vehicle} requestedRecord={record} editVehicle={editVehicle}/>;
 }

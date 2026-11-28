@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { session } from '@/lib/backend';
 import {
-  organizationBrandingConflictMessage, organizationBrandingLogoMaxLength, organizationBrandingLogoSize,
+  brandingSummary, organizationBrandingConflictMessage, organizationBrandingLogoMaxLength, organizationBrandingLogoSize,
   organizationBrandingNameSchema, organizationBrandingSchema, organizationBrandingUploadMaxBytes,
 } from '@/lib/organization-branding';
 
@@ -102,7 +102,13 @@ export async function POST(request: NextRequest) {
     });
     if (!parsed.success) return failure('Controlla il nome visualizzato e il logo.', 400);
     const { sidebar_name, logo_action, expected_updated_at } = parsed.data;
-    let sidebar_logo = logo_action === 'keep' ? identity.org.branding?.sidebar_logo ?? null : null;
+    let sidebar_logo: string | null = null;
+    if (logo_action === 'keep' && identity.org.branding?.sidebar_logo) {
+      const { data, error } = await db.from('organization_branding').select('sidebar_logo')
+        .eq('organization_id', org.data).maybeSingle();
+      if (error) throw error;
+      sidebar_logo = data?.sidebar_logo ?? null;
+    }
     if (logo_action === 'replace') {
       const file = form.get('logo');
       if (!file || typeof file === 'string' || file.size === 0) return failure(invalidLogo, 400);
@@ -114,7 +120,11 @@ export async function POST(request: NextRequest) {
     const { data, error } = await db.rpc('imprelio_save_organization_branding', {
       org: org.data, sidebar_name, sidebar_logo, expected_updated_at,
     });
-    if (!error) return NextResponse.json({ branding: organizationBrandingSchema.parse(data) }, { headers });
+    if (!error) {
+      const saved = organizationBrandingSchema.parse(data);
+      return NextResponse.json({ branding: request.nextUrl.searchParams.get('format') === 'summary'
+        ? brandingSummary(org.data, saved) : saved }, { headers });
+    }
     if (error.code === 'PT409') return failure(organizationBrandingConflictMessage, 409);
     if (error.code === '42501') return failure(accessDenied, 403);
     if (['22023', '23514'].includes(error.code)) return failure('Controlla il nome visualizzato e il logo.', 400);

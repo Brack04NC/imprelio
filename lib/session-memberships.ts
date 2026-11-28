@@ -5,8 +5,18 @@ import type { MemberProfile } from './member-profile';
 export const sessionSubjectHeader = 'x-imprelio-session-subject';
 export const profileColumns = 'profile_alias,profile_icon';
 export const missingProfileColumns = (code?: string) => code === '42703' || code === 'PGRST204';
+export type RequestedOrganization = string | string[] | null | undefined;
+
+export function selectSessionOrganization(active: Organization[], requested: RequestedOrganization) {
+  if (requested == null) return active[0];
+  if (typeof requested !== 'string') return undefined;
+  const id = requested.toLowerCase();
+  return active.find(organization => organization.id === id);
+}
+
 const subjectFormat = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const withBranding = 'role,organizations!inner(id,name,organization_branding(sidebar_name,sidebar_logo,updated_at))';
+const withBranding = 'role,organizations!inner(id,name,organization_branding(sidebar_name,has_logo:imprelio_has_sidebar_logo,updated_at))';
+const legacyBranding = withBranding.replace('has_logo:imprelio_has_sidebar_logo', 'sidebar_logo');
 const currentColumns = profileColumns + ',' + withBranding;
 
 export function sessionRequestHeaders(incoming: Headers, verifiedSubject?: string) {
@@ -38,7 +48,15 @@ export async function readSessionMemberships(db: SupabaseClient, hint: string | 
     if (error) throw error;
   }
   let { data, error } = await (pending && hint === user.id ? pending : memberships(user.id, currentColumns));
-  if (missingProfileColumns(error?.code)) ({ data, error } = await memberships(user.id, withBranding));
+  if (missingProfileColumns(error?.code)) {
+    if (error?.message?.includes('imprelio_has_sidebar_logo')) {
+      ({ data, error } = await memberships(user.id, profileColumns + ',' + legacyBranding));
+      if (missingProfileColumns(error?.code)) ({ data, error } = await memberships(user.id, legacyBranding));
+    } else {
+      ({ data, error } = await memberships(user.id, withBranding));
+      if (missingProfileColumns(error?.code)) ({ data, error } = await memberships(user.id, legacyBranding));
+    }
+  }
   if (['PGRST200', 'PGRST205', '42P01'].includes(error?.code ?? '')) {
     ({ data, error } = await memberships(user.id, 'role, organizations!inner(id,name)'));
   }

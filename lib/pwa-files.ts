@@ -1,45 +1,33 @@
 import { documentMaxBytes, documentMimeSchema, type DocumentMime } from './document-intake.ts';
 import { internalDocumentPath, type DocumentShareSource } from './document-share.ts';
 import type { Identity } from './domain';
+import { clearOfflineFiles, offlineFileSession, offlineFilesClearedEvent, type OfflineFile } from './pwa-file-session.ts';
+
+export { clearOfflineFiles, offlineFilesClearedEvent, type OfflineFile } from './pwa-file-session.ts';
 
 type FileReference = { source: DocumentShareSource; id: string };
 type ArchiveFile = FileReference & { file_name: string; mime_type: string; size_bytes: number };
-export type OfflineFile = FileReference & { scope: string; name: string; mime: DocumentMime; blob: Blob };
-
-const files = new Map<string, OfflineFile>();
-const pending = new Map<string, { controller: AbortController; promise: Promise<OfflineFile> }>();
+const { files, pending } = offlineFileSession;
 const maxFiles = 12;
 const maxBytes = 75 * 1024 * 1024;
-let activeScope: string | null = null;
-
-export const offlineFilesClearedEvent = 'imprelio:offline-files-cleared';
 
 export function offlineFileScope(identity: Identity) {
-  return JSON.stringify([identity.demo, identity.org.id, identity.email, identity.org.role]);
+  return JSON.stringify([identity.demo, identity.org.id, identity.accountId ?? identity.email, identity.org.role]);
 }
 
 function fileKey(source: DocumentShareSource, id: string) { return `${source}:${id}`; }
 
 export function offlineFiles(scope: string): FileReference[] {
-  if (scope !== activeScope) return [];
+  if (scope !== offlineFileSession.scope) return [];
   return Array.from(files.values(), ({ source, id }) => ({ source, id }));
 }
 
 export function openOfflineFile(scope: string, source: DocumentShareSource, id: string) {
-  return scope === activeScope ? files.get(fileKey(source, id)) ?? null : null;
-}
-
-export function clearOfflineFiles() {
-  const hadFiles = files.size > 0 || pending.size > 0;
-  for (const { controller } of pending.values()) controller.abort();
-  pending.clear();
-  files.clear();
-  activeScope = null;
-  if (hadFiles) window.dispatchEvent(new Event(offlineFilesClearedEvent));
+  return scope === offlineFileSession.scope ? files.get(fileKey(source, id)) ?? null : null;
 }
 
 export function forgetOfflineFile(scope: string, source: DocumentShareSource, id: string) {
-  if (scope !== activeScope) return;
+  if (scope !== offlineFileSession.scope) return;
   const key = fileKey(source, id);
   pending.get(key)?.controller.abort();
   pending.delete(key);
@@ -99,9 +87,9 @@ export async function loadOfflineFile(identity: Identity, archive: ArchiveFile):
     throw new Error('Questo file può essere aperto dal visualizzatore del browser.');
   }
   const scope = offlineFileScope(identity);
-  if (activeScope !== scope) {
+  if (offlineFileSession.scope !== scope) {
     clearOfflineFiles();
-    activeScope = scope;
+    offlineFileSession.scope = scope;
   }
   const key = fileKey(archive.source, archive.id);
   const existing = pending.get(key);
@@ -116,7 +104,7 @@ export async function loadOfflineFile(identity: Identity, archive: ArchiveFile):
     remember(file);
     return file;
   }).catch((failure: unknown) => {
-    if (!controller.signal.aborted && activeScope === scope && failure instanceof DOMException && failure.name === 'NotAllowedError') {
+    if (!controller.signal.aborted && offlineFileSession.scope === scope && failure instanceof DOMException && failure.name === 'NotAllowedError') {
       if (files.delete(key)) window.dispatchEvent(new Event(offlineFilesClearedEvent));
     }
     throw failure;

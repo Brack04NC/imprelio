@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { Dashboard } from '@/components/dashboard';
-import { readWorkspace, session } from '@/lib/backend';
+import { readWorkspace, pageSession } from '@/lib/backend';
 import { demoSeed, demoWorkspace } from '@/lib/demo';
 import { parseWorkspaceParams, romeDate } from '@/lib/domain';
 
@@ -22,7 +22,7 @@ export default async function Cantieri({ params, searchParams }: CantieriProps) 
   if ((site?.length ?? 0) > 1) notFound();
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(rawQuery)) if (typeof value === 'string') query.set(key, value);
-  const { identity, db, signedIn } = await session(query.get('azienda'));
+  const { identity, db, signedIn } = await pageSession(rawQuery.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const input = parseWorkspaceParams(query, site?.[0]);
   if (site?.[0] && !input.siteId) notFound();

@@ -17,6 +17,7 @@ export type ReportData = {
   records: OperationRecord[];
   quotes: QuoteSummary[];
   assignments: VehicleAssignment[] | null;
+  financialPage?: { revision: string; asOf: string; buckets: InvoiceBucket[]; invoices: ReportInvoice[] };
 };
 export type ReportFilters = { from: string; to: string; site: string };
 type ReportParams = { dal?: string | string[]; al?: string | string[]; cantiere?: string | string[] };
@@ -61,13 +62,32 @@ export type ReportInvoice = {
   overdue: boolean; incomplete: boolean;
 };
 
+export type InvoiceBucket = {
+  site_id: string | null; month: string | null; direction: Direction | null; status: InvoiceState | null;
+  in_issue: boolean; in_cash: boolean; overdue: boolean; incomplete: boolean; missing_paid: boolean;
+  n: number; net: string; vat: string;
+};
+
+export type InvoiceWire = {
+  id: string; site_id: string | null; site_name: string; title: string; issued: string | null;
+  party: string; direction: Direction | null; status: InvoiceState | null; due: string | null; paid: string | null;
+  net: string | null; vat: string | null; gross: string | null; overdue: boolean; incomplete: boolean;
+};
+
+export function decodeReportInvoice(row: InvoiceWire): ReportInvoice {
+  const cents = (value: string | null) => value === null ? null : BigInt(value);
+  return { id: row.id, siteId: row.site_id ?? '', siteName: row.site_name, title: row.title, date: row.issued ?? '',
+    party: row.party, direction: row.direction, status: row.status, dueDate: row.due, paidDate: row.paid,
+    net: cents(row.net), vat: cents(row.vat), gross: cents(row.gross), overdue: row.overdue, incomplete: row.incomplete };
+}
+
 function addBalance(balance: Balance, direction: Direction, net: bigint) {
   if (direction === 'outgoing') balance.revenue += net;
   else balance.cost += net;
   balance.balance = balance.revenue - balance.cost;
 }
 
-function addFinancials(money: Financials, direction: Direction, invoice: ReportInvoice, totals: Amounts) {
+function addFinancials(money: Financials, direction: Direction, invoice: Pick<ReportInvoice, 'status' | 'overdue'>, totals: Amounts) {
   addBalance(money, direction, totals.net);
   if (direction === 'outgoing') {
     money.revenueGross += totals.total;
@@ -251,6 +271,35 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
     months.set(monthKey, month);
   }
 
+  let invoiceCount = invoices.length;
+  let settledCount = settledInvoices.length;
+  if (data.financialPage) {
+    invoices.push(...data.financialPage.invoices);
+    for (const bucket of data.financialPage.buckets) {
+      const net = BigInt(bucket.net);
+      const vat = BigInt(bucket.vat);
+      const totals = { net, vat, total: net + vat };
+      if (bucket.missing_paid) summary.missingPaidDate += bucket.n;
+      if (bucket.in_cash) {
+        settledCount += bucket.n;
+        if (bucket.direction === 'outgoing') summary.collected += totals.total;
+        else summary.paid += totals.total;
+      }
+      if (!bucket.in_issue) continue;
+      invoiceCount += bucket.n;
+      const site = bucket.site_id ? siteRows.get(bucket.site_id) : unassigned;
+      if (site) site.invoiceCount += bucket.n;
+      if (bucket.status === 'draft') summary.drafts += bucket.n;
+      else if (bucket.incomplete) summary.incomplete += bucket.n;
+      if (!bucket.month || !bucket.direction) continue;
+      addFinancials(summary, bucket.direction, bucket, totals);
+      if (site) addFinancials(site, bucket.direction, bucket, totals);
+      const month = months.get(bucket.month) ?? emptyBalance();
+      addBalance(month, bucket.direction, net);
+      months.set(bucket.month, month);
+    }
+  }
+
   for (const job of new Map(data.jobs.map(job => [job.id, job])).values()) {
     if (!inSite(job.site_id) || !inPeriod(job.due_date) || !validDate(job.due_date)) continue;
     activity.jobs += 1;
@@ -311,5 +360,6 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
     points: [...trend.points.values()].sort((a, b) => a.key.localeCompare(b.key)),
   };
   return { filters, summary, monthly, monthlyOmittedEmpty,
-    sites: sortedSites, invoices, settledInvoices, activity, activityTrend, nextVehicleChange };
+    sites: sortedSites, invoices, settledInvoices, invoiceCount, settledCount, pagedInvoices: Boolean(data.financialPage),
+    invoiceRevision: data.financialPage?.revision ?? null, invoiceAsOf: data.financialPage?.asOf ?? today, activity, activityTrend, nextVehicleChange };
 }

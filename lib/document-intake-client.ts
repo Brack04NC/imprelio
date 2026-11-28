@@ -2,11 +2,11 @@
 
 import type { Identity } from './domain.ts';
 import {
-  blankDocumentFields, documentEntrySchema, documentExtractionSchema, documentFileName, documentMaxBytes, documentMimeForName,
+  blankDocumentFields, documentPageSchema, documentSiteSchema, documentEntrySchema, documentExtractionSchema, documentFileName, documentMaxBytes, documentMimeForName,
   type DocumentEntry, type DocumentExtraction, type DocumentKind,
 } from './document-intake.ts';
 import {
-  getDemoIntakeDocument, listDemoEstimateExtractions, listDemoIntakeDocuments, saveDemoEstimateExtraction, saveDemoIntakeDocument,
+  getDemoIntakeDocument, getDemoEstimateExtraction, listDemoEstimateExtractions, listDemoIntakeDocuments, saveDemoEstimateExtraction, saveDemoIntakeDocument,
 } from './document-intake-demo.ts';
 import { getDemoEstimatePdf, listEstimatePdfs, readDemoEstimatePdfBlob } from './estimate-pdf-archive-client.ts';
 import type { EstimatePdfFile } from './estimate-pdf-archive.ts';
@@ -45,8 +45,8 @@ export function documentOpenHref(organization: string, entry: Pick<DocumentEntry
   return apiUrl(organization, { id: entry.id, source: entry.source });
 }
 
-async function request<T>(organization: string, options: RequestInit = {}) {
-  const response = await fetch(apiUrl(organization), { ...options, cache: 'no-store' });
+async function request<T>(organization: string, options: RequestInit = {}, params?: Record<string, string>) {
+  const response = await fetch(apiUrl(organization, params), { ...options, cache: 'no-store' });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
     const message = typeof result?.error === 'string' ? result.error : 'Archivio documenti non disponibile. Riprova.';
@@ -97,11 +97,44 @@ export async function listDocuments(identity: Identity, signal?: AbortSignal): P
     signal?.throwIfAborted();
     const deletedSites = demoTombstoneIds('site');
     const estimates = files.filter(file => !deletedSites.has(file.site_id)).map(file => legacyEntry(file, extractions.get(file.id)));
-    return [...imports, ...estimates].sort((first, second) => second.created_at.localeCompare(first.created_at) || first.id.localeCompare(second.id));
+    return [...imports, ...estimates].sort((first, second) => Date.parse(second.created_at) - Date.parse(first.created_at)
+      || first.id.localeCompare(second.id) || first.source.localeCompare(second.source));
   }
   const { entries } = await request<{ entries: unknown[] }>(identity.org.id, { signal });
   if (!Array.isArray(entries)) throw new DocumentIntakeError('L’elenco dei documenti non è disponibile. Riprova.');
   return entries.map(decodeEntry);
+}
+
+export async function documentSites(organization: string, signal: AbortSignal) {
+  const result = await request<{ sites: unknown }>(organization, { signal }, { view: 'sites' });
+  return documentSiteSchema.array().parse(result.sites);
+}
+
+export async function listDocumentPage(identity: Identity, search: string, kind: DocumentKind | '', page: number, signal: AbortSignal) {
+  const result = await request(identity.org.id, { signal }, { view: 'page', q: search, kind, page: String(page) });
+  return documentPageSchema.parse(result);
+}
+
+export async function documentDetails(identity: Identity, entry: Pick<DocumentEntry, 'source' | 'id'>, signal: AbortSignal) {
+  if (identity.demo) {
+    if (entry.source === 'estimate-pdf') {
+      const [file, extraction] = await Promise.all([getDemoEstimatePdf(entry.id), getDemoEstimateExtraction(entry.id)]);
+      signal.throwIfAborted();
+      if (file && !isDemoTombstoned('estimate_pdf', file.id) && !isDemoTombstoned('site', file.site_id)) {
+        return legacyEntry(file, extraction);
+      }
+    } else {
+      const record = await getDemoIntakeDocument(entry.id);
+      signal.throwIfAborted();
+      if (record && !isDemoTombstoned('document_import', entry.id) && (!record.site_id || !isDemoTombstoned('site', record.site_id))) {
+        const { blob: _original, ...detail } = record;
+        return decodeEntry(detail);
+      }
+    }
+    throw new DocumentIntakeError('Documento non disponibile.');
+  }
+  const result = await request<{ entry: unknown }>(identity.org.id, { signal }, { view: 'detail', id: entry.id, source: entry.source });
+  return decodeEntry(result.entry);
 }
 
 async function matchesFormat(file: File, mime: DocumentEntry['mime_type']) {

@@ -239,6 +239,20 @@ export async function readOfflineRegionalRevision(db: Database, org: string) {
   return z.string().parse(data);
 }
 
+export async function readRegionalManifest(db: Database, org: string) {
+  const { data, error } = await db.rpc('imprelio_offline_regional_manifest', { org });
+  if (error) throw error;
+  return z.array(z.object({ id: uuid, version: z.string().regex(/^[0-9a-f]{32}$/) })).nullable().parse(data);
+}
+
+export async function readRegionalBlock(db: Database, org: string, edition: string, version: string, cursor: string | null) {
+  const { data, error } = await db.rpc('imprelio_offline_regional_block', {
+    org, edition_id: edition, edition_version: version, after_id: cursor,
+  });
+  if (error) throw error;
+  return z.object({ rows: rpcRows, nextCursor: uuid.nullable() }).parse(data);
+}
+
 async function regionalRows({ db, org, cursor }: Context, entries: boolean): Promise<Page> {
   const { data, error } = await db.rpc(entries ? 'imprelio_offline_regional_entries' : 'imprelio_offline_regional_catalogs', {
     org, after_id: cursor === null ? null : uuid.parse(cursor),
@@ -274,7 +288,7 @@ function centsAsString<T extends Record<string, unknown>>(record: T) {
 async function report(context: Context, balance: boolean) {
   const today = romeDate();
   const filters = parseReportFilters({}, today);
-  const data = await readBusinessReportData(context.db, context.org, filters);
+  const data = await readBusinessReportData(context.db, context.org, filters, today, { preview: false, activity: !balance });
   const result = buildBusinessReport(data, filters, today, romeTime());
   return windowRows(balance ? [
     titled({ ...centsAsString(result.summary), ...filters }, 'balance', 'Bilancio del mese'),
@@ -392,10 +406,10 @@ async function allowed(db: Database, identity: Identity, scope?: Scope) {
   return true;
 }
 
-export async function listOfflineDatasets(db: Database, identity: Identity): Promise<OfflineDataset[]> {
+export async function listOfflineDatasets(db: Database, identity: Identity, permissions?: { platform: boolean; regional: boolean }): Promise<OfflineDataset[]> {
   if (identity.demo) return [];
-  const platform = await allowed(db, identity, 'platform');
-  const regional = await allowed(db, identity, 'regional');
+  const platform = permissions?.platform ?? await allowed(db, identity, 'platform');
+  const regional = permissions?.regional ?? await allowed(db, identity, 'regional');
   const permitted = { admin: identity.org.role === 'admin', platform, regional };
   return projections
     .filter(projection => !projection.scope || permitted[projection.scope])

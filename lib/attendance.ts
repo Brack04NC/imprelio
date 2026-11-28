@@ -4,6 +4,8 @@ const kinds = ['work', 'vacation', 'leave', 'sick', 'rest', 'other'] as const;
 const places = ['site', 'warehouse', 'office'] as const;
 export type AttendanceKind = typeof kinds[number];
 export type AttendancePlace = typeof places[number];
+export const attendanceDayPageSize = 500;
+export type AttendanceDayCount = { work_date: string; work: number; absent: number };
 export type AttendancePerson = { id: string; name: string; kind: 'employee' | 'worker'; archived: boolean };
 
 export const attendanceKindLabels: Record<AttendanceKind, string> = {

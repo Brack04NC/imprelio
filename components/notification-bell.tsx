@@ -20,8 +20,9 @@ export function NotificationBell({ identity }: { identity: Identity }) {
   const { feed, loading, error, refresh } = useNotificationFeed(identity, { enabled: open });
   const urgent = useUrgentNotificationCount(identity, feed);
   const count = urgent?.count ?? 0;
+  const badge = count > 99 ? '99+' : String(count) + (urgent?.partial ? '+' : '');
   const countDescription = count > 0
-    ? `${urgent?.partial ? 'Almeno ' : ''}${count} ${count === 1 ? 'avviso urgente' : 'avvisi urgenti'}`
+    ? `${badge} ${badge === '1' ? 'avviso urgente' : 'avvisi urgenti'}`
     : urgent === null ? 'Conteggio degli avvisi urgenti non disponibile'
       : urgent?.partial ? 'Conteggio parziale degli avvisi urgenti' : urgent ? 'Nessun avviso urgente' : '';
 
@@ -49,9 +50,8 @@ export function NotificationBell({ identity }: { identity: Identity }) {
   const partial = Boolean(feed?.unavailable.length);
   const href = orgLink('/notifiche?vista=cronologia', identity);
   return <>
-    <button ref={trigger} type="button" className={`icon-button ${styles.trigger}`} aria-label="Notifiche"
-      title={countDescription ? `Notifiche · ${countDescription}` : 'Notifiche'}
-      aria-describedby={countDescription ? id + '-count' : undefined}
+    <button ref={trigger} type="button" className={`icon-button ${styles.trigger}`}
+      aria-label={countDescription ? `Notifiche · ${countDescription}` : 'Notifiche'}
       aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={event => {
         const panel = dialog.current;
         if (!panel || panel.open) return;
@@ -62,9 +62,8 @@ export function NotificationBell({ identity }: { identity: Identity }) {
         setOpen(true);
         closeButton.current?.focus();
       }}><Bell size={20} aria-hidden="true"/>
-      {count > 0 && <span aria-hidden="true" className={`${styles.counter} ${tones.danger}`}>{count > 99 ? '99+' : count + (urgent?.partial ? '+' : '')}</span>}
+      {count > 0 && <span aria-hidden="true" className={`${styles.counter} ${tones.danger}`}>{badge}</span>}
     </button>
-    {countDescription && <span className="sr-only" id={id + '-count'}>{countDescription}</span>}
     <dialog ref={dialog} id={id} aria-labelledby={id + '-title'} className={styles.dialog} data-notification-dialog=""
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target !== event.currentTarget) return;
@@ -73,14 +72,14 @@ export function NotificationBell({ identity }: { identity: Identity }) {
           || event.clientY < bounds.top || event.clientY >= bounds.bottom) close();
       }}>
       <div className={styles.content}>
-        <header className={styles.header}>
+        <div className={styles.header}>
           <span className={styles.headerIcon}><Bell size={21} aria-hidden="true"/></span>
           <div><h2 id={id + '-title'}>Notifiche</h2>
             {!!active.length && <p>{preview.length < active.length ? `In evidenza · ${preview.length} di ${active.length} avvisi` :
               active.length === 1 ? '1 avviso attivo' : `${active.length} avvisi attivi`}</p>}
           </div>
           <button ref={closeButton} type="button" className={`icon-button ${styles.close}`} aria-label="Chiudi notifiche" onClick={() => close()}><X size={20}/></button>
-        </header>
+        </div>
         <div className={styles.scroll} aria-busy={loading}>
           {error && <div className={`${styles.message} ${tones.danger}`}><CircleAlert size={18} aria-hidden="true"/><p role="alert">{error}</p>
             <button type="button" className="button secondary" onClick={() => void refresh()}>Riprova</button></div>}
@@ -104,11 +103,11 @@ export function NotificationBell({ identity }: { identity: Identity }) {
             })}
           </ul>}
         </div>
-        <footer className={styles.footer}>
+        <div className={styles.footer}>
           <Link href={href} prefetch={false} className="button primary" onClick={() => close(false)}>
             Centro notifiche <ArrowRight size={16} aria-hidden="true"/>
           </Link>
-        </footer>
+        </div>
       </div>
     </dialog>
   </>;

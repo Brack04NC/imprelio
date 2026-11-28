@@ -16,6 +16,8 @@ export type DashboardData = {
   sites: SiteOption[] | null;
   clients: Client[] | null;
   records: DashboardRecord[] | null;
+  dayCounts?: Record<string, number>;
+  jobs?: import('./domain.ts').Job[];
 };
 
 export function dashboardAgendaRange(today: string) {
@@ -26,8 +28,7 @@ export function dashboardAgenda(items: AgendaItem[]): DashboardAgendaItem[] {
   return items.map(({ notes: _, ...item }) => item);
 }
 
-export function dashboardRecords(records: OperationRecord[], today: string): DashboardRecord[] {
-  const balances = getWarehouseAvailability(records);
+export function dashboardRecords(records: OperationRecord[], today: string, balances = getWarehouseAvailability(records)): DashboardRecord[] {
   return records.filter(record => !record.archived && record.kind !== 'movement')
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.title.localeCompare(b.title, 'it') || a.id.localeCompare(b.id))
     .map(record => {
@@ -56,3 +57,10 @@ export function dashboardRecords(records: OperationRecord[], today: string): Das
       }
     });
 }
+
+export const emptyDashboardData: DashboardData = { calendar: [], sites: [], clients: [], records: [] };
+
+export const dashboardRecordKinds = {
+  warehouse: ['article'], estimates: ['estimate'], fleet: ['article'],
+  personnel: ['employee', 'worker', 'crew'], documents: ['invoice', 'order', 'ddt'],
+} satisfies Record<string, OperationRecord['kind'][]>;

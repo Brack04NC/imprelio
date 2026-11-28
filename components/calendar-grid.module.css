@@ -7,6 +7,10 @@
 }
 
 .month { overflow: hidden; }
+/* Keep the dock in the page flow so it cannot cover day buttons as the month scrolls. */
+@media screen {
+  :global(.app-body):has(.month) > :global([data-function-dock]) { position: static; }
+}
 .weekdays, .monthDays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .weekdays { color: var(--muted); background: #f7f9fc; }
 .weekdays span { padding: 11px 6px; text-align: center; font-size: .75rem; font-weight: min(900, calc(720 + var(--reading-weight-increase, 0))); text-transform: capitalize; }

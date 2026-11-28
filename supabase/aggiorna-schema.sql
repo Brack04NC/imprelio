@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180035.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180046.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180035. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180046. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -23,6 +23,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.regional_pricing_beta', ''),
   ('tabella', 'imprelio_private.trashed_records', ''),
   ('tabella', 'public.attendance_entries', ''),
+  ('tabella', 'public.backup_jobs', ''),
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
   ('tabella', 'public.document_imports', ''),
@@ -136,14 +137,14 @@ lettura(tipo, oggetto, attributi) as (
     ), pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
   from policy_targets t join pg_catalog.pg_policy p on p.polrelid = t.oid
   -- Le policy restrittive dei bucket Imprelio restano efficaci con le policy altrui.
-  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_'
+  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_' or p.polname = 'backup_chunks_private'
   union all
   select 'protezione', 'storage.objects', jsonb_build_array(c.relkind, c.relrowsecurity)
   from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
   union all
   select 'bucket', b.id, jsonb_build_array(b.name, b.public, b.file_size_limit,
     array(select mime from unnest(b.allowed_mime_types) mime order by mime))
-  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals')
+  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals', 'temporary-backups')
 ),
 attuale as (
   select tipo, oggetto, md5(attributi::text) as firma from lettura
@@ -174,7 +175,18 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9'),
   ('202611180033', '202611180033_dispositivi_offline.sql', 700, 'f2a9554c41484cd35c73788e80e12034'),
   ('202611180034', '202611180034_pwa_push.sql', 752, 'f11c72cd63176caff1bfb9048672cbae'),
-  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558')
+  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558'),
+  ('202611180036', '202611180036_archivio_paginato.sql', 757, '52a250f41982d8b46948906aa53211e4'),
+  ('202611180037', '202611180037_clienti_paginati.sql', 758, '7ef87abd391f8be03f0c295b534aa822'),
+  ('202611180038', '202611180038_magazzino_paginato.sql', 760, 'c473dd7cddec3014b1e4737b118b6216'),
+  ('202611180039', '202611180039_dashboard_calendario.sql', 762, '6f09af4e1e23ede82616df3a46e8dd89'),
+  ('202611180040', '202611180040_riepilogo_presenze.sql', 763, '73f110aeda9e7291d133a5f1c1f87cba'),
+  ('202611180041', '202611180041_report_fatture.sql', 770, 'c432188ea83a24e4b44d7a099d3acb6a'),
+  ('202611180042', '202611180042_prezzari_offline_incrementali.sql', 773, '37c5e4b3f77999d75ea85003fe4f6ba3'),
+  ('202611180043', '202611180043_backup_temporanei.sql', 800, '25a3c0863290d69e3dd8c4c0f673bfa8'),
+  ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
+  ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
+  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -194,7 +206,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180035' then
+  if partenza = '202611180046' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -3458,9 +3470,629 @@ grant execute on function public.imprelio_offline_regional_revision(uuid),
 $imprelio_m202611180035$;
   end if;
 
+  if partenza < '202611180036' then
+    raise notice 'Applico %', '202611180036_archivio_paginato.sql';
+    execute $imprelio_m202611180036$
+create index estimate_pdf_files_ready on public.estimate_pdf_files (organization_id, uploaded_at desc, id)
+  where uploaded_at is not null;
+
+-- Both sources retain their existing row policies, including visibility of the estimate's site.
+create function public.imprelio_document_page(org uuid, search_term text, doc_kind text, requested_page integer)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  with docs as not materialized (
+    select d.id, d.kind, d.file_name, d.mime_type, d.size_bytes, d.site_id, d.created_at,
+      'intake'::text as source, d.extraction, s.name as site_name
+    from public.document_imports d left join public.sites s on (s.organization_id, s.id) = (d.organization_id, d.site_id)
+    where d.organization_id = org and d.uploaded_at is not null
+    union all
+    select f.id, 'estimate', f.file_name, 'application/pdf', f.size_bytes, f.site_id, f.uploaded_at,
+      'estimate-pdf', f.document_extraction, s.name
+    from public.estimate_pdf_files f join public.sites s on (s.organization_id, s.id) = (f.organization_id, f.site_id)
+    where f.organization_id = org and f.uploaded_at is not null
+  ), matching as not materialized (
+    select * from docs
+    where (doc_kind = '' or kind = doc_kind) and (search_term = '' or exists (
+      select from unnest(array[file_name, extraction #>> '{fields,title}', extraction #>> '{fields,number}',
+        extraction #>> '{fields,issuer}', extraction #>> '{fields,recipient}', site_name]) val
+      where strpos(lower(val), lower(search_term)) > 0
+    ))
+  ), counts as (
+    select (select count(*) from matching) as matched
+  ), bounds as (
+    select matched, least(greatest(1, requested_page), greatest(1, (matched + 11) / 12)) as page from counts
+  ), page_rows as (
+    select * from matching order by created_at desc, id, source
+    offset (select (page - 1) * 12 from bounds) limit 12
+  )
+  select jsonb_build_object(
+    'matched', matched, 'total', case when doc_kind = '' and search_term = '' then matched else (select count(*) from docs) end,
+    'page', page, 'entries', coalesce((select jsonb_agg(jsonb_build_object(
+      'id', id, 'kind', kind, 'file_name', file_name, 'mime_type', mime_type, 'size_bytes', size_bytes, 'site_id', site_id,
+      'created_at', created_at, 'source', source, 'site_name', site_name, 'extraction', jsonb_build_object('kind', kind,
+        'status', coalesce(extraction->>'status', 'unreadable'),
+        'fields', coalesce((extraction->'fields') - 'text',
+          '{"title":"","number":"","date":"","issuer":"","recipient":"","total":"","currency":""}'::jsonb))
+    ) order by created_at desc, id, source) from page_rows), '[]'::jsonb)
+  ) from bounds;
+$$;
+
+revoke all on function public.imprelio_document_page(uuid, text, text, integer) from public, anon;
+grant execute on function public.imprelio_document_page(uuid, text, text, integer) to authenticated;
+$imprelio_m202611180036$;
+  end if;
+
+  if partenza < '202611180037' then
+    raise notice 'Applico %', '202611180037_clienti_paginati.sql';
+    execute $imprelio_m202611180037$
+create function public.imprelio_client_page(org uuid, search_term text, requested_page integer, selected_client uuid)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  with matches as (
+    select c.id, c.name,
+      row_number() over (order by regexp_replace(normalize(lower(c.name), NFD), U&'[\0300-\036f]', '', 'g'), lower(c.name), c.id) as position
+    from public.clients c where c.organization_id = org and (search_term = '' or exists (
+      select from unnest(array[c.name, c.contact_name, c.email, c.phone, c.address]) val
+      where strpos(regexp_replace(normalize(lower(val), NFD), U&'[\0300-\036f]', '', 'g'), search_term) > 0
+    ))
+  ), bounds as (
+    select count(*) as total, coalesce(max((position - 1) / 12 + 1) filter (where id = selected_client), 1) as selected_page
+    from matches
+  ), current_page as (
+    select total, least(greatest(1, (total + 11) / 12), case when requested_page > 0 then requested_page else selected_page end) as page
+    from bounds
+  ), page_rows as (
+    select id, name, position from matches, current_page where position between (page - 1) * 12 + 1 and page * 12
+  ), chosen as (
+    select id from page_rows where selected_client is null or search_term <> '' or id = selected_client
+    order by (id = selected_client) desc nulls last, position limit 1
+  )
+  select jsonb_build_object('total', total, 'page', page,
+    'entries', coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name, 'site_count',
+      (select count(*) from public.sites s where s.organization_id = org and s.client_id = p.id)) order by p.position)
+      from page_rows p), '[]'::jsonb),
+    'selected', (select jsonb_build_object('id', c.id, 'name', c.name, 'contact_name', c.contact_name, 'email', c.email,
+      'phone', c.phone, 'address', c.address, 'notes', c.notes, 'sites', coalesce((
+        select jsonb_agg(jsonb_build_object('id', s.id, 'name', s.name, 'city', s.city, 'address', s.address, 'status', s.status,
+          'code', 'CAN-' || lpad(s.number::text, greatest(3, length(s.number::text)), '0')) order by s.number desc)
+        from public.sites s where s.organization_id = org and s.client_id = c.id
+      ), '[]'::jsonb)) from public.clients c join chosen on chosen.id = c.id where c.organization_id = org)
+  ) from current_page;
+$$;
+
+revoke all on function public.imprelio_client_page(uuid, text, integer, uuid) from public, anon;
+grant execute on function public.imprelio_client_page(uuid, text, integer, uuid) to authenticated;
+$imprelio_m202611180037$;
+  end if;
+
+  if partenza < '202611180038' then
+    raise notice 'Applico %', '202611180038_magazzino_paginato.sql';
+    execute $imprelio_m202611180038$
+-- Match the previous browser localeCompare('it') for rows with the same timestamp.
+-- Minimal PostgreSQL installations without ICU retain their database ordering.
+do $$
+begin
+  if exists(select from pg_catalog.pg_collation where collprovider = 'i') then
+    create collation imprelio_private.operation_title_it (provider = icu, locale = 'it');
+  else
+    create collation imprelio_private.operation_title_it from pg_catalog."default";
+  end if;
+end
+$$;
+
+-- Stock is tenant-wide even on a site-filtered page. Return integer thousandths as text.
+create function public.imprelio_stock_millis(org uuid, articles uuid[])
+returns table(article_id uuid, millis text)
+language sql stable security invoker set search_path = '' as $$
+  select a.id, coalesce(sum(case when m.fields->>'direction' in ('in', 'out')
+    and btrim(m.fields->>'quantity') ~ '^[0-9]{1,9}([.,][0-9]{1,3})?$'
+    then (case m.fields->>'direction' when 'in' then 1 else -1 end)
+      * replace(btrim(m.fields->>'quantity'), ',', '.')::numeric * 1000 end), 0)::numeric(40,0)::text
+  from public.operation_records a
+  left join public.operation_records m on m.organization_id = org and m.kind = 'movement' and not m.archived
+    and m.fields->>'article_id' = a.id::text
+  where a.organization_id = org and a.id = any(articles) and a.kind = 'article'
+    and a.fields->>'category' is distinct from 'vehicles'
+  group by a.id
+$$;
+revoke all on function public.imprelio_stock_millis(uuid, uuid[]) from public, anon;
+grant execute on function public.imprelio_stock_millis(uuid, uuid[]) to authenticated;
+
+create function public.imprelio_warehouse_page(org uuid, item_kind text, fleet boolean, archived_view boolean,
+  site_filter uuid, vehicle_filter uuid, selected_id uuid, needle text, state_filter text, page_no integer, today date, article_filter uuid default null)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  with linked_vehicle as (
+    select id, title, archived from public.operation_records where organization_id = org and id = vehicle_filter
+      and kind = 'article' and fields->>'category' = 'vehicles'
+  ), linked_article as (
+    select id, title from public.operation_records where organization_id = org and id = article_filter and kind = 'article'
+      and fields->>'category' is distinct from 'vehicles'
+  ), settings as (
+    select coalesce(archived_view, (select archived from linked_vehicle), false) as archived
+  ), filtered as materialized (
+    select r.id, r.updated_at, r.title from public.operation_records r
+    where r.organization_id = org and r.kind = item_kind and item_kind in ('article','movement')
+      and (not fleet or r.fields->>'category' = 'vehicles')
+      and r.archived = (select archived from settings)
+      and (site_filter is null or r.site_id = site_filter)
+      and (vehicle_filter is null or r.id in (select id from linked_vehicle))
+      and (article_filter is null or (r.kind = 'movement' and r.fields->>'article_id' in (select id::text from linked_article)))
+      and (state_filter = '' or state_filter = case when r.kind = 'article' and r.fields->>'category' = 'vehicles'
+        and r.fields->>'maintenance_from' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid(r.fields->>'maintenance_from','date')
+        and r.fields->>'maintenance_to' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and pg_input_is_valid(r.fields->>'maintenance_to','date')
+        and today::text between (r.fields->>'maintenance_from') and (r.fields->>'maintenance_to')
+        then 'inactive' else r.status end)
+      and (btrim(needle) = '' or strpos(lower(r.title), lower(btrim(needle))) > 0
+        or exists (select from jsonb_each_text(r.fields) f where strpos(lower(f.value), lower(btrim(needle))) > 0)
+        or exists (select from public.sites s where s.organization_id = org and s.id = r.site_id
+          and strpos(lower(s.name), lower(btrim(needle))) > 0))
+  ), pages as (
+    select count(*) as total, least(greatest(1, page_no), greatest(1, (count(*) + 11) / 12)) as current_page from filtered
+  ), visible as materialized (
+    select f.id, row_number() over (order by (f.id = selected_id) desc nulls last, f.updated_at desc, f.title collate imprelio_private.operation_title_it, f.id) as ord
+    from filtered f order by (f.id = selected_id) desc nulls last, f.updated_at desc, f.title collate imprelio_private.operation_title_it, f.id
+    limit 12 offset (select (current_page - 1) * 12 from pages)
+  ), cards as (
+    select r.id,r.kind,r.title,r.status,r.site_id,r.record_date,r.updated_at,r.archived,r.fields-'notes' as fields,
+      '[]'::jsonb as lines,v.ord from visible v join public.operation_records r on r.id = v.id and r.organization_id = org
+  ), refs as (
+    select r.id,r.kind,r.title,r.status,r.site_id,r.record_date,r.updated_at,r.archived,
+      jsonb_strip_nulls(jsonb_build_object('category',r.fields->>'category','unit',r.fields->>'unit')) as fields,
+      '[]'::jsonb as lines from public.operation_records r where r.organization_id = org and r.kind = 'article'
+      and r.id in (select case when c.fields->>'article_id' ~* '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+        then (c.fields->>'article_id')::uuid end from cards c where c.kind = 'movement')
+  ), counts as (
+    select count(*) filter (where not r.archived) as active, count(*) filter (where r.archived) as archived
+    from public.operation_records r where r.organization_id = org and r.kind = item_kind and item_kind in ('article','movement')
+      and (not fleet or r.fields->>'category' = 'vehicles')
+  )
+  select jsonb_build_object('active',counts.active,'archived',counts.archived,'total',pages.total,'page',pages.current_page,
+    'archive',(select archived from settings), 'records',coalesce((select jsonb_agg(to_jsonb(c)-'ord' order by ord) from cards c),'[]'),
+    'related',coalesce((select jsonb_agg(to_jsonb(r)) from refs r),'[]'),
+    'balances',coalesce((select jsonb_object_agg(article_id,millis) from public.imprelio_stock_millis(org,
+      array(select id from visible))),'{}'), 'linkedVehicle',(select to_jsonb(l) from linked_vehicle l),
+    'linkedArticle',(select to_jsonb(l) from linked_article l),
+    'linkedRecord',exists(select from public.operation_records r where r.organization_id = org and r.id = selected_id
+      and r.kind = item_kind and not r.archived),
+    'hasArticles',exists(select from public.operation_records r where r.organization_id = org and r.kind = 'article'
+      and not r.archived and r.fields->>'category' is distinct from 'vehicles'))
+  from counts,pages
+$$;
+revoke all on function public.imprelio_warehouse_page(uuid,text,boolean,boolean,uuid,uuid,uuid,text,text,integer,date,uuid) from public, anon;
+grant execute on function public.imprelio_warehouse_page(uuid,text,boolean,boolean,uuid,uuid,uuid,text,text,integer,date,uuid) to authenticated;
+$imprelio_m202611180038$;
+  end if;
+
+  if partenza < '202611180039' then
+    raise notice 'Applico %', '202611180039_dashboard_calendario.sql';
+    execute $imprelio_m202611180039$
+-- Eight rows per day cover both widget sizes and day selection. Counts include all events.
+create function public.imprelio_dashboard_calendar(org uuid, start_day date, selected uuid)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  with ranked as (
+    select i.id, i.site_id, i.kind, i.zone, i.due_date, i.time, i.status,
+      jsonb_build_object('id',s.id,'name',s.name,'city',s.city) as site,
+      row_number() over (partition by i.due_date order by i.time nulls last, i.id) as ord,
+      count(*) over (partition by i.due_date) as day_count
+    from public.interventions i
+    join public.sites s on s.id = i.site_id and s.organization_id = org
+    where i.organization_id = org and i.due_date between start_day and start_day + 6
+      and (selected is null or i.id = selected)
+  ), preview as (select * from ranked where ord <= 8)
+  select jsonb_build_object(
+    'calendar',coalesce(jsonb_agg(to_jsonb(p)-'ord'-'day_count' order by due_date,ord), '[]'),
+    'dayCounts',coalesce(jsonb_object_agg(due_date::text,day_count) filter(where ord=1),'{}'))
+  from preview p
+$$;
+revoke all on function public.imprelio_dashboard_calendar(uuid,date,uuid) from public, anon;
+grant execute on function public.imprelio_dashboard_calendar(uuid,date,uuid) to authenticated;
+
+
+-- Return the preview, visible site labels and complete balances in one authorized statement.
+create function public.imprelio_dashboard_operations(org uuid, widget_kind text, selected uuid, row_limit integer)
+returns jsonb language sql stable security invoker set search_path = '' as $$
+  with visible as materialized (
+    select r.id,r.kind,r.title,r.status,r.site_id,r.record_date,r.archived,r.updated_at,
+      coalesce((select jsonb_object_agg(k,v) from jsonb_each(r.fields) f(k,v) where k in
+        ('category','code','location','unit','stock_min','plate','serial_number','maintenance_from','maintenance_to',
+         'revision','role','qualification','team_type')), '{}') as fields, '[]'::jsonb as lines
+    from public.operation_records r
+    where r.organization_id = org and not r.archived and (selected is null or r.id = selected)
+      and r.kind = any(case widget_kind
+        when 'warehouse' then array['article'] when 'fleet' then array['article'] when 'estimates' then array['estimate']
+        when 'personnel' then array['employee','worker','crew'] when 'documents' then array['invoice','order','ddt'] else array[]::text[] end)
+      and (widget_kind <> 'fleet' or r.fields->>'category' = 'vehicles')
+    order by r.updated_at desc,r.title collate imprelio_private.operation_title_it,r.id
+    limit greatest(1,least(row_limit,8))
+  )
+  select jsonb_build_object('records',coalesce((select jsonb_agg(to_jsonb(v) order by v.updated_at desc,
+    v.title collate imprelio_private.operation_title_it,v.id) from visible v),'[]'),
+    'sites',coalesce((select jsonb_agg(jsonb_build_object('id',s.id,'name',s.name,'city',s.city,'client_id',s.client_id,'client',''))
+      from public.sites s where s.organization_id = org and s.id in (select v.site_id from visible v)),'[]'),
+    'balances',case when widget_kind = 'warehouse' then coalesce((select jsonb_object_agg(article_id,millis)
+      from public.imprelio_stock_millis(org,array(select v.id from visible v))), '{}') else '{}'::jsonb end)
+$$;
+revoke all on function public.imprelio_dashboard_operations(uuid,text,uuid,integer) from public, anon;
+grant execute on function public.imprelio_dashboard_operations(uuid,text,uuid,integer) to authenticated;
+$imprelio_m202611180039$;
+  end if;
+
+  if partenza < '202611180040' then
+    raise notice 'Applico %', '202611180040_riepilogo_presenze.sql';
+    execute $imprelio_m202611180040$
+create function public.imprelio_attendance_month_counts(org uuid, date_from date, date_to date)
+returns table(work_date date, work integer, absent integer)
+language sql stable security invoker set search_path = '' as $$
+  select e.work_date, count(*) filter (where e.kind = 'work')::integer,
+    count(*) filter (where e.kind <> 'work')::integer
+  from public.attendance_entries e
+  where e.organization_id = org and e.work_date between date_from and date_to
+  group by e.work_date order by e.work_date
+$$;
+revoke all on function public.imprelio_attendance_month_counts(uuid,date,date) from public, anon;
+grant execute on function public.imprelio_attendance_month_counts(uuid,date,date) to authenticated;
+$imprelio_m202611180040$;
+  end if;
+
+  if partenza < '202611180041' then
+    raise notice 'Applico %', '202611180041_report_fatture.sql';
+    execute $imprelio_m202611180041$
+-- All data reads run with the caller's role, including operation-record and site visibility policies.
+create function imprelio_private.report_iso_date(value text) returns date
+language plpgsql immutable strict parallel safe set search_path = '' as $$
+begin
+  if value !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or left(value, 4) = '0000' then return null; end if;
+  return make_date(left(value, 4)::integer, substr(value, 6, 2)::integer, right(value, 2)::integer);
+exception when datetime_field_overflow then return null;
+end $$;
+
+create function imprelio_private.report_trim(value text) returns text
+language sql immutable strict parallel safe set search_path = '' as $$
+  select btrim(value, U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')
+$$;
+
+create function imprelio_private.report_decimal(value text, places integer) returns numeric
+language sql immutable strict parallel safe set search_path = '' as $$
+  select case when number ~ ('^[0-9]{1,12}([.,][0-9]{1,' || places || '})?$')
+    then replace(number, ',', '.')::numeric end
+  from (select imprelio_private.report_trim(value) as number) s
+$$;
+
+create index operation_records_invoice_issue on public.operation_records (organization_id, record_date)
+  where kind = 'invoice' and not archived;
+create index operation_records_invoice_settlement on public.operation_records
+  (organization_id, (imprelio_private.report_iso_date(fields->>'paid_date')))
+  where kind = 'invoice' and status = 'paid' and not archived;
+create collation imprelio_private.report_italian (provider = icu, locale = 'it');
+
+create function imprelio_private.report_invoices(org uuid, date_from date, date_to date, target_site uuid, as_of date, scope text)
+returns table (id uuid, site_id uuid, site_name text, title text, issued date, party text, direction text,
+  status text, due date, paid date, net numeric, vat numeric, gross numeric, overdue boolean,
+  incomplete boolean, in_issue boolean, in_cash boolean)
+language sql stable security invoker as $$
+  with candidates as (
+    select r.*, imprelio_private.report_iso_date(r.fields->>'due_date') due,
+      imprelio_private.report_iso_date(r.fields->>'paid_date') paid,
+      case when r.fields->>'direction' in ('outgoing','incoming') then r.fields->>'direction' end direction,
+      imprelio_private.report_trim(coalesce(r.fields->>'party','')) party,
+      imprelio_private.report_decimal(r.fields->>'vat', 2) rate
+    from public.operation_records r
+    where r.organization_id = org and r.kind = 'invoice' and not r.archived
+      and (target_site is null or r.site_id = target_site)
+      and ((scope in ('summary','issued') and (r.record_date is null or r.record_date between date_from and date_to))
+        or (scope in ('summary','settled') and r.status = 'paid'
+          and (imprelio_private.report_iso_date(r.fields->>'paid_date') between date_from and date_to
+            or (scope = 'summary' and imprelio_private.report_iso_date(r.fields->>'paid_date') is null))))
+  ), amounts as (
+    select c.*, l.net, round(l.net * c.rate / 100) vat
+    from candidates c
+    left join lateral (
+      select case when bool_and(part.valid) then sum(round(part.quantity * part.price * 100)) end net
+      from (
+        select q.*, coalesce(q.quantity > 0 and q.price is not null and
+          imprelio_private.report_trim(line->>'description') <> '' and imprelio_private.report_trim(line->>'unit') <> '', false) valid
+        from jsonb_array_elements(c.lines) line
+        cross join lateral (select imprelio_private.report_decimal(line->>'quantity', 3) quantity,
+          imprelio_private.report_decimal(line->>'unit_price', 2) price) q
+      ) part
+    ) l on c.record_date is not null and c.direction is not null and c.party <> '' and c.status in ('open','paid')
+      and c.rate between 0 and 100
+  )
+  select a.id, a.site_id, case when a.site_id is null then 'Senza cantiere' else coalesce(s.name,'Cantiere non disponibile') end,
+    a.title, a.record_date, a.party, a.direction, case when a.status in ('open','paid','draft') then a.status end,
+    a.due, a.paid, a.net, a.vat, a.net + a.vat, a.net is not null and a.status = 'open' and coalesce(a.due < as_of,false),
+    a.status <> 'draft' and a.net is null, a.record_date is null or a.record_date between date_from and date_to,
+    a.net is not null and a.status = 'paid' and coalesce(a.paid between date_from and date_to,false)
+  from amounts a left join public.sites s on s.organization_id = org and s.id = a.site_id
+$$;
+
+-- A summary row represents a whole set of identical accounting buckets. Integer cents are encoded
+-- as text, including on export, so amounts above JavaScript's safe integer range stay exact.
+create function public.imprelio_invoice_report(org uuid, date_from date, date_to date, target_site uuid,
+  as_of date, scope text default 'summary', page_offset integer default 0, page_size integer default 12)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $$
+declare
+  result jsonb;
+begin
+  if scope is null or scope not in ('summary','issued','settled') or page_offset is null or page_offset < 0
+    or page_size is null or page_size not between 1 and 500 or date_from is null or date_to is null
+    or date_to < date_from or as_of is null then raise exception 'Filtri non validi' using errcode='22023'; end if;
+  if scope = 'summary' then
+    select coalesce(jsonb_agg(to_jsonb(b)),'[]'::jsonb) into result
+    from (
+      select r.site_id, case when r.in_issue and r.net is not null then to_char(r.issued,'YYYY-MM') end as month,
+        r.direction,r.status,r.in_issue,r.in_cash,r.overdue,r.incomplete,
+        r.status = 'paid' and r.net is not null and r.paid is null as missing_paid,
+        count(*)::integer n, coalesce(sum(r.net),0)::text net, coalesce(sum(r.vat),0)::text vat
+      from imprelio_private.report_invoices(org,date_from,date_to,target_site,as_of,scope) r
+      group by 1,2,3,4,5,6,7,8,9
+    ) b;
+  else
+    select coalesce(jsonb_agg(to_jsonb(p) - 'sort_date' order by p.sort_date desc nulls last,
+      p.title collate imprelio_private.report_italian, p.id),'[]'::jsonb) into result
+    from (
+      select r.id, r.site_id, r.site_name, r.title, r.issued, r.party, r.direction, r.status, r.due, r.paid,
+        r.net::text, r.vat::text, r.gross::text, r.overdue, r.incomplete,
+        case when scope = 'issued' then r.issued else r.paid end sort_date
+      from imprelio_private.report_invoices(org,date_from,date_to,target_site,as_of,scope) r
+      where case when scope = 'issued' then r.in_issue else r.in_cash end
+      order by sort_date desc nulls last, r.title collate imprelio_private.report_italian, r.id
+      limit page_size offset page_offset
+    ) p;
+  end if;
+  return result;
+end $$;
+
+revoke all on function imprelio_private.report_iso_date(text), imprelio_private.report_trim(text),
+  imprelio_private.report_decimal(text,integer), imprelio_private.report_invoices(uuid,date,date,uuid,date,text),
+  public.imprelio_invoice_report(uuid,date,date,uuid,date,text,integer,integer) from public, anon;
+grant execute on function imprelio_private.report_iso_date(text), imprelio_private.report_trim(text),
+  imprelio_private.report_decimal(text,integer), imprelio_private.report_invoices(uuid,date,date,uuid,date,text),
+  public.imprelio_invoice_report(uuid,date,date,uuid,date,text,integer,integer) to authenticated;
+$imprelio_m202611180041$;
+  end if;
+
+  if partenza < '202611180042' then
+    raise notice 'Applico %', '202611180042_prezzari_offline_incrementali.sql';
+    execute $imprelio_m202611180042$
+-- A catalogue page keeps its edition, revision and authorization together.
+create index regional_catalog_entry_offline_page on imprelio_private.regional_catalog_entries(catalog_id, id);
+
+create function public.imprelio_offline_regional_manifest(org uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then raise exception 'Accesso negato' using errcode = '42501'; end if;
+  if not imprelio_private.regional_pricing_enabled(org) then return null; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'version',
+    md5(c.sha256 || ':' || extract(epoch from c.published_at)::text)) order by c.id), '[]'::jsonb)
+    from imprelio_private.published_regional_catalogs c where c.organization_id = org or c.organization_id is null);
+end;
+$$;
+
+create function public.imprelio_offline_regional_block(org uuid, edition_id uuid, edition_version text, after_id uuid default null)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare payload jsonb;
+begin
+  if not imprelio_private.has_access(org) or not imprelio_private.regional_pricing_enabled(org) or not exists (
+    select from imprelio_private.published_regional_catalogs c where c.id = edition_id
+      and (c.organization_id = org or c.organization_id is null)
+      and md5(c.sha256 || ':' || extract(epoch from c.published_at)::text) = edition_version
+  ) then raise exception 'Edizione non disponibile' using errcode = '42501'; end if;
+
+  with candidates as materialized (
+    select e.id, jsonb_build_object('id', e.id, 'catalog_id', e.catalog_id, 'title', e.code,
+      'code', e.code, 'description', e.description, 'unit', e.unit, 'price_cents', e.price_cents) as item
+    from imprelio_private.regional_catalog_entries e
+    where e.catalog_id = edition_id and (after_id is null or e.id > after_id) order by e.id limit 801
+  ), sized as (
+    select id, item, sum(octet_length(item::text) + 1) over(order by id) as bytes,
+      row_number() over(order by id) as n from candidates
+  ), page as (
+    select id, item from sized where n <= 800 and bytes <= 523000
+  )
+  select jsonb_build_object('rows',coalesce(jsonb_agg(item order by id),'[]'::jsonb),
+    'nextCursor', case when (select count(*) from candidates) > count(*)
+      then (select id from page order by id desc limit 1) end)
+    into payload from page;
+  return payload;
+end;
+$$;
+
+revoke all on function public.imprelio_offline_regional_manifest(uuid),
+  public.imprelio_offline_regional_block(uuid,uuid,text,uuid) from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_offline_regional_manifest(uuid),
+  public.imprelio_offline_regional_block(uuid,uuid,text,uuid) to authenticated;
+$imprelio_m202611180042$;
+  end if;
+
+  if partenza < '202611180043' then
+    raise notice 'Applico %', '202611180043_backup_temporanei.sql';
+    execute $imprelio_m202611180043$
+-- Blocs are smaller than the Storage per-file limit, including on small projects.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('temporary-backups', 'temporary-backups', false, 4194304, array['application/octet-stream'])
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+create policy backup_chunks_private on storage.objects as restrictive for all to anon, authenticated
+  using (bucket_id <> 'temporary-backups') with check (bucket_id <> 'temporary-backups');
+
+-- Keep metadata until the Storage objects have been removed, even after a user or organisation is deleted.
+create table public.backup_jobs (
+  id uuid primary key,
+  organization_id uuid not null,
+  user_id uuid not null,
+  state text not null default 'running' check (state in ('running','ready','failed','cancelled')),
+  file_name text not null,
+  processed integer not null default 0 check (processed >= 0),
+  total integer not null default 0 check (total >= 0),
+  chunks integer not null default 0 check (chunks >= 0),
+  size_bytes bigint not null default 0 check (size_bytes >= 0),
+  missing integer not null default 0 check (missing >= 0),
+  unavailable integer not null default 0 check (unavailable >= 0),
+  expires_at timestamptz not null default (now() + interval '5 minutes'),
+  created_at timestamptz not null default now()
+);
+create index backup_jobs_expiry on public.backup_jobs (expires_at);
+create unique index backup_jobs_one_running on public.backup_jobs (organization_id,user_id) where state = 'running';
+alter table public.backup_jobs enable row level security;
+revoke all on public.backup_jobs from public, anon, authenticated;
+grant select, insert, update, delete on public.backup_jobs to service_role;
+$imprelio_m202611180043$;
+  end if;
+
+  if partenza < '202611180044' then
+    raise notice 'Applico %', '202611180044_branding_summary.sql';
+    execute $imprelio_m202611180044$
+-- PostgREST computed field. Existing rows and previous versions of the save RPC keep their format.
+create function public.imprelio_has_sidebar_logo(public.organization_branding)
+returns boolean language sql immutable security invoker set search_path = '' as $$
+  select ($1).sidebar_logo is not null
+$$;
+revoke all on function public.imprelio_has_sidebar_logo(public.organization_branding) from public, anon;
+grant execute on function public.imprelio_has_sidebar_logo(public.organization_branding) to authenticated;
+$imprelio_m202611180044$;
+  end if;
+
+  if partenza < '202611180045' then
+    raise notice 'Applico %', '202611180045_versione_schede_operative.sql';
+    execute $imprelio_m202611180045$
+create function imprelio_private.advance_operation_version()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  new.updated_at := greatest(clock_timestamp(), old.updated_at + interval '1 microsecond');
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.advance_operation_version() from public, anon, authenticated;
+
+create trigger operation_records_version before update on public.operation_records
+  for each row execute function imprelio_private.advance_operation_version();
+
+create function public.imprelio_operation_write_checked(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  target uuid;
+  previous_version timestamptz;
+  result jsonb;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if payload->>'action' in ('save', 'archive', 'restore') and jsonb_typeof(payload->'id') = 'string' then
+    target := (payload->>'id')::uuid;
+    if imprelio_private.is_trashed(org, 'operation', target) then
+      raise exception 'La scheda è nel cestino' using errcode = 'P0002';
+    end if;
+  end if;
+  if payload->>'action' = 'save' then
+    if coalesce(jsonb_typeof(payload->'expected_updated_at'), 'null') not in ('null', 'string') then
+      raise exception 'Versione della scheda non valida' using errcode = '22023';
+    end if;
+    select r.updated_at into previous_version from public.operation_records r
+      where r.id = target and r.organization_id = org and r.kind = payload->>'kind' for update;
+    if previous_version is distinct from (payload->>'expected_updated_at')::timestamptz then
+      raise exception 'Versione della scheda cambiata' using errcode = 'PT409';
+    end if;
+  end if;
+  perform imprelio_private.imprelio_operation_write(org, payload);
+  select to_jsonb(r) - 'organization_id' into result from public.operation_records r
+    where r.id = target and r.organization_id = org and r.kind = payload->>'kind';
+  return result;
+exception when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+  raise exception 'Dati della scheda non validi' using errcode = '22023';
+end;
+$$;
+
+create or replace function public.imprelio_operation_write(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  perform public.imprelio_operation_write_checked(org, payload);
+end;
+$$;
+
+revoke all on function public.imprelio_operation_write_checked(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_operation_write_checked(uuid, jsonb) to authenticated;
+$imprelio_m202611180045$;
+  end if;
+
+  if partenza < '202611180046' then
+    raise notice 'Applico %', '202611180046_revisione_resoconto_fatture.sql';
+    execute $imprelio_m202611180046$
+-- One revision for the invoice report of each company. Changing it in the same
+-- transaction as the source data ties independently paginated reads to one version.
+alter table public.organizations add column invoice_report_revision bigint not null default 0;
+
+create function imprelio_private.bump_invoice_report_revision()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  previous_org uuid;
+  current_org uuid;
+begin
+  if tg_op <> 'INSERT' then previous_org := old.organization_id; end if;
+  if tg_op <> 'DELETE' then current_org := new.organization_id; end if;
+  update public.organizations set invoice_report_revision = invoice_report_revision + 1
+    where id = previous_org or id = current_org;
+  return null;
+end $$;
+revoke all on function imprelio_private.bump_invoice_report_revision() from public, anon, authenticated;
+
+create trigger invoice_report_on_insert after insert on public.operation_records
+  for each row when (new.kind = 'invoice') execute function imprelio_private.bump_invoice_report_revision();
+create trigger invoice_report_on_update after update on public.operation_records
+  for each row when (old.kind = 'invoice' or new.kind = 'invoice') execute function imprelio_private.bump_invoice_report_revision();
+create trigger invoice_report_on_delete after delete on public.operation_records
+  for each row when (old.kind = 'invoice') execute function imprelio_private.bump_invoice_report_revision();
+
+-- Site names are part of the exported rows. Moving the site into or out of the
+-- trash changes the name returned by the existing visibility policies.
+create trigger invoice_report_on_site_rename after update of name on public.sites
+  for each row when (old.name is distinct from new.name) execute function imprelio_private.bump_invoice_report_revision();
+create trigger invoice_report_on_trash after insert on imprelio_private.trashed_records
+  for each row when (new.entity = 'site' or (new.entity = 'operation' and new.snapshot->>'kind' = 'invoice'))
+  execute function imprelio_private.bump_invoice_report_revision();
+create trigger invoice_report_on_restore after delete on imprelio_private.trashed_records
+  for each row when (old.entity = 'site' or (old.entity = 'operation' and old.snapshot->>'kind' = 'invoice'))
+  execute function imprelio_private.bump_invoice_report_revision();
+
+-- STABLE makes the revision, buckets and page use the snapshot of the caller's
+-- statement. RLS applies both to the revision and to every underlying invoice.
+create function public.imprelio_invoice_report_snapshot(org uuid, date_from date, date_to date, target_site uuid,
+  as_of date, scope text, page_offset integer, page_size integer, expected_revision text)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $$
+declare
+  revision text;
+begin
+  select o.invoice_report_revision::text into revision from public.organizations o where o.id = org;
+  if not found then raise exception 'Azienda non accessibile' using errcode = '42501'; end if;
+  if scope = 'open' then
+    if expected_revision is not null or page_offset is distinct from 0 or page_size is null or page_size not between 0 and 500 then
+      raise exception 'Parametri anteprima non validi' using errcode = '22023';
+    end if;
+    return jsonb_build_object('revision', revision,
+      'buckets', public.imprelio_invoice_report(org, date_from, date_to, target_site, as_of, 'summary', 0, 12),
+      'invoices', case when page_size = 0 then '[]'::jsonb
+        else public.imprelio_invoice_report(org, date_from, date_to, target_site, as_of, 'issued', 0, page_size) end);
+  end if;
+  if scope is null or scope not in ('issued','settled') or expected_revision is null then
+    raise exception 'Parametri pagina non validi' using errcode = '22023';
+  end if;
+  if revision <> expected_revision then
+    raise exception 'Il resoconto fatture è cambiato' using errcode = 'PT409';
+  end if;
+  return public.imprelio_invoice_report(org, date_from, date_to, target_site, as_of, scope, page_offset, page_size);
+end $$;
+
+revoke all on function public.imprelio_invoice_report_snapshot(uuid,date,date,uuid,date,text,integer,integer,text)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_invoice_report_snapshot(uuid,date,date,uuid,date,text,integer,integer,text)
+  to authenticated;
+$imprelio_m202611180046$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180035' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180035. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180046' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180046. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -3479,6 +4111,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.regional_pricing_beta', ''),
   ('tabella', 'imprelio_private.trashed_records', ''),
   ('tabella', 'public.attendance_entries', ''),
+  ('tabella', 'public.backup_jobs', ''),
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
   ('tabella', 'public.document_imports', ''),
@@ -3592,14 +4225,14 @@ lettura(tipo, oggetto, attributi) as (
     ), pg_catalog.pg_get_expr(p.polqual, p.polrelid), pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))
   from policy_targets t join pg_catalog.pg_policy p on p.polrelid = t.oid
   -- Le policy restrittive dei bucket Imprelio restano efficaci con le policy altrui.
-  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_'
+  where not t.storage or left(p.polname, 13) = 'estimate_pdf_' or left(p.polname, 18) = 'document_original_' or p.polname = 'backup_chunks_private'
   union all
   select 'protezione', 'storage.objects', jsonb_build_array(c.relkind, c.relrowsecurity)
   from pg_catalog.pg_class c where c.oid = pg_catalog.to_regclass('storage.objects')
   union all
   select 'bucket', b.id, jsonb_build_array(b.name, b.public, b.file_size_limit,
     array(select mime from unnest(b.allowed_mime_types) mime order by mime))
-  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals')
+  from storage.buckets b where b.id in ('estimate-source-pdfs', 'document-originals', 'temporary-backups')
 ),
 attuale as (
   select tipo, oggetto, md5(attributi::text) as firma from lettura
@@ -3630,7 +4263,18 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180032', '202611180032_profili_membri.sql', 674, 'bf46522bdf4b828e34b42a3d0ffeeab9'),
   ('202611180033', '202611180033_dispositivi_offline.sql', 700, 'f2a9554c41484cd35c73788e80e12034'),
   ('202611180034', '202611180034_pwa_push.sql', 752, 'f11c72cd63176caff1bfb9048672cbae'),
-  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558')
+  ('202611180035', '202611180035_prezzari_offline.sql', 755, '6ab55dab3d293c3801a44e47880a2558'),
+  ('202611180036', '202611180036_archivio_paginato.sql', 757, '52a250f41982d8b46948906aa53211e4'),
+  ('202611180037', '202611180037_clienti_paginati.sql', 758, '7ef87abd391f8be03f0c295b534aa822'),
+  ('202611180038', '202611180038_magazzino_paginato.sql', 760, 'c473dd7cddec3014b1e4737b118b6216'),
+  ('202611180039', '202611180039_dashboard_calendario.sql', 762, '6f09af4e1e23ede82616df3a46e8dd89'),
+  ('202611180040', '202611180040_riepilogo_presenze.sql', 763, '73f110aeda9e7291d133a5f1c1f87cba'),
+  ('202611180041', '202611180041_report_fatture.sql', 770, 'c432188ea83a24e4b44d7a099d3acb6a'),
+  ('202611180042', '202611180042_prezzari_offline_incrementali.sql', 773, '37c5e4b3f77999d75ea85003fe4f6ba3'),
+  ('202611180043', '202611180043_backup_temporanei.sql', 800, '25a3c0863290d69e3dd8c4c0f673bfa8'),
+  ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
+  ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
+  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -3638,6 +4282,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180035' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180035' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180046' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180046' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

@@ -1,21 +1,26 @@
 import 'server-only';
 import { createServerClient } from '@supabase/ssr';
 import { createClient, type User } from '@supabase/supabase-js';
+import { after } from 'next/server';
+import { notFound } from 'next/navigation';
+import { measureSupabase } from './performance-upstream';
 import { cookies, headers } from 'next/headers';
 import { demoIdentity } from './demo';
 import type { Access, Action, Client, Identity, Organization, Workspace, WorkspaceInput } from './domain';
 import { memberProfileSchema } from './member-profile';
-import { organizationBrandingSchema } from './organization-branding';
-import { missingProfileColumns, profileColumns, readSessionMemberships, sessionSubjectHeader } from './session-memberships';
+import { performanceEnabled } from './performance-rollout';
+import { brandingSummary } from './organization-branding';
+import { missingProfileColumns, profileColumns, readSessionMemberships, selectSessionOrganization, sessionSubjectHeader, type RequestedOrganization } from './session-memberships';
 
 export const demoMode = !process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY && !process.env.SUPABASE_SECRET_KEY;
 
-export async function database() {
+export async function database(measuredFetch?: typeof fetch) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   if (!url || !key) throw new Error('Configurazione Supabase incompleta');
   const jar = await cookies();
   return createServerClient(url, key, {
+    ...(measuredFetch ? { global: { fetch: measuredFetch } } : {}),
     cookies: {
       getAll: () => jar.getAll(),
       setAll: entries => {
@@ -29,22 +34,43 @@ export async function database() {
 
 type Database = Awaited<ReturnType<typeof database>>;
 
-export async function session(preferred: string | null = null, claim = false, checkAuthService = false) {
-  if (demoMode) return { identity: demoIdentity, db: null, signedIn: true };
-  const db = await database();
-  const hint = claim ? null : (await headers()).get(sessionSubjectHeader);
+export async function session(requested: RequestedOrganization = null, claim = false, checkAuthService = false) {
+  if (demoMode) {
+    const org = selectSessionOrganization(demoIdentity.orgs, requested);
+    const identity = org ? { ...demoIdentity, org, performancePilot: performanceEnabled('misure', org.id, true) } : null;
+    return { identity, db: null, signedIn: true };
+  }
+  const requestHeaders = await headers();
+  const route = requestHeaders.get('x-imprelio-performance-route');
+  const measure = route && process.env.IMPRELIO_PERFORMANCE_ROLLOUT?.includes('misure@') ? measureSupabase() : null;
+  const db = await database(measure?.fetch);
+  const hint = claim ? null : requestHeaders.get(sessionSubjectHeader);
   const { user, members } = await readSessionMemberships(db, hint, claim, checkAuthService);
   if (!user) return { identity: null, db, signedIn: false };
   const orgs: Organization[] = members.map(({ organizations, role }) => ({ id: organizations.id, name: organizations.name, role }));
-  const org = orgs.find(item => item.id === preferred) ?? orgs[0];
+  const org = selectSessionOrganization(orgs, requested);
   const email = user.email ?? '';
   const membership = members.find(member => member.organizations.id === org?.id);
-  const branding = organizationBrandingSchema.safeParse(membership?.organizations.organization_branding);
+  const branding = org && brandingSummary(org.id, membership?.organizations.organization_branding);
   const profile = memberProfileSchema.safeParse(membership);
   const identity: Identity | null = org ? { email, name: email.split('@')[0], accountId: user.id,
-    org: branding.success ? { ...org, branding: branding.data } : org, orgs, demo: false,
+    org: branding ? { ...org, branding } : org, orgs, demo: false, performancePilot: performanceEnabled('misure', org.id),
     ...(profile.success ? { profile: profile.data } : {}) } : null;
+  if (measure && identity?.performancePilot) {
+    const source = requestHeaders.get('x-imprelio-performance-api') ? 'api'
+      : requestHeaders.get('rsc') === '1' ? 'rsc' : 'direct';
+    after(() => {
+      const samples = Object.entries(measure.samples()).map(([name, value]) => ({ route, source, name, value, device: 'server', display: 'server' }));
+      console.info(JSON.stringify({ event: 'imprelio.performance', samples }));
+    });
+  }
   return { identity, db, signedIn: true };
+}
+
+export async function pageSession(requested: RequestedOrganization) {
+  const current = await session(requested);
+  if (current.signedIn && requested != null && !current.identity) notFound();
+  return current;
 }
 
 export async function readWorkspace(db: Database, org: string, filters: WorkspaceInput): Promise<Workspace> {

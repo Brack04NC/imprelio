@@ -79,7 +79,7 @@ function normalizePhrase(value: string) {
     .replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\bponteggi\b/g, 'ponteggio').trim();
 }
 
-function normalizeCode(value: string) {
+export function normalizeEstimateCode(value: string) {
   return value.toUpperCase().replace(/\s+/g, '').replace(/\.+$/, '');
 }
 
@@ -110,9 +110,11 @@ export function itemBilling(item: Pick<ImportedItem, 'title' | 'description' | '
   return { kind: 'standard', months: null };
 }
 
+const sourceAmount = amount(3);
+
 export function sourceAmountDisagrees(item: Pick<ImportedItem, 'quantity' | 'sourcePrice' | 'sourceTotal'>) {
   function thousandths(value: string) {
-    const parsed = amount(3).safeParse(value);
+    const parsed = sourceAmount.safeParse(value);
     if (!parsed.success) return null;
     const [whole, fraction = ''] = parsed.data.split('.');
     return BigInt(whole + fraction.padEnd(3, '0'));
@@ -128,7 +130,7 @@ export function duplicateEstimateCodes(items: ImportedItem[]) {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   for (const item of items) {
-    const code = normalizeCode(item.code);
+    const code = normalizeEstimateCode(item.code);
     if (!code) continue;
     if (seen.has(code)) duplicates.add(code);
     seen.add(code);
@@ -136,39 +138,77 @@ export function duplicateEstimateCodes(items: ImportedItem[]) {
   return duplicates;
 }
 
-export function matchEstimateRate(item: ImportedItem & SourceText, rules: EstimateRate[], duplicateCodes = new Set<string>()) {
+type PreparedRate = { rate: EstimateRate; order: number; code: string; phrase: string; unit: string };
+type MatchingItem = Pick<ImportedItem, 'unit' | 'reference' | 'code' | 'title' | 'description'> & SourceText;
+export type RateMatch = { rate: EstimateRate | null; reason: string };
+
+function prepareRate(rate: EstimateRate, order: number): PreparedRate {
+  return { rate, order, code: normalizeEstimateCode(rate.code), phrase: lookupPhrase(rate.phrase), unit: normalizeUnit(rate.unit) };
+}
+
+function matchCandidates(item: MatchingItem, repeated: boolean,
+  candidatesFor: (code: string, title: string, lead: string) => PreparedRate[], hasRates: boolean): RateMatch {
   const unit = normalizeUnit(item.unit);
   const billing = itemBilling(item);
   if (!unit || billing.kind === 'unknown') return { rate: null, reason: !unit ? 'Unità da verificare' : 'Durata da verificare' };
-  if (!rules.length) return { rate: null, reason: 'Voce senza corrispondenza' };
+  if (!hasRates) return { rate: null, reason: 'Voce senza corrispondenza' };
 
   const title = lookupPhrase(item.sourceTitle ?? item.title);
   const description = lookupPhrase(item.sourceDescription ?? item.description);
   const reference = normalizePhrase(item.reference);
   const lead = reference && description.startsWith(reference + ' ') ? description.slice(reference.length + 1) : description;
-  const code = normalizeCode(item.code);
-  const repeated = duplicateCodes.has(code);
-  const candidates = rules.flatMap(rate => {
-    const rateCode = normalizeCode(rate.code);
-    const phrase = lookupPhrase(rate.phrase);
+  const code = normalizeEstimateCode(item.code);
+  const candidates = candidatesFor(code, title, lead).flatMap(({ rate, order, code: rateCode, phrase, unit: rateUnit }) => {
     if (rateCode && (rateCode !== code || repeated && !phrase)) return [];
-    if (!phrase) return rateCode && !rate.phrase.trim() ? [{ rate, score: 1000 }] : [];
+    if (!phrase) return rateCode && !rate.phrase.trim() ? [{ rate, order, rateUnit, score: 1000 }] : [];
 
     const inTitle = hasPhrase(title, phrase);
     const inDescription = lead === phrase || lead.startsWith(phrase + ' ')
       || Boolean(rateCode && !repeated && hasPhrase(description, phrase));
     if (!inTitle && !inDescription) return [];
-    return [{ rate, score: (rateCode ? 1000 : 0) + (inTitle ? 400 : 200) + phrase.length }];
+    return [{ rate, order, rateUnit, score: (rateCode ? 1000 : 0) + (inTitle ? 400 : 200) + phrase.length }];
   });
   if (!candidates.length) return { rate: null, reason: repeated ? 'Codice ripetuto. Verifica la voce.' : 'Voce senza corrispondenza' };
-  const sameUnit = candidates.filter(({ rate }) => normalizeUnit(rate.unit) === unit);
+  const sameUnit = candidates.filter(candidate => candidate.rateUnit === unit);
   if (!sameUnit.length) return { rate: null, reason: 'Unità diversa dal listino' };
   const matches = sameUnit.filter(({ rate }) => billing.kind === rate.kind && billing.months === rate.months)
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score || a.order - b.order);
   const best = matches[0];
   if (!best) return { rate: null, reason: 'Tipo di prezzo o durata diversa dal listino' };
   if (matches.some(match => match.score === best.score && Number(match.rate.price) !== Number(best.rate.price))) {
     return { rate: null, reason: 'Più prezzi compatibili. Scegli quello corretto.' };
   }
   return { rate: best.rate, reason: 'Prezzo da listino' };
+}
+
+export function matchEstimateRate(item: MatchingItem, rules: EstimateRate[], duplicateCodes = new Set<string>()) {
+  return matchCandidates(item, duplicateCodes.has(normalizeEstimateCode(item.code)), () => rules.map(prepareRate), rules.length > 0);
+}
+
+export function createEstimateMatcher(rules: EstimateRate[], indexed = true) {
+  if (!indexed) return (item: MatchingItem, repeated: boolean) =>
+    matchCandidates(item, repeated, () => rules.map(prepareRate), rules.length > 0);
+  const byCode = new Map<string, PreparedRate[]>();
+  const byFirstWord = new Map<string, PreparedRate[]>();
+  rules.forEach((rate, order) => {
+    const prepared = prepareRate(rate, order);
+    const index = prepared.code ? byCode : byFirstWord;
+    const key = prepared.code || prepared.phrase.split(' ', 1)[0];
+    if (!key) return;
+    const bucket = index.get(key);
+    if (bucket) bucket.push(prepared);
+    else index.set(key, [prepared]);
+  });
+  function candidatesFor(code: string, title: string, lead: string) {
+    const candidates = [...(byCode.get(code) ?? [])];
+    // Generic phrases match any whole phrase in the title or a prefix of the description.
+    const words = new Set(title.split(' '));
+    words.add(lead.split(' ', 1)[0]);
+    for (const word of words) {
+      const bucket = byFirstWord.get(word);
+      if (bucket) for (const rule of bucket) candidates.push(rule);
+    }
+    return candidates;
+  }
+  return (item: MatchingItem, repeated: boolean) => matchCandidates(item, repeated, candidatesFor, rules.length > 0);
 }

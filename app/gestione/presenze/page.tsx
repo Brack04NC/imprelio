@@ -5,9 +5,9 @@ import { z } from 'zod';
 import { AttendanceCalendar } from '@/components/attendance-calendar';
 import { Shell } from '@/components/shell';
 import { attendanceMonth, attendanceMonthRange } from '@/lib/attendance';
-import { isAttendanceMigrationMissing, readAttendance, readAttendancePeople } from '@/lib/attendance-backend';
+import { isAttendanceMigrationMissing, readAttendanceCalendar, readAttendancePeople } from '@/lib/attendance-backend';
 import { attendancePeopleSamples, attendanceSamples } from '@/lib/attendance-demo';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { operationSites } from '@/lib/operations-backend';
 import { demoSiteOptions } from '@/lib/operations-demo';
@@ -15,10 +15,10 @@ import { demoSiteOptions } from '@/lib/operations-demo';
 export const metadata: Metadata = { title: 'Presenze' };
 
 export default async function Presenze({ searchParams }: {
-  searchParams: Promise<{ azienda?: string; mese?: string; giorno?: string; persona?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; mese?: string; giorno?: string; persona?: string }>;
 }) {
   const query = await searchParams;
-  const { db, identity, signedIn } = await session(typeof query.azienda === 'string' ? query.azienda : null);
+  const { db, identity, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const month = attendanceMonth(query.mese, today);
@@ -27,17 +27,18 @@ export default async function Presenze({ searchParams }: {
   const selected = z.uuid().safeParse(query.persona);
   const person = selected.success ? selected.data.toLowerCase() : '';
 
+  const currentDay = day.success && day.data.startsWith(month) ? day.data : today.startsWith(month) ? today : month + '-01';
   const data = db ? await Promise.all([
-    readAttendance(db, identity.org.id, from, to), readAttendancePeople(db, identity.org.id), operationSites(db, identity.org.id),
-  ]).then(([entries, people, sites]) => ({ entries, people, sites })).catch((error: unknown) => {
+    readAttendanceCalendar(db, identity.org.id, from, to, currentDay, person), readAttendancePeople(db, identity.org.id), operationSites(db, identity.org.id),
+  ]).then(([calendar, people, sites]) => ({ ...calendar, people, sites })).catch((error: unknown) => {
     if (isAttendanceMigrationMissing(error)) return null;
     throw error;
-  }) : { entries: attendanceSamples(today, month), people: attendancePeopleSamples(today), sites: demoSiteOptions(today) };
+  }) : { counts: null, entries: attendanceSamples(today, month), people: attendancePeopleSamples(today), sites: demoSiteOptions(today) };
   const peoplePath = '/gestione/personale' + (identity.orgs.length > 1 ? '?azienda=' + identity.org.id : '');
 
   return <Shell identity={identity} section="presenze">
     {data ? <AttendanceCalendar key={identity.org.id} identity={identity} today={today} month={month} person={person}
-      initialDay={day.success && day.data.startsWith(month) ? day.data : undefined}
+      initialDay={currentDay} requestedDay={day.success && day.data.startsWith(month) ? day.data : undefined} counts={data.counts}
       initial={data.entries} people={data.people} sites={data.sites}/> : <>
       <header className="page-header"><div><h1>Presenze</h1></div></header>
       <section className="panel empty">

@@ -96,8 +96,9 @@ export function ContextActions({ label, actions, compact = false, children }: {
     function outside(event: Event) {
       if (!(event.target instanceof Node) || menu.current?.contains(event.target) || button.current?.contains(event.target)) return;
       const origin = button.current?.closest('[data-context-actions]');
-      // Touch release can refocus the pressed element before dispatching its click.
-      if (event.type === 'focusin' && suppressClick.current && origin?.contains(event.target)) {
+      // Touch release can focus the pressed control or its closest focusable ancestor before the click.
+      if (event.type === 'focusin' && suppressClick.current && origin
+        && (origin.contains(event.target) || event.target.contains(origin))) {
         queueMicrotask(() => { if (menu.current) enabledItems(menu.current)[0]?.focus({ preventScroll: true }); });
         return;
       }

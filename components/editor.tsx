@@ -12,6 +12,11 @@ function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
   return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
+// React's autoFocus runs while the dialog is still closed. The native flag is read by showModal().
+export function focusOnDialogOpen(field: HTMLElement | null) {
+  if (field) field.autofocus = true;
+}
+
 export function Drawer({ title, children, onClose, busy = false }: {
   title: string; children: ReactNode; onClose: () => void; busy?: boolean;
 }) {
@@ -84,7 +89,7 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
       <fieldset disabled={busy} className="form-grid drawer-fields">
         {editor.type === 'site' ? <>
           {prefill && <p className="editor-context">Verifica i dati del computo e completa i campi mancanti. Il cantiere verrà selezionato nella scheda.</p>}
-          <label>Nome cantiere <input autoFocus name="name" required maxLength={120} defaultValue={site?.name ?? prefill?.name.slice(0, 120)} placeholder="Es. Palazzo Manzoni"/></label>
+          <label>Nome cantiere <input ref={focusOnDialogOpen} name="name" required maxLength={120} defaultValue={site?.name ?? prefill?.name.slice(0, 120)} placeholder="Es. Palazzo Manzoni"/></label>
           <label>Comune <input name="city" required maxLength={100} defaultValue={site?.city ?? prefill?.city.slice(0, 100)} placeholder="Es. Milano"/></label>
           <label>Regione <select name="region_code" aria-label="Regione" defaultValue={site?.region_code ?? ''}>
             <option value="">Non impostata</option>{italianRegionOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
@@ -99,12 +104,12 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
           </div>
         </> : <>
           {'site' in editor ? <p className="editor-context">{editor.site.name}</p> : <label>Cantiere
-            <select autoFocus name="site_id" required defaultValue={editor.sites.length === 1 ? editor.sites[0].id : ''}>
+            <select ref={focusOnDialogOpen} name="site_id" required defaultValue={editor.sites.length === 1 ? editor.sites[0].id : ''}>
               <option value="">Seleziona cantiere</option>
               {editor.sites.map(item => <option key={item.id} value={item.id}>{item.name} · {item.city}</option>)}
             </select>
           </label>}
-          <label>Tipo di intervento <select autoFocus={'site' in editor} name="kind" defaultValue={job?.kind ?? 'assembly'}>{jobKinds.map(value => <option key={value} value={value}>{kindLabels[value]}</option>)}</select></label>
+          <label>Tipo di intervento <select ref={'site' in editor ? focusOnDialogOpen : undefined} name="kind" defaultValue={job?.kind ?? 'assembly'}>{jobKinds.map(value => <option key={value} value={value}>{kindLabels[value]}</option>)}</select></label>
           <label>Zona <input name="zone" maxLength={120} defaultValue={job?.zone} placeholder="Es. Facciata nord"/></label>
           <div className="form-pair">
             <label>Data prevista <input name="due_date" type="date" required defaultValue={job?.due_date ?? today}/></label>

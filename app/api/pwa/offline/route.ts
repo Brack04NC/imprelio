@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { demoMode, readAccess, session } from '@/lib/backend';
-import { listOfflineDatasets, readOfflineDataset, readOfflineRegionalRevision } from '@/lib/offline-projections';
+import { listOfflineDatasets, readOfflineDataset, readOfflineRegionalRevision, readRegionalManifest, readRegionalBlock } from '@/lib/offline-projections';
+import { performanceEnabled } from '@/lib/performance-rollout';
 import { hasPlatformAccess } from '@/lib/platform-overview-backend';
 
 export const dynamic = 'force-dynamic';
@@ -61,7 +62,8 @@ export async function GET(request: NextRequest) {
       if (org && (!identity || identity.org.id !== org)) {
         return failure(signedIn ? 403 : 401, 'Accedi di nuovo per verificare l’azienda.');
       }
-      return json({ ok: true, accountId: identity?.accountId, role: identity?.org.role });
+      return json({ ok: true, accountId: identity?.accountId, role: identity?.org.role,
+        coalesceChecks: org ? performanceEnabled('pwa', org, identity?.demo) : false });
     }
     if (!db || !identity || !identity.accountId) return failure(signedIn ? 403 : 401, 'Accedi per continuare.');
     if (identity.org.id !== org) return failure(403, 'Azienda non accessibile.');
@@ -90,12 +92,30 @@ export async function GET(request: NextRequest) {
     if (error) throw error;
     if (!device) return failure(403, 'Dispositivo non autorizzato.');
 
-    const [platform, regional] = await Promise.all([hasPlatformAccess(db), readOfflineRegionalRevision(db, identity.org.id)]);
-    const scopeRevision = hash(JSON.stringify([1, policy.data.revision, device.revision, identity.org.role, platform, regional]));
+    // Older service workers and vaults retain their original revision protocol.
+    const incremental = params.get('format') === '2' && (mode !== 'index' || performanceEnabled('prezzari', org, identity.demo));
+    const [platform, manifest, legacyRevision] = await Promise.all([hasPlatformAccess(db),
+      incremental ? readRegionalManifest(db, org) : null, incremental ? null : readOfflineRegionalRevision(db, org)]);
+    const regional = incremental ? manifest !== null : legacyRevision !== 'disabled';
+    const scopeRevision = incremental
+      ? hash(JSON.stringify([2, policy.data.revision, device.revision, identity.org.role, platform, regional]))
+      : hash(JSON.stringify([1, policy.data.revision, device.revision, identity.org.role, platform, legacyRevision]));
+    const catalogRevision = incremental ? hash(JSON.stringify(manifest)) : undefined;
     const status = { ok: true, accountId: identity.accountId, role: identity.org.role, scopeRevision,
+      format: incremental ? 2 : 1, catalogRevision,
+      catalogScopes: manifest?.map(edition => hash(org + ':' + edition.id)),
       validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() };
     if (mode === 'status') return json(status);
-    if (mode === 'index') return json({ ...status, datasets: await listOfflineDatasets(db, identity) });
+    if (mode === 'index') return json({ ...status, editions: incremental ? manifest : undefined,
+      datasets: await listOfflineDatasets(db, identity, { platform, regional }) });
+    if (mode === 'edition' && incremental) {
+      if (params.get('revision') !== scopeRevision) return failure(409, 'I permessi sono cambiati. Sincronizza di nuovo.');
+      const edition = z.uuid().safeParse(params.get('edition'));
+      const cursor = z.uuid().nullable().safeParse(params.get('cursor'));
+      const version = params.get('version');
+      if (!edition.success || !cursor.success || !version || !/^[0-9a-f]{32}$/.test(version)) return failure(400, 'Edizione non valida.');
+      return json(await readRegionalBlock(db, org, edition.data, version, cursor.data));
+    }
     if (mode === 'rows') {
       if (params.get('revision') !== scopeRevision) return failure(409, 'I permessi sono cambiati. Sincronizza di nuovo.');
       const key = params.get('dataset') ?? '';

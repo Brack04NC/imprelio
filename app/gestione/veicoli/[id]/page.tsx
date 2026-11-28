@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { z } from 'zod';
 import { VehicleWorkspace } from '@/components/vehicle-workspace';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { romeTime } from '@/lib/vehicle-periods';
 import { demoSiteOptions, operationSamples } from '@/lib/operations-demo';
@@ -15,16 +15,14 @@ import { isVehicleLogMigrationMissing, readFleetVehicle, readVehicleLog } from '
 export const metadata: Metadata = { title: 'Scheda veicolo' };
 
 export default async function VehiclePage({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ azienda?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ azienda?: string | string[] }>;
 }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const vehicleId = parsed.data.toLowerCase();
-  const organization = typeof query.azienda === 'string' ? query.azienda.toLowerCase() : null;
-  const { identity, db, signedIn } = await session(organization);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
-  if (db && organization && identity.org.id !== organization) notFound();
   const org = identity.org.id;
   const now = new Date();
   const today = romeDate(now);

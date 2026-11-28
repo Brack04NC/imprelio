@@ -1,6 +1,27 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { session } from '@/lib/backend';
+import { z } from 'zod';
+import { readClientPage } from '@/lib/client-directory-backend';
 import { clientSchema } from '@/lib/client-directory';
+
+export async function GET(request: NextRequest) {
+  const params = request.nextUrl.searchParams;
+  const org = z.uuid().safeParse(params.get('azienda'));
+  const selected = z.uuid().nullable().safeParse(params.get('cliente'));
+  const page = z.coerce.number().int().min(0).max(2147483647).safeParse(params.get('page') ?? '0');
+  const search = (params.get('q') ?? '').trim();
+  if (!org.success || !selected.success || !page.success || search.length > 140) {
+    return NextResponse.json({ error: 'Richiesta non valida.' }, { status: 400 });
+  }
+  try {
+    const { identity, db } = await session(org.data);
+    if (!db || identity?.org.id !== org.data) return NextResponse.json({ error: 'Accesso richiesto.' }, { status: 401 });
+    return NextResponse.json(await readClientPage(db, org.data, search, page.data, selected.data),
+      { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return NextResponse.json({ error: 'Impossibile caricare i clienti. Riprova.' }, { status: 500 });
+  }
+}
 
 export async function POST(request: NextRequest) {
   if (!request.headers.get('content-type')?.startsWith('application/json') || request.headers.get('sec-fetch-site') === 'cross-site') {

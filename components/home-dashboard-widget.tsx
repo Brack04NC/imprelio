@@ -8,19 +8,12 @@ import { requestWorkspace } from '@/lib/client-api';
 import { getDemo } from '@/lib/demo';
 import { compareJobs, formatDate, jobLabels, kindLabels, plusDays, type Client, type Identity, type Job, type Workspace } from '@/lib/domain';
 import type { DashboardWidget, DashboardWidgetKind } from '@/lib/home-dashboard';
+import { dashboardRecordKinds as recordKinds } from '@/lib/home-dashboard-data';
 import type { DashboardAgendaItem, DashboardData, DashboardRecord } from '@/lib/home-dashboard-data';
 import { resourceDefinitions } from '@/lib/operation-resources';
 import type { SiteOption } from '@/lib/operation-types';
 import { orgLink } from './shell';
 import styles from './home-dashboard-widget.module.css';
-
-const recordKinds = {
-  warehouse: ['article'],
-  estimates: ['estimate'],
-  fleet: ['article'],
-  personnel: ['employee', 'worker', 'crew'],
-  documents: ['invoice', 'order', 'ddt'],
-} satisfies Record<string, DashboardRecord['kind'][]>;
 
 type RecordWidget = keyof typeof recordKinds;
 
@@ -134,6 +127,8 @@ function CalendarWidget({ widget, data, identity, today, limit }: WidgetProps & 
   const selected = widget.target ? items[0]?.due_date : days.includes(day) ? day : '';
   const daysWithEvents = new Set(items.map(item => item.due_date));
   const filtered = selected ? items.filter(item => item.due_date === selected) : items;
+  const total = data.dayCounts
+    ? (selected ? data.dayCounts[selected] ?? 0 : Object.values(data.dayCounts).reduce((sum, count) => sum + count, 0)) : filtered.length;
   const rows = filtered.slice(0, limit).map((item: DashboardAgendaItem) => ({
     ...jobRow(item, today), detail: item.site.name, href: `/cantieri/${item.site.id}`,
   }));
@@ -157,7 +152,7 @@ function CalendarWidget({ widget, data, identity, today, limit }: WidgetProps & 
       </>}
       {rows.length > 0 ? <Rows rows={rows} identity={identity}/>
         : <Empty>{widget.target ? 'L’intervento selezionato non è nei prossimi sette giorni.' : selected ? 'Nessun intervento per questo giorno.' : 'Nessun intervento nei prossimi sette giorni.'}</Empty>}
-      {filtered.length > rows.length && <p className={styles.caption}>Mostrati {rows.length} di {filtered.length} interventi.</p>}
+      {total > rows.length && <p className={styles.caption}>Mostrati {rows.length} di {total} interventi.</p>}
     </>}
   </WidgetContent>;
 }
@@ -172,7 +167,7 @@ function InterventionsWidget({ widget, data, identity, today, limit }: WidgetPro
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!siteId) return;
+    if (!siteId || data.jobs) return;
     const controller = new AbortController();
     const id = siteId;
     async function read() {
@@ -186,9 +181,9 @@ function InterventionsWidget({ widget, data, identity, today, limit }: WidgetPro
     }
     void read();
     return () => controller.abort();
-  }, [siteId, demoData, identity.org.id, today, attempt]);
+  }, [siteId, demoData, identity.org.id, today, attempt, data.jobs]);
 
-  const current = result?.siteId === siteId ? result : null;
+  const current = data.jobs ? { jobs: data.jobs, error: '' } : result?.siteId === siteId ? result : null;
   const jobs = current?.jobs?.slice().sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done')
     || (a.status === 'done' ? compareJobs(b, a) : compareJobs(a, b)));
   return <WidgetContent identity={identity} href={site ? `/cantieri/${site.id}` : '/cantieri'} label={site ? 'Apri scheda cantiere' : 'Apri cantieri'}>

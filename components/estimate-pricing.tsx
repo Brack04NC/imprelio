@@ -3,7 +3,7 @@
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { ArrowLeft, ArrowUpRight, Check, ClipboardList, FileUp, FolderOpen, HardHat, Pencil, Plus, Printer, Save, Trash2 } from 'lucide-react';
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import type { z } from 'zod';
 import { ContextActions, type ContextAction } from './context-actions';
 import { Drawer, type SitePrefill } from './editor';
@@ -19,9 +19,10 @@ import { demoKey, getDemo } from '@/lib/demo';
 import type { SiteOption } from '@/lib/operation-types';
 import { demoSiteOptions } from '@/lib/operations-demo';
 import { documentLineTotal, formatEuro } from '@/lib/operation-documents';
-import { amount, duplicateEstimateCodes, itemBilling, matchEstimateRate, priceKindLabels, priceKinds, pricingAction, quoteLineSchema, quoteLineTextLimits,
-  quoteLineTextSchema, rateSchema, reviseQuoteLineText, sourceAmountDisagrees,
+import { createEstimateMatcher, itemBilling, priceKindLabels, priceKinds, pricingAction, quoteLineTextLimits,
+  quoteLineTextSchema, rateSchema, reviseQuoteLineText,
   type EstimateQuote, type EstimateRate, type QuoteInput, type QuoteLine, type QuoteLineText, type QuoteSummary } from '@/lib/estimate-pricing';
+import { createEstimateReviewer, type DraftItem } from '@/lib/estimate-review';
 import type { ImportedItem } from '@/lib/estimate-import';
 import { italianRegions, type ItalianRegion } from '@/lib/italian-regions';
 import { regionalPriceDecimal, type RegionalCatalogEntry } from '@/lib/regional-pricing';
@@ -31,15 +32,11 @@ import { demoTrashKey, isDemoTombstoned } from '@/lib/trash-storage';
 import styles from './estimate-pricing.module.css';
 
 type PricingAction = z.infer<typeof pricingAction>;
-type DraftItem = ImportedItem & Pick<QuoteLine, 'sourceTitle' | 'sourceDescription' | 'regionalReference'> & {
-  selected: boolean; manualPrice: string | null; saved?: boolean; sourceChecked?: boolean;
-};
 type Draft = { id: string; title: string; site: string; clientFilter?: string; siteDetails?: SitePrefill; createdSite?: string; importIssue?: string;
   regionalRegion?: ItalianRegion | null; regionalEdition?: string;
   fileName: string; originalFile?: File; documentExtraction?: DocumentExtraction; items: DraftItem[]; warnings: string[]; warningsReviewed: boolean };
-type ReviewRow = { item: DraftItem; price: string; index: number; reason: string; line: QuoteLine | null; total: bigint | null;
-  sourceMismatch: boolean; appliedRate: EstimateRate | null; companyRate: EstimateRate | null; repeatedCode: boolean };
 const rowsPerPage = 12;
+const emptyItems: DraftItem[] = [];
 const discardDraftMessage = 'Il preventivo contiene modifiche non salvate. Vuoi abbandonarle?';
 
 function quoteTotal(line: QuoteLine) {
@@ -66,10 +63,12 @@ const demonstration: ImportedItem = {
   description: 'Montaggio ponteggio con un mese di noleggio incluso.', unit: 'm²', quantity: '1900', sourcePrice: '19', sourceTotal: '36100',
 };
 
-export function EstimatePricing({ identity, initial, sites, clients, today, requestedSite, requestedQuote, requestedPdf }: {
+export function EstimatePricing({ identity, initial, sites, clients, today, indexedPricing, requestedSite, requestedQuote, requestedPdf }: {
   identity: Identity; initial: { rates: EstimateRate[]; quotes: QuoteSummary[] }; sites: SiteOption[];
-  clients: Client[]; today: string; requestedSite?: string; requestedQuote?: string; requestedPdf?: string;
+  clients: Client[]; today: string; indexedPricing: boolean; requestedSite?: string; requestedQuote?: string; requestedPdf?: string;
 }) {
+  const [interactive, setInteractive] = useState(false);
+  useEffect(() => setInteractive(true), []);
   const [rates, setRates] = useState(initial.rates);
   const [quotes, setQuotes] = useState(initial.quotes);
   const [quotesReady, setQuotesReady] = useState(!identity.demo);
@@ -103,7 +102,8 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
   const stableSite = availableSites.find(site => site.id === requestedSite)?.id ?? '';
   const draftSite = availableSites.find(site => site.id === draft?.site);
   const regionalRegion = draft?.regionalRegion === undefined ? draftSite?.region_code ?? null : draft.regionalRegion;
-  const regional = useRegionalEstimate(identity, regionalRegion, draft?.regionalEdition, draft?.items ?? []);
+  const items = draft?.items ?? emptyItems;
+  const regional = useRegionalEstimate(identity, regionalRegion, draft?.regionalEdition, items);
   const regionalCatalogName = regional.catalog && italianRegions[regional.catalog.region_code];
   const selectedClient = draft?.clientFilter ?? draftSite?.client_id ?? '';
   const sitesForClient = draft?.clientFilter
@@ -186,39 +186,17 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
     };
   }, [dirty]);
 
-  const review = useMemo(() => {
-    const items = draft?.items ?? [];
-    const duplicates = duplicateEstimateCodes(items);
-    return items.map<ReviewRow>((item, index) => {
-      const match = matchEstimateRate(item, rates, duplicates);
-      const appliedRate = item.manualPrice === null ? match.rate : null;
-      const price = item.manualPrice ?? appliedRate?.price ?? '';
-      const result = quoteLineSchema.safeParse({
-        ...item, price, title: item.title.slice(0, quoteLineTextLimits.title), description: item.description.slice(0, quoteLineTextLimits.description),
-        sourceTitle: item.sourceTitle?.slice(0, quoteLineTextLimits.title),
-        sourceDescription: item.sourceDescription?.slice(0, quoteLineTextLimits.description),
-        sourcePrice: amount(3).safeParse(item.sourcePrice).success ? item.sourcePrice : '',
-        sourceTotal: amount(3).safeParse(item.sourceTotal).success ? item.sourceTotal : '',
-      });
-      const sourceMismatch = !item.sourceChecked && sourceAmountDisagrees(item);
-      const reason = sourceMismatch ? 'Quantità e importo del PDF da verificare'
-        : !item.unit.trim() ? 'Unità da verificare'
-        : !amount(3, true).safeParse(item.quantity).success ? 'Quantità da verificare'
-        : item.manualPrice !== null && !result.success ? 'Prezzo da verificare'
-        : item.regionalReference ? `Prezzo ${italianRegions[item.regionalReference.region_code]} confermato`
-        : item.saved ? 'Prezzo salvato' : item.manualPrice !== null ? 'Prezzo manuale' : match.reason;
-      const line = result.success && !sourceMismatch ? result.data : null;
-      const code = item.code.toUpperCase().replace(/\s+/g, '').replace(/\.+$/, '');
-      return { item, index, price, reason, sourceMismatch, appliedRate, companyRate: match.rate, repeatedCode: duplicates.has(code),
-        line, total: line ? quoteTotal(line) : null };
-    });
-  }, [draft, rates]);
-
-  const included = review.filter(row => row.item.selected);
-  const appliedRates = included.filter(row => row.appliedRate).length;
-  const pending = included.filter(row => !row.line);
-  const lines = included.flatMap(row => row.line ?? []);
-  const total = included.reduce((sum, row) => sum + (row.total ?? 0n), 0n);
+  const reviewItems = useMemo(() => createEstimateReviewer(createEstimateMatcher(rates, indexedPricing), indexedPricing), [rates, indexedPricing]);
+  const review = useMemo(() => reviewItems(items), [items, reviewItems]);
+  const { included, appliedRates, pending, lines, total } = useMemo(() => {
+    const included = review.filter(row => row.item.selected);
+    return {
+      included, appliedRates: included.filter(row => row.appliedRate).length,
+      pending: included.filter(row => !row.line),
+      lines: included.flatMap(row => row.line ?? []),
+      total: included.reduce((sum, row) => sum + (row.total ?? 0n), 0n),
+    };
+  }, [review]);
   // Leave a resolved row in view while its inputs still have focus. Removing it
   // after the first valid digit interrupts typing and can change the final price.
   const filtered = draftFilter === 'all' ? review : review.filter(row =>
@@ -303,10 +281,10 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
     });
   }
 
-  function openRate(rate: EstimateRate, trigger: HTMLElement) {
+  const openRate = useCallback((rate: EstimateRate, trigger: HTMLElement) => {
     focusBack.current = trigger;
     setRateEditor(rate);
-  }
+  }, []);
   function closeRate() {
     setRateEditor(null);
     requestAnimationFrame(() => focusBack.current?.isConnected && focusBack.current.focus());
@@ -447,8 +425,10 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
       unit: item.unit, kind, months: kind === 'rental' ? scope.months : null };
   }
 
+  const operationReady = interactive && !busy && !archive.saving
+    && (!requestedQuote || draft?.id === requestedQuote) && (!requestedPdf || archive.state === 'ready');
   return <>
-    <div className={styles.screen}>
+    <div className={styles.screen} data-performance-ready={operationReady ? 'preventivi-computo' : undefined}>
       <Link className="button text-button back-link" href={orgLink('/gestione/computi-metrici' + (stableSite ? '?cantiere=' + stableSite : ''), identity)}>
         <ArrowLeft size={16}/> Computi metrici
       </Link>
@@ -468,17 +448,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
       {error && <p role="alert" className="form-error">{error}</p>}
       <EstimatePdfArchive identity={identity} archive={archive} sites={availableSites}
         requestedPdf={requestedSite && !stableSite ? undefined : requestedPdf}/>
-      <details className={`panel ${styles.details}`}>
-        <summary><ClipboardList size={18}/> Listino aziendale <span>{rates.length} prezzi</span></summary>
-        <div className={styles.panelContent}>
-          <p>All’importazione il listino compila il prezzo delle voci compatibili per codice o testo, unità e durata del noleggio.</p>
-          <button className="button secondary" onClick={event => openRate(newRate(), event.currentTarget)}><Plus size={17}/> Aggiungi prezzo</button>
-          {listino.length > 0 && <ul className={styles.entries}>{listino.map(rate =>
-            <li key={rate.id}><div><strong>{rate.label}</strong><small>{[rate.code, rate.phrase, priceKindLabels[rate.kind], rate.months ? rate.months + (rate.months === 1 ? ' mese' : ' mesi') : ''].filter(Boolean).join(' · ')}</small></div>
-              <b>{euroOrDash(rate.price)} / {rate.unit}</b>
-              <button className="button text-button" aria-label={'Modifica prezzo ' + rate.label} onClick={event => openRate(rate, event.currentTarget)}><Pencil size={15}/><span>Modifica</span></button></li>)}</ul>}
-        </div>
-      </details>
+      <CompanyPriceList listino={listino} openRate={openRate}/>
       {quotes.length > 0 && <details className={`panel ${styles.details}`}><summary ref={savedQuotesHeading}><Save size={18}/> Preventivi salvati <span>{quotes.length}</span></summary>
         <ul className={styles.entries} role="list">{quotes.slice((visibleSavedPage - 1) * rowsPerPage, visibleSavedPage * rowsPerPage).map(quote => {
           const disabled = busy || archive.saving;
@@ -653,7 +623,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
       }}/>}
       {regionalRow && regional.catalog && <RegionalEstimateDrawer identity={identity} catalog={regional.catalog} item={regionalRow.item}
         suggestion={regionalRow.repeatedCode ? null : regional.suggestion(regionalRow.item)}
-        companyPrice={regionalRow.companyRate?.price ?? ''} currentPrice={regionalRow.price}
+        companyPrice={regionalRow.match.rate?.price ?? ''} currentPrice={regionalRow.price}
         onApply={applyRegional} onClose={closeRegional}/>}
       {rateEditor && <RateEditor key={rateEditor.id} rate={rateEditor} existing={rates.some(rate => rate.id === rateEditor.id)} onClose={closeRate}
         onSave={saveRate} onRemove={removeRate}/>}
@@ -662,6 +632,22 @@ export function EstimatePricing({ identity, initial, sites, clients, today, requ
     {trash.feedback}
   </>;
 }
+
+const CompanyPriceList = memo(function CompanyPriceList({ listino, openRate }: {
+  listino: EstimateRate[]; openRate: (rate: EstimateRate, trigger: HTMLElement) => void;
+}) {
+  return <details className={`panel ${styles.details}`}>
+    <summary><ClipboardList size={18}/> Listino aziendale <span>{listino.length} prezzi</span></summary>
+    <div className={styles.panelContent}>
+      <p>All’importazione il listino compila il prezzo delle voci compatibili per codice o testo, unità e durata del noleggio.</p>
+      <button className="button secondary" onClick={event => openRate(newRate(), event.currentTarget)}><Plus size={17}/> Aggiungi prezzo</button>
+      {listino.length > 0 && <ul className={styles.entries}>{listino.map(rate =>
+        <li key={rate.id}><div><strong>{rate.label}</strong><small>{[rate.code, rate.phrase, priceKindLabels[rate.kind], rate.months ? rate.months + (rate.months === 1 ? ' mese' : ' mesi') : ''].filter(Boolean).join(' · ')}</small></div>
+          <b>{euroOrDash(rate.price)} / {rate.unit}</b>
+          <button className="button text-button" aria-label={'Modifica prezzo ' + rate.label} onClick={event => openRate(rate, event.currentTarget)}><Pencil size={15}/><span>Modifica</span></button></li>)}</ul>}
+    </div>
+  </details>;
+});
 
 function PdfImportPanel({ busy, replacing, onFile, onError }: {
   busy: boolean; replacing: boolean; onFile: (file: File) => void; onError: (message: string) => void;
@@ -811,9 +797,17 @@ function PrintQuote({ draft, site, org, lines, total }: { draft: Draft; site: Si
     <header><p>{org}</p><h1>{draft.title}</h1><p>{site.name} · {site.city}{site.client && ' · ' + site.client}</p>
       <small>Computo di partenza {draft.fileName}</small></header>
     <table><thead><tr><th>Voce</th><th>Descrizione</th><th>U.M.</th><th>Quantità</th><th>Prezzo</th><th>Importo</th></tr></thead>
-      <tbody>{lines.map((line, index) => <tr key={index}><td>{line.reference}{line.code && <small>{line.code}</small>}</td>
-        <td><b>{line.title}</b>{line.description && line.description !== line.title && <small className={styles.printDescription}>{line.description}</small>}</td><td>{line.unit}</td>
-        <td>{line.quantity.replace('.', ',')}</td><td>{euroOrDash(line.price)}</td><td>{formatEuro(quoteTotal(line)!)}</td></tr>)}</tbody></table>
+      <PrintLines lines={lines}/></table>
     <p className={styles.printTotal}><b>Totale lavori {formatEuro(total)}</b> · IVA esclusa</p>
   </section>;
 }
+
+const PrintLines = memo(function PrintLines({ lines }: { lines: QuoteLine[] }) {
+  return <tbody>{lines.map((line, index) => <PrintLine key={index} line={line}/>)}</tbody>;
+});
+
+const PrintLine = memo(function PrintLine({ line }: { line: QuoteLine }) {
+  return <tr><td>{line.reference}{line.code && <small>{line.code}</small>}</td>
+    <td><b>{line.title}</b>{line.description && line.description !== line.title && <small className={styles.printDescription}>{line.description}</small>}</td><td>{line.unit}</td>
+    <td>{line.quantity.replace('.', ',')}</td><td>{euroOrDash(line.price)}</td><td>{formatEuro(quoteTotal(line)!)}</td></tr>;
+});

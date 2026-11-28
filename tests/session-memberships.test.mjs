@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServerClient } from '@supabase/ssr';
-import { readSessionMemberships, sessionRequestHeaders, sessionSubjectHeader } from '../lib/session-memberships.ts';
+import { readSessionMemberships, selectSessionOrganization, sessionRequestHeaders, sessionSubjectHeader } from '../lib/session-memberships.ts';
 
 const first = '00000000-0000-4000-8000-000000000001';
 const second = '00000000-0000-4000-8000-000000000002';
@@ -9,6 +9,19 @@ const authenticated = id => ({ data: { user: { id } }, error: null });
 const member = id => ({ role: 'admin', organizations: { id, name: 'Azienda' } });
 const successful = rows => ({ data: rows, error: null });
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('Solo i collegamenti senza azienda utilizzano la prima membership attiva', () => {
+  const a = { id: first, name: 'A', role: 'admin' };
+  const b = { id: 'abcdef00-0000-4000-8000-000000000002', name: 'B', role: 'coordinator' };
+  assert.equal(selectSessionOrganization([a,b], undefined), a);
+  assert.equal(selectSessionOrganization([a,b], null), a);
+  assert.equal(selectSessionOrganization([a,b], b.id.toUpperCase()), b);
+  for (const requested of [b.id, '', 'non-valida', [first,b.id], [first]]) {
+    assert.equal(selectSessionOrganization([a], requested), undefined);
+  }
+  assert.equal(selectSessionOrganization([], null), undefined);
+  assert.equal(selectSessionOrganization([], first), undefined);
+});
 
 function mockDb(getUser, load, claim = () => ({ error: null })) {
   return {

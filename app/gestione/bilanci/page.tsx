@@ -6,7 +6,7 @@ import { BusinessReportSection } from '@/components/business-report-section';
 import { FinanceLedger } from '@/components/finance-ledger';
 import { Shell } from '@/components/shell';
 import styles from '@/components/report-workspace.module.css';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { financeSamples } from '@/lib/finance';
 import { isFinanceMigrationMissing, readFinance } from '@/lib/finance-backend';
@@ -14,7 +14,7 @@ import { operationSites } from '@/lib/operations-backend';
 import { demoSiteOptions } from '@/lib/operations-demo';
 
 type BilanciProps = {
-  searchParams: Promise<{ azienda?: string; vista?: string; dal?: string; al?: string; cantiere?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; vista?: string; dal?: string; al?: string; cantiere?: string }>;
 };
 
 export async function generateMetadata({ searchParams }: BilanciProps): Promise<Metadata> {
@@ -24,7 +24,7 @@ export async function generateMetadata({ searchParams }: BilanciProps): Promise<
 
 export default async function Bilanci({ searchParams }: BilanciProps) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await session(typeof query.azienda === 'string' ? query.azienda : null);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const statement = query.vista === 'estratti';

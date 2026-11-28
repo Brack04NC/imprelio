@@ -6,7 +6,7 @@ import { DocumentPreviewError, renderDocumentSharePreview } from '../lib/documen
 const sourceMarker = 'IMPRELIO-ORIGINALE-INTERNO-TEST';
 const watermark = 'Condiviso con Alice Rossi - Prova';
 
-function makePdf() {
+function makePdf(padding = 0) {
   const stream = color => {
     const drawing = `${color} rg\n0 0 480 320 re f\n`;
     return `<< /Length ${Buffer.byteLength(drawing)} >>\nstream\n${drawing}endstream`;
@@ -20,6 +20,7 @@ function makePdf() {
     stream('0.12 0.12 0.85'),
     `<< /Title (${sourceMarker}) >>`,
   ];
+  if (padding) objects.push(`<< /Length ${padding} >>\nstream\n${'X'.repeat(padding)}\nendstream`);
   let source = '%PDF-1.4\n';
   const offsets = objects.map((object, index) => {
     const offset = Buffer.byteLength(source);
@@ -93,4 +94,28 @@ test('Un originale illeggibile produce un errore di anteprima', async () => {
     const file = { bytes: new TextEncoder().encode('File di prova non valido'), mime_type, watermark };
     await assert.rejects(renderDocumentSharePreview(file, 1), previewError(422));
   }
+});
+
+test('Una nuova istanza legge solo le parti necessarie per renderizzare una pagina di un PDF grande', async t => {
+  const pdf = makePdf(25 * 1024 * 1024 - 8000);
+  let transferred = 0;
+  const file = { size: pdf.length, mime_type: 'application/pdf', watermark, readRange: async (start, end) => {
+    assert.ok(start >= 0 && end <= pdf.length);
+    transferred += end - start;
+    return pdf.subarray(start, end);
+  } };
+  const first = await renderDocumentSharePreview(file, 1, AbortSignal.timeout(30_000));
+  const result = await readPreview(first);
+  assert.ok(averageRedMinusBlue(result.data) > 80);
+  t.diagnostic(`PDF ${pdf.length} byte, lettura a freddo ${transferred} byte`);
+  assert.ok(transferred < 2 * 1024 * 1024, `Storage ha trasmesso ${transferred} byte`);
+});
+
+test('Un intervallo Storage non disponibile interrompe la resa del PDF', { timeout: 30_000 }, async () => {
+  const pdf = makePdf(1024 * 1024);
+  const file = { mime_type: 'application/pdf', watermark, size: pdf.length, readRange: async (start, end) => {
+    if (start) throw new Error('Storage temporaneamente indisponibile');
+    return pdf.subarray(start, end);
+  } };
+  await assert.rejects(renderDocumentSharePreview(file, 1), previewError(503));
 });

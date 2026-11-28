@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       return json({ error: 'Il backup è riservato agli amministratori dell’azienda.' }, 403);
     }
     if (!source || !id) {
-      const snapshot = await readCloudBackup(db, azienda);
+      const snapshot = await readCloudBackup(db, azienda, request.signal);
       return new Response(streamBackupSnapshot(snapshot), { headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' } });
     }
 

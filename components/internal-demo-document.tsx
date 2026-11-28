@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { SharedDocument, SharedDocumentActions, SharedDocumentMessage, type SharedDocumentFile } from './shared-document';
 import type { Identity } from '@/lib/domain';
 import type { InternalDocument } from '@/lib/document-share';
-import { listDocuments, readDemoDocument } from '@/lib/document-intake-client';
+import { documentDetails, readDemoDocument } from '@/lib/document-intake-client';
 
 export function InternalDemoDocument({ identity, target }: { identity: Identity; target: InternalDocument }) {
   const [result, setResult] = useState<{ file: SharedDocumentFile; href: string } | 'missing' | null>(null);
@@ -14,9 +14,7 @@ export function InternalDemoDocument({ identity, target }: { identity: Identity;
     let href: string | undefined;
     async function load() {
       try {
-        const entries = await listDocuments(identity, controller.signal);
-        const file = entries.find(row => row.source === target.fonte && row.id === target.id);
-        if (!file) throw new Error('Documento non disponibile.');
+        const file = await documentDetails(identity, { source: target.fonte, id: target.id }, controller.signal);
         const blob = await readDemoDocument(file);
         if (controller.signal.aborted) return;
         href = URL.createObjectURL(blob);

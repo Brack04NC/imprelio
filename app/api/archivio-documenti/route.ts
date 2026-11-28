@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { session } from '@/lib/backend';
-import { documentExtractionSchema, documentKindSchema, documentMaxBytes, documentMimeSchema } from '@/lib/document-intake';
-import { attachEstimateDocument, documentIntakeFailure, finishDocument, listDocuments, openDocument, prepareDocument } from '@/lib/document-intake-backend';
+import { documentExtractionSchema, documentKindSchema, documentMaxBytes, documentMimeSchema, paginateDocuments } from '@/lib/document-intake';
+import { attachEstimateDocument, documentIntakeFailure, finishDocument, listDocuments, openDocument, prepareDocument, readArchiveSites, readDocumentDetails, readDocumentPage } from '@/lib/document-intake-backend';
+
+import { performanceEnabled } from '@/lib/performance-rollout';
 
 const identifier = z.uuid().transform(id => id.toLowerCase());
 const source = z.enum(['intake', 'estimate-pdf']);
@@ -31,12 +33,31 @@ export async function GET(request: NextRequest) {
   const id = identifier.optional().safeParse(params.get('id') ?? undefined);
   const bucket = source.optional().safeParse(params.get('source') ?? undefined);
   if (!org.success || !id.success || !bucket.success || Boolean(id.data) !== Boolean(bucket.data)) return invalid();
+  const view = params.get('view');
+  if (view && !['detail', 'page', 'sites'].includes(view)) return invalid();
+  if ((view === 'detail' && !id.data) || ((view === 'page' || view === 'sites') && id.data)) return invalid();
   try {
     const { db, identity } = await session(org.data);
     if (!db || identity?.org.id !== org.data) return forbidden();
     if (id.data && bucket.data) {
+      if (view === 'detail') return json({ entry: await readDocumentDetails(db, org.data, id.data, bucket.data) });
       const url = await openDocument(db, org.data, id.data, bucket.data);
       return NextResponse.redirect(url, { status: 302, headers: { ...headers, 'Referrer-Policy': 'no-referrer' } });
+    }
+    if (view === 'sites') return json({ sites: await readArchiveSites(db, org.data) });
+    if (view === 'page') {
+      const page = z.coerce.number().int().min(1).max(2147483647).safeParse(params.get('page') ?? '1');
+      const kind = z.union([z.literal(''), documentKindSchema]).safeParse(params.get('kind') ?? '');
+      const search = (params.get('q') ?? '').trim();
+      if (!page.success || !kind.success || search.length > 250) return invalid();
+      if (performanceEnabled('archivio', org.data)) {
+        try { return json(await readDocumentPage(db, org.data, search, kind.data, page.data)); }
+        catch (error) {
+          if (!['PGRST202', '42883'].includes((error as { code?: string }).code ?? '')) throw error;
+        }
+      }
+      const [entries, sites] = await Promise.all([listDocuments(db, org.data), readArchiveSites(db, org.data)]);
+      return json(paginateDocuments(entries, sites, search, kind.data, page.data));
     }
     return json({ entries: await listDocuments(db, org.data) });
   } catch (error) { return handleError(error); }

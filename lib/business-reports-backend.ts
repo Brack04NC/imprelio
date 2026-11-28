@@ -1,6 +1,7 @@
 import 'server-only';
 import type { database } from './backend';
-import type { ReportData, ReportFilters } from './business-reports';
+import { decodeReportInvoice, type InvoiceBucket, type InvoiceWire, type ReportData, type ReportFilters } from './business-reports';
+import { performanceEnabled } from './performance-rollout';
 import { romeDate } from './domain';
 import type { QuoteSummary } from './estimate-pricing';
 import type { OperationKind, OperationRecord } from './operation-types';
@@ -78,18 +79,49 @@ async function readQuotes(db: Database, org: string, filters: ReportFilters) {
   }
 }
 
-export async function readBusinessReportData(db: Database, org: string, filters: ReportFilters): Promise<ReportData> {
+function invoiceSnapshot(db: Database, org: string, filters: ReportFilters, asOf: string,
+  scope: 'open' | 'issued' | 'settled', offset: number, size: number, revision: string | null) {
+  return db.rpc('imprelio_invoice_report_snapshot', {
+    org, date_from: filters.from, date_to: filters.to, target_site: filters.site || null, as_of: asOf,
+    scope, page_offset: offset, page_size: size, expected_revision: revision,
+  });
+}
+
+export async function readInvoicePage(db: Database, org: string, filters: ReportFilters, asOf: string,
+  scope: 'issued' | 'settled', offset: number, size: number, revision: string) {
+  const { data, error } = await invoiceSnapshot(db, org, filters, asOf, scope, offset, size, revision);
+  if (error) throw error;
+  return data as InvoiceWire[];
+}
+
+async function readFinancialData(db: Database, org: string, filters: ReportFilters, today: string, includePreview: boolean):
+Promise<{ records: OperationRecord[]; financialPage?: ReportData['financialPage'] }> {
+  if (performanceEnabled('statistiche', org)) {
+    const { data, error } = await invoiceSnapshot(db, org, filters, today, 'open', 0, includePreview ? 12 : 0, null);
+    if (!error) {
+      const snapshot = data as { revision: string; buckets: InvoiceBucket[]; invoices: InvoiceWire[] };
+      return { records: [], financialPage: {
+        revision: snapshot.revision, asOf: today, buckets: snapshot.buckets, invoices: snapshot.invoices.map(decodeReportInvoice),
+      } };
+    }
+    if (!isBusinessReportMigrationMissing(error)) throw error;
+  }
+  return { records: await readRecords(db, org, ['invoice'], filters.site) };
+}
+
+export async function readBusinessReportData(db: Database, org: string, filters: ReportFilters, today = romeDate(),
+  { preview = true, activity = true }: { preview?: boolean; activity?: boolean } = {}): Promise<ReportData> {
   const [sites, jobs, current, invoices, documents, quotes, assignments] = await Promise.all([
     readSites(db, org),
     readJobs(db, org, filters),
-    readRecords(db, org, currentKinds),
-    readRecords(db, org, ['invoice'], filters.site),
-    readRecords(db, org, documentKinds, filters.site, filters),
-    readQuotes(db, org, filters),
-    readVehicleAssignments(db, org).catch(error => {
+    activity ? readRecords(db, org, currentKinds) : [],
+    readFinancialData(db, org, filters, today, preview),
+    activity ? readRecords(db, org, documentKinds, filters.site, filters) : [],
+    activity ? readQuotes(db, org, filters) : [],
+    activity ? readVehicleAssignments(db, org).catch(error => {
       if (isVehicleAssignmentsMigrationMissing(error)) return null;
       throw error;
-    }),
+    }) : null,
   ]);
-  return { sites, jobs, records: [...current, ...invoices, ...documents], quotes, assignments };
+  return { sites, jobs, records: [...current, ...invoices.records, ...documents], financialPage: invoices.financialPage, quotes, assignments };
 }

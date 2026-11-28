@@ -30,7 +30,7 @@ const sections = [
 export type SettingsSection = typeof sections[number]['id'];
 
 export function SettingsPage({ identity, selected }: { identity: Identity; selected: SettingsSection }) {
-  return <div className={styles.workspace}>
+  return <div className={styles.workspace} data-performance-ready={selected === 'aspetto' ? 'impostazioni' : undefined}>
     <header className="page-header"><div><h1>Impostazioni</h1><p>{identity.org.name}</p></div></header>
     <nav className={styles.sections} aria-label="Sezioni impostazioni">
       {sections.filter(item => !('admin' in item) || identity.org.role === 'admin').map(({ id, label, icon: Icon }) =>

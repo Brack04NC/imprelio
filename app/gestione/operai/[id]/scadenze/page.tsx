@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { WorkerDeadlines } from '@/components/worker-deadlines';
 import styles from '@/components/worker-deadlines.module.css';
 import { Shell } from '@/components/shell';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { isWorkerDeadlinesMigrationMissing, readDeadlineWorker, readWorkerDeadlines } from '@/lib/worker-deadlines-backend';
 import { sampleDeadlineWorker, workerDeadlineSamples } from '@/lib/worker-deadlines-demo';
@@ -13,13 +13,13 @@ import { sampleDeadlineWorker, workerDeadlineSamples } from '@/lib/worker-deadli
 export const metadata: Metadata = { title: 'Scadenze operaio' };
 
 export default async function ScadenzeOperaio({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ azienda?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ azienda?: string | string[] }>;
 }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const validId = z.uuid().safeParse(id);
   if (!validId.success) notFound();
   const workerId = validId.data.toLowerCase();
-  const { db, identity, signedIn } = await session(typeof query.azienda === 'string' ? query.azienda : null);
+  const { db, identity, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const worker = db ? await readDeadlineWorker(db, identity.org.id, workerId)

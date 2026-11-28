@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Search } from 'lucide-react';
 import { Drawer } from './editor';
 import { formatDate, romeDate, type Identity } from '@/lib/domain';
@@ -62,8 +62,11 @@ export function useRegionalEstimate(identity: Identity, region: ItalianRegion | 
   const catalog = active.catalog?.region_code === region && (!requestedEdition || active.catalog.id === requestedEdition)
     ? active.catalog : null;
   const catalogId = catalog?.id;
-  const codeKey = JSON.stringify([...new Set(rows.map(row => regionalCodeKey(row.code))
-    .filter(code => regionalCatalogEntrySchema.shape.code.safeParse(code).success))]);
+  const inputCodes = useMemo(() => JSON.stringify([...new Set(rows.map(row => row.code))]), [rows]);
+  const codeKey = useMemo(() => {
+    const codes: string[] = JSON.parse(inputCodes);
+    return JSON.stringify([...new Set(codes.map(regionalCodeKey).filter(code => regionalCatalogEntrySchema.shape.code.safeParse(code).success))]);
+  }, [inputCodes]);
   const lookupKey = JSON.stringify([org, catalogId, codeKey]);
   useEffect(() => {
     const codes: string[] = JSON.parse(codeKey);
@@ -75,13 +78,21 @@ export function useRegionalEstimate(identity: Identity, region: ItalianRegion | 
     return () => controller.abort();
   }, [identity.demo, org, requestedRegion, catalogId, codeKey, lookupKey]);
   const activeLookup = lookup?.key === lookupKey ? lookup : null;
-  const matches = identity.demo ? demoEntries : activeLookup?.entries ?? [];
+  const matches = identity.demo ? demoEntries : activeLookup?.entries;
+  const byCode = useMemo(() => {
+    const index = new Map<string, RegionalCatalogEntry | null>();
+    for (const entry of matches ?? []) {
+      const code = regionalCodeKey(entry.code);
+      index.set(code, index.has(code) ? null : entry);
+    }
+    return index;
+  }, [matches]);
 
   function suggestion(item: ImportedItem) {
     if (!catalog) return null;
     const code = regionalCodeKey(item.code);
-    const exact = matches.filter(entry => regionalCodeKey(entry.code) === code);
-    return exact.length === 1 && compareRegionalWork(item, exact[0]).certainty === 'same' ? exact[0] : null;
+    const entry = byCode.get(code);
+    return entry && compareRegionalWork(item, entry).certainty === 'same' ? entry : null;
   }
   return { enabled, catalogs, catalog, suggestion, loading, lookupError: activeLookup?.failed ?? false };
 }

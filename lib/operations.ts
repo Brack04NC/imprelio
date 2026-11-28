@@ -19,6 +19,7 @@ const rawWrite = z.object({
   status: z.string().max(64).optional(),
   site_id: z.uuid().nullable().optional(),
   record_date: z.iso.date().nullable().optional(),
+  expected_updated_at: z.iso.datetime({ offset: true }).nullable().optional(),
   fields: values.optional(),
   lines: z.array(values).max(100).optional(),
 });
@@ -62,7 +63,7 @@ function cleanValues(fields: Field[], values: Values = {}): Values {
 export function validateOperation(input: unknown): OperationWrite {
   const result = rawWrite.safeParse(input);
   if (!result.success) throw new Error('Controlla i dati della scheda prima di salvare.');
-  const { action, id, kind, title, site_id = null, record_date = null, status, fields, lines } = result.data;
+  const { action, id, kind, title, site_id = null, record_date = null, expected_updated_at = null, status, fields, lines } = result.data;
   if (action !== 'save') return { action, id, kind };
   const definition = operationDefinition(kind);
   if (!title) throw new Error(`Compila il campo “${definition.titleLabel}”.`);
@@ -77,6 +78,6 @@ export function validateOperation(input: unknown): OperationWrite {
     catch (error) { throw new Error(`Riga ${index + 1}. ${error instanceof Error ? error.message : 'Controlla i dati.'}`); }
   }) : [];
   if (cleanLines.length < (definition.minLines ?? 0)) throw new Error('Aggiungi almeno una riga.');
-  return { action, id, kind, title, site_id: definition.site === 'none' ? null : site_id,
+  return { action, id, kind, title, expected_updated_at, site_id: definition.site === 'none' ? null : site_id,
     record_date: definition.dateLabel ? record_date : null, status, fields: cleanFields, lines: cleanLines };
 }

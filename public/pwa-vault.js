@@ -1,4 +1,5 @@
-const version = 1;
+const version = 1; // IndexedDB layout; both snapshot formats use these stores.
+export const incrementalFormat = 2;
 const databaseName = 'imprelio-offline';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -66,14 +67,28 @@ const readVault = id => transaction(['vaults'], 'readonly', tx => result(tx.obje
 const readAllVaults = () => transaction(['vaults'], 'readonly', tx => result(tx.objectStore('vaults').getAll()));
 
 export async function listVaults() {
-  return (await readAllVaults()).map(vault => vault.metadata);
+  return (await readAllVaults()).map(vault => vault.blocked ? { ...vault.metadata, blocked: true } : vault.metadata);
 }
 
-export async function deleteVault(id) {
+// Withdrawn catalogues lock the entire old generation immediately. Authorized, unchanged
+// editions can still be re-encrypted during an online refresh with the user's passphrase.
+export async function blockVault(id, updatedAt) {
+  const blocked = await transaction(['vaults', 'control'], 'readwrite', async tx => {
+    const store = tx.objectStore('vaults');
+    const vault = await result(store.get(id));
+    if (!vault || vault.blocked || vault.metadata.updatedAt !== updatedAt) return false;
+    store.put({ ...vault, blocked: true });
+    tx.objectStore('control').put(crypto.randomUUID(), 'epoch');
+    return true;
+  });
+  if (blocked) changed(id);
+}
+
+export async function deleteVault(id, updatedAt) {
   await transaction(['vaults', 'pages', 'control'], 'readwrite', async tx => {
     const store = tx.objectStore('vaults');
     const vault = await result(store.get(id));
-    if (!vault) return;
+    if (!vault || (updatedAt && vault.metadata.updatedAt !== updatedAt)) return;
     tx.objectStore('control').put(crypto.randomUUID(), 'epoch');
     tx.objectStore('pages').delete(range(vault.generation));
     store.delete(id);
@@ -116,7 +131,7 @@ async function unseal(key, value, additionalData) {
 
 export async function openVault(id, secret) {
   const vault = await readVault(id);
-  if (!vault || vault.metadata.schema !== version || !checkTime(vault.metadata)) {
+  if (!vault || vault.blocked || ![1, 2].includes(vault.metadata.schema) || !checkTime(vault.metadata)) {
     throw new Error('La copia è scaduta o non è più disponibile. Accedi online per aggiornarla.');
   }
   let key = await derive(secret, vault.salt);
@@ -126,7 +141,7 @@ export async function openVault(id, secret) {
     metadata: vault.metadata,
     async readAll(dataset) {
       const stillPresent = await readVault(id);
-      if (!key || !checkTime(vault.metadata) || stillPresent?.generation !== vault.generation) {
+      if (!key || !checkTime(vault.metadata) || stillPresent?.generation !== vault.generation || stillPresent.blocked) {
         throw new Error('La copia è stata bloccata. Aprila di nuovo.');
       }
       const pages = await transaction(['pages'], 'readonly', tx => result(tx.objectStore('pages').getAll(range(vault.generation, dataset))));
@@ -136,18 +151,34 @@ export async function openVault(id, secret) {
         const values = await unseal(key, page, associated(vault.metadata, vault.generation, dataset, page.number));
         for (const value of values) rows.push(value);
       }
+      const current = await readVault(id);
+      if (!key || !checkTime(vault.metadata) || current?.generation !== vault.generation || current.blocked) {
+        throw new Error('La copia è stata bloccata. Aprila di nuovo.');
+      }
       return rows;
     },
     close() { key = null; },
   };
 }
 
-export async function saveVault(metadata, secret, getPage, finalize, progress, signal) {
+export async function saveVault(metadata, secret, getPage, finalize, progress, signal, catalogs) {
   const generation = crypto.randomUUID();
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const epoch = await transaction(['control'], 'readonly', tx => result(tx.objectStore('control').get('epoch')));
+  const [epoch, original] = await transaction(['control', 'vaults'], 'readonly', tx => Promise.all([
+    result(tx.objectStore('control').get('epoch')), result(tx.objectStore('vaults').get(metadata.id)),
+  ]));
   const key = await derive(secret, salt);
-  const check = await seal(key, true, associated(metadata, generation, '', 0));
+  let previousKey;
+  let previousEditions;
+  if (catalogs && original?.metadata.schema === 2 && original.metadata.orgId === metadata.orgId
+      && original.metadata.accountId === metadata.accountId && original.metadata.scopeRevision === metadata.scopeRevision) {
+    try {
+      previousKey = await derive(secret, original.salt);
+      const header = await unseal(previousKey, original.check, associated(original.metadata, original.generation, '', 0));
+      previousEditions = header.editions;
+    } catch { /* A different passphrase or format requires a fresh download. */ }
+  }
+  const editions = {};
   let committed = false;
   let bytes = 0;
   let total = 0;
@@ -166,26 +197,66 @@ export async function saveVault(metadata, secret, getPage, finalize, progress, s
       control.put(Date.now(), 'stage:' + generation);
     });
     for (const { key: dataset } of metadata.datasets) {
-      let cursor = null;
       let number = 0;
-      do {
+      async function storePage(rows) {
         signal?.throwIfAborted();
-        const { rows, nextCursor } = await getPage(dataset, cursor);
-        if (!Array.isArray(rows) || (nextCursor !== null && (typeof nextCursor !== 'string' || nextCursor === cursor))) {
-          throw new Error('La copia ricevuta è incompleta. Riprova.');
-        }
         const page = await seal(key, rows, associated(metadata, generation, dataset, number));
-        bytes += page.cipher.byteLength;
-        total += rows.length;
         await transaction(['pages', 'control'], 'readwrite', async tx => {
           if (await result(tx.objectStore('control').get('epoch')) !== epoch) throw new Error('L’accesso è cambiato. Riprova.');
           tx.objectStore('pages').put({ generation, dataset, number, ...page });
         });
-        cursor = nextCursor;
+        bytes += page.cipher.byteLength;
+        total += rows.length;
         number++;
         progress({ bytes, total, dataset });
-      } while (cursor !== null);
+      }
+      async function download(fetchPage) {
+        let cursor = null;
+        do {
+          signal?.throwIfAborted();
+          const { rows, nextCursor } = await fetchPage(cursor);
+          if (!Array.isArray(rows) || (nextCursor !== null && (typeof nextCursor !== 'string' || nextCursor === cursor))) {
+            throw new Error('La copia ricevuta è incompleta. Riprova.');
+          }
+          await storePage(rows);
+          cursor = nextCursor;
+        } while (cursor !== null);
+      }
+      if (dataset !== 'regional_catalog_entries' || !catalogs) {
+        await download(cursor => getPage(dataset, cursor));
+        continue;
+      }
+      for (const edition of catalogs.editions) {
+        const start = number;
+        const previous = previousEditions?.[edition.id];
+        if (previous?.version === edition.version && previousKey) {
+          const initialBytes = bytes, initialTotal = total;
+          for (let i = 0; i < previous.count; i++) {
+            signal?.throwIfAborted();
+            const index = previous.start + i;
+            const old = await transaction(['pages'], 'readonly', tx =>
+              result(tx.objectStore('pages').get([original.generation, dataset, index])));
+            let rows;
+            try {
+              rows = await unseal(previousKey, old, associated(original.metadata, original.generation, dataset, index));
+            } catch {
+              // A locally damaged edition can be recovered from the current authorized server copy.
+              if (number > start) await transaction(['pages'], 'readwrite', tx => {
+                tx.objectStore('pages').delete(IDBKeyRange.bound([generation, dataset, start], [generation, dataset, number - 1]));
+              });
+              number = start;
+              bytes = initialBytes;
+              total = initialTotal;
+              break;
+            }
+            await storePage(rows);
+          }
+        }
+        if (number === start) await download(cursor => catalogs.getPage(edition, cursor));
+        editions[edition.id] = { version: edition.version, start, count: number - start };
+      }
     }
+    const check = await seal(key, catalogs ? { editions } : true, associated(metadata, generation, '', 0));
     await finalize();
     signal?.throwIfAborted();
     if (!checkTime(metadata)) throw new Error('La preparazione della copia è scaduta. Riprova.');
@@ -193,6 +264,8 @@ export async function saveVault(metadata, secret, getPage, finalize, progress, s
       const control = tx.objectStore('control');
       if (await result(control.get('epoch')) !== epoch) throw new Error('L’accesso è cambiato. Riprova.');
       const previous = await result(tx.objectStore('vaults').get(metadata.id));
+      if (previous?.generation !== original?.generation) throw new Error('La copia è stata aggiornata in un’altra finestra. Riprova.');
+      signal?.throwIfAborted();
       tx.objectStore('vaults').put({ metadata, generation, bytes, total, salt, check });
       control.delete('stage:' + generation);
       if (previous) tx.objectStore('pages').delete(range(previous.generation));

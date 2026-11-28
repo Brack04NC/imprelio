@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { session } from '@/lib/backend';
 import { attendanceOverlapError, validateAttendanceAction, validateAttendanceBatch, type AttendanceMutation, type AttendanceSave } from '@/lib/attendance';
-import { createAttendanceBatch, isAttendanceMigrationMissing, writeAttendance } from '@/lib/attendance-backend';
+import { createAttendanceBatch, isAttendanceMigrationMissing, readAttendanceDayPage, writeAttendance } from '@/lib/attendance-backend';
 import { formatDate } from '@/lib/domain';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -12,6 +12,21 @@ function failure(error: string, status: number, entry?: AttendanceSave) {
   const date = formatDate(entry.work_date, { dateStyle: 'short' });
   const slot = entry.start_time ? `${entry.start_time}–${entry.end_time}` : 'giornata intera';
   return NextResponse.json({ error: `${error} (${date}, ${slot})`, entry_id: entry.id }, { status, headers });
+}
+
+export async function GET(request: NextRequest) {
+  const org = z.uuid().safeParse(request.nextUrl.searchParams.get('azienda'));
+  const day = z.iso.date().safeParse(request.nextUrl.searchParams.get('giorno'));
+  const after = z.uuid().nullable().safeParse(request.nextUrl.searchParams.get('dopo'));
+  if (!org.success || !after.success || !day.success || day.data.startsWith('0000-')) return failure('Azienda o giorno non valido.', 400);
+  const { identity, db } = await session(org.data);
+  if (!identity || !db || identity.org.id !== org.data) return failure('Azienda non accessibile.', 403);
+  try {
+    const entries = await readAttendanceDayPage(db, org.data, day.data, after.data ?? undefined);
+    return NextResponse.json({ entries }, { headers });
+  } catch {
+    return failure('Impossibile caricare le presenze del giorno.', 500);
+  }
 }
 
 export async function POST(request: NextRequest) {

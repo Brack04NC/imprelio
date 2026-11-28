@@ -11,7 +11,7 @@ import { useRomeMinute } from './use-rome-minute';
 import { demoKey } from '@/lib/demo';
 import { demoTrashKey } from '@/lib/trash-storage';
 import type { Identity } from '@/lib/domain';
-import { demoSiteOptions, operationsKey, updateLocalOperation } from '@/lib/operations-demo';
+import { demoSiteOptions, operationsKey, saveLocalOperation } from '@/lib/operations-demo';
 import { validateOperation } from '@/lib/operations';
 import type { SiteOption } from '@/lib/operation-types';
 import { assigneeGroups, hasVehicleConflict, isSelectableAssignee, isSelectableVehicle, localVehicleAssignments, localVehicleSubjects,
@@ -280,12 +280,12 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
       if (creating) {
         if (!creating.plate.trim() && !creating.serial_number.trim()) throw new Error('Inserisci la targa o la matricola del veicolo.');
         const record = validateOperation({ action: 'save', id: creating.id, kind: 'article', title: creating.name,
-          status: 'active', site_id: null, record_date: null,
+          status: 'active', site_id: null, record_date: null, expected_updated_at: null,
           fields: { category: 'vehicles', plate: creating.plate, serial_number: creating.serial_number } });
         if (record.action !== 'save') throw new Error('Il veicolo non è valido.');
-        if (identity.demo) updateLocalOperation(today, record);
+        if (identity.demo) await saveLocalOperation(today, record);
         else await submitJson('/api/operativita', identity.org.id, record);
-        const { action: _, ...vehicle } = record;
+        const { action: _, expected_updated_at: _version, ...vehicle } = record;
         storedVehicle = true;
         setAvailableSubjects(current => [{ ...vehicle, archived: false }, ...current.filter(item => item.id !== vehicle.id)]);
         setDraft(current => current && { ...current, vehicle_id: vehicle.id, createVehicle: false, vehicleDraft: null });

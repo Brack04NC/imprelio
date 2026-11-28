@@ -16,7 +16,7 @@ export async function BusinessReportSection({ identity, db, today, mode, query }
   const filters = parseReportFilters(query, today);
   const org = identity.org.id;
   const [data, attendance] = await Promise.all([
-    db ? readBusinessReportData(db, org, filters).catch((error: unknown) => {
+    db ? readBusinessReportData(db, org, filters, today, { activity: mode === 'statistics' }).catch((error: unknown) => {
       if (isBusinessReportMigrationMissing(error)) return null;
       throw error;
     }) : demoBusinessReportData(today),

@@ -7,3 +7,16 @@
   background: #f4f7fb;
   border: 0;
 }
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  background: #f4f7fb;
+}

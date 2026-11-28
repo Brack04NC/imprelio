@@ -12,7 +12,9 @@ const nativeRequire = createRequire(import.meta.url);
 let pdfAssetRoot: string | undefined;
 let fontRegistered = false;
 
-export type DocumentPreviewFile = { bytes: Uint8Array; mime_type: DocumentMime; watermark: string };
+type OriginalBytes = { bytes: Uint8Array; mime_type: DocumentMime; watermark: string };
+type RangedPdf = { size: number; mime_type: 'application/pdf'; watermark: string; readRange: (start: number, end: number) => Promise<Uint8Array> };
+export type DocumentPreviewFile = OriginalBytes | RangedPdf;
 
 export class DocumentPreviewError extends Error {
   readonly status: 404 | 422 | 503;
@@ -48,7 +50,7 @@ function rasterSize(width: number, height: number) {
   };
 }
 
-function hasExpectedHeader({ bytes, mime_type }: DocumentPreviewFile) {
+function hasExpectedHeader({ bytes, mime_type }: OriginalBytes) {
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (mime_type === 'application/pdf') return view.subarray(0, 1024).includes('%PDF-');
   if (mime_type === 'image/jpeg') return view[0] === 0xff && view[1] === 0xd8 && view[2] === 0xff;
@@ -103,24 +105,56 @@ async function paintWatermark(source: Canvas | Image, watermark: string) {
 }
 
 async function renderPdf(file: DocumentPreviewFile, pageNumber: number, root: string, signal?: AbortSignal) {
-  const { getDocument } = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfjs-dist/legacy/build/pdf.mjs')
+  const { getDocument, PDFDataRangeTransport } = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ 'pdfjs-dist/legacy/build/pdf.mjs')
     .catch(() => { throw new DocumentPreviewError('Il visualizzatore PDF non è disponibile. Riprova.', 503); });
   signal?.throwIfAborted();
+  const block = 128 * 1024;
+  const transfer = new AbortController();
+  const working = signal ? AbortSignal.any([signal, transfer.signal]) : transfer.signal;
+  let rangeFailure: DocumentPreviewError | undefined;
+  let input;
+  if ('bytes' in file) input = { data: Uint8Array.from(file.bytes) };
+  else {
+    const first = await file.readRange(0, Math.min(file.size, block));
+    if (!hasExpectedHeader({ ...file, bytes: first })) throw new DocumentPreviewError('Firma PDF non valida.', 422);
+    // PDF.js transfers ArrayBuffers to its worker. Hand it a copy so cached ranges stay readable.
+    const range = new PDFDataRangeTransport(file.size, Uint8Array.from(first), true);
+    range.requestDataRange = (start, end) => {
+      if (working.aborted) return;
+      // The PDF.js transport only accepts bytes. Finish an unsuccessful stream with empty
+      // ranges so it can release its worker normally. Its result is always discarded below.
+      const requested = rangeFailure ? Promise.resolve(new Uint8Array(end - start)) : file.readRange(start, end);
+      void requested.catch(() => {
+        rangeFailure = new DocumentPreviewError('Originale temporaneamente non disponibile.', 503);
+        return new Uint8Array(end - start);
+      }).then(bytes => {
+        if (!working.aborted) range.onDataRange(start, Uint8Array.from(bytes));
+      });
+    };
+    input = { range, length: file.size, rangeChunkSize: block, disableAutoFetch: true, disableStream: true };
+  }
+  working.throwIfAborted();
   const loading = getDocument({
-    data: Uint8Array.from(file.bytes), stopAtErrors: true, useWorkerFetch: false,
+    ...input, stopAtErrors: true, useWorkerFetch: false,
     useSystemFonts: false, maxImageSize: maxInputPixels, canvasMaxAreaInBytes: 64 * 1024 * 1024,
     standardFontDataUrl: join(root, 'standard_fonts') + sep, cMapUrl: join(root, 'cmaps') + sep,
     wasmUrl: join(root, 'wasm') + sep, iccUrl: join(root, 'iccs') + sep,
   });
   let disposal: Promise<void> | undefined;
   const dispose = () => disposal ??= loading.destroy().catch(() => {});
-  const abort = () => { void dispose(); };
-  signal?.addEventListener('abort', abort, { once: true });
+  // PDF.js does not reject a pending document promise in all range-cancellation paths.
+  let rejectPending!: (reason: unknown) => void;
+  const interrupted = new Promise<never>((_, reject) => { rejectPending = reject; });
+  interrupted.catch(() => {});
+  const abort = () => { rejectPending(working.reason); };
+  working.addEventListener('abort', abort, { once: true });
   try {
-    const pdf = await loading.promise;
-    signal?.throwIfAborted();
+    const pdf = await Promise.race([loading.promise, interrupted]);
+    working.throwIfAborted();
+    if (rangeFailure) throw rangeFailure;
     if (pageNumber > pdf.numPages) throw new DocumentPreviewError('Pagina non disponibile.', 404);
-    const page = await pdf.getPage(pageNumber);
+    const page = await Promise.race([pdf.getPage(pageNumber), interrupted]);
+    if (rangeFailure) throw rangeFailure;
     const original = page.getViewport({ scale: 1 });
     const size = rasterSize(original.width, original.height);
     const viewport = page.getViewport({ scale: size.scale });
@@ -128,14 +162,19 @@ async function renderPdf(file: DocumentPreviewFile, pageNumber: number, root: st
     const render = page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport, background: '#fff' });
     const stopRender = () => render.cancel();
     signal?.addEventListener('abort', stopRender, { once: true });
-    try { await render.promise; }
+    try { await Promise.race([render.promise, interrupted]); }
     finally { signal?.removeEventListener('abort', stopRender); page.cleanup(); }
     signal?.throwIfAborted();
+    if (rangeFailure) throw rangeFailure;
     const bytes = await paintWatermark(canvas, file.watermark);
     signal?.throwIfAborted();
     return { bytes, pages: pdf.numPages };
+  } catch (error) {
+    working.throwIfAborted();
+    throw rangeFailure ?? error;
   } finally {
-    signal?.removeEventListener('abort', abort);
+    working.removeEventListener('abort', abort);
+    transfer.abort();
     await dispose();
   }
 }
@@ -144,7 +183,8 @@ export async function renderDocumentSharePreview(file: DocumentPreviewFile, page
   if (!Number.isSafeInteger(page) || page < 1 || (file.mime_type !== 'application/pdf' && page !== 1)) {
     throw new DocumentPreviewError('Pagina non disponibile.', 404);
   }
-  if (!file.bytes.byteLength || file.bytes.byteLength > documentMaxBytes || !hasExpectedHeader(file)) {
+  const size = 'bytes' in file ? file.bytes.byteLength : file.size;
+  if (!Number.isSafeInteger(size) || size < 1 || size > documentMaxBytes || ('bytes' in file && !hasExpectedHeader(file))) {
     throw new DocumentPreviewError('Il file non è valido per la visualizzazione.', 422);
   }
   signal?.throwIfAborted();

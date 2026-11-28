@@ -67,6 +67,45 @@ export const documentEntrySchema = z.strictObject({
 });
 export type DocumentEntry = z.infer<typeof documentEntrySchema>;
 
+export const documentPageSize = 12;
+export const documentSiteSchema = z.object({ id: z.uuid(), name: z.string(), city: z.string() });
+export type DocumentSite = z.infer<typeof documentSiteSchema>;
+
+export const documentSummarySchema = documentEntrySchema.extend({
+  site_name: z.string().nullable().optional(),
+  extraction: documentExtractionSchema.extend({ fields: documentFieldsSchema.omit({ text: true }) }),
+});
+export type DocumentSummary = z.infer<typeof documentSummarySchema>;
+export const documentPageSchema = z.object({
+  entries: z.array(documentSummarySchema).max(documentPageSize),
+  total: z.number().int().nonnegative(),
+  matched: z.number().int().nonnegative(),
+  page: z.number().int().positive(),
+});
+export type DocumentPage = z.infer<typeof documentPageSchema>;
+
+export function summarizeDocument(entry: DocumentSummary): DocumentSummary {
+  if (!('text' in entry.extraction.fields)) return entry;
+  const { text: _transcript, ...fields } = entry.extraction.fields;
+  return { ...entry, extraction: { ...entry.extraction, fields } };
+}
+
+export function paginateDocuments(entries: DocumentSummary[], sites: { id: string; name: string }[], search: string,
+  kind: DocumentKind | '', requestedPage: number): DocumentPage {
+  const names = new Map(sites.map(site => [site.id, site.name]));
+  const needle = search.trim().toLocaleLowerCase('it');
+  const filtered = entries.filter(entry => {
+    const { fields } = entry.extraction;
+    return (!kind || entry.kind === kind) && (!needle || [entry.file_name, fields.title, fields.number, fields.issuer,
+      fields.recipient, entry.site_id && names.get(entry.site_id)].some(field => field?.toLocaleLowerCase('it').includes(needle)));
+  });
+  const page = Math.min(requestedPage, Math.max(1, Math.ceil(filtered.length / documentPageSize)));
+  const summaries = filtered.slice((page - 1) * documentPageSize, page * documentPageSize).map(entry => ({
+    ...summarizeDocument(entry), site_name: entry.site_id ? names.get(entry.site_id) ?? null : null,
+  }));
+  return { entries: summaries, total: entries.length, matched: filtered.length, page };
+}
+
 export function documentIntakeHref(kind?: DocumentKind, site?: string) {
   const query = new URLSearchParams({ importa: '1' });
   if (kind) query.set('tipo', kind);

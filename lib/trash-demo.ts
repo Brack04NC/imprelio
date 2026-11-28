@@ -5,7 +5,7 @@ import { getDemoEstimatePdf } from './estimate-pdf-archive-client.ts';
 import { estimatePricingKey, localPrices } from './estimate-pricing-demo.ts';
 import type { QuoteSummary } from './estimate-pricing.ts';
 import { getWarehouseAvailability } from './operation-resources.ts';
-import { demoOperationsBacking, localOperations } from './operations-demo.ts';
+import { demoOperationsBacking, localOperations, operationsKey } from './operations-demo.ts';
 import { demoTrashKey, isDemoTombstoned, readDemoTombstones, writeDemoTombstones } from './trash-storage.ts';
 import type { TrashAction, TrashEntry, TrashKind } from './trash.ts';
 import { localWorkerDeadlineBacking } from './worker-deadlines-demo.ts';
@@ -174,6 +174,9 @@ async function mutateDemoTrash(action: TrashAction, today: string) {
 
 export async function writeDemoTrash(action: TrashAction, today = romeDate()) {
   if (typeof navigator !== 'undefined' && navigator.locks) {
+    if (action.kind === 'operation')
+      return navigator.locks.request(demoTrashKey, () =>
+        navigator.locks.request(operationsKey, () => mutateDemoTrash(action, today)));
     return navigator.locks.request(demoTrashKey, () => mutateDemoTrash(action, today));
   }
   return mutateDemoTrash(action, today);

@@ -52,6 +52,10 @@ export function BackupSettings({ identity, getPreferences }: { identity: Identit
         {progress ? <LoaderCircle className={styles.spinner} size={17} aria-hidden="true"/> : <Download size={17} aria-hidden="true"/>}
         Scarica backup
       </button>
+      {progress && <button type="button" className="button secondary" onClick={() => {
+        active.current?.abort();
+        setStatus('Backup annullato.');
+      }}>Annulla</button>}
       <p className={styles.info}>Il manifesto elenca i dati inclusi. Il backup esclude account, credenziali, link pubblici e contenuti nel cestino.</p>
       <span className={styles.status} role="status" aria-live="polite">{progress || status}</span>
       {error && <p className="form-error" role="alert">{error}</p>}

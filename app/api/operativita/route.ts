@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { session } from '@/lib/backend';
 import { validateOperation } from '@/lib/operations';
 import { writeOperation } from '@/lib/operations-backend';
+import { OperationConflict } from '@/lib/operation-types';
 
 export async function POST(request: NextRequest) {
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
@@ -15,10 +16,10 @@ export async function POST(request: NextRequest) {
   try {
     const raw: unknown = await request.json();
     const action = validateOperation(raw);
-    await writeOperation(db, identity.org.id, action);
-    return NextResponse.json({ ok: true });
+    const record = await writeOperation(db, identity.org.id, action);
+    return NextResponse.json({ ok: true, record });
   } catch (error) {
     return NextResponse.json({ error: error instanceof SyntaxError ? 'Richiesta non valida.' :
-      error instanceof Error ? error.message : 'Salvataggio non riuscito.' }, { status: 400 });
+      error instanceof Error ? error.message : 'Salvataggio non riuscito.' }, { status: error instanceof OperationConflict ? 409 : 400 });
   }
 }

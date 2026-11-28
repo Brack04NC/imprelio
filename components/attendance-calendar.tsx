@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type KeyboardEvent } from 'react';
-import { attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
-  type AttendanceAction, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
+import { attendanceDayPageSize, attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
+  type AttendanceAction, type AttendanceDayCount, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
 import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance, writeLocalAttendanceBatch } from '@/lib/attendance-demo';
 import { timesheetHref } from '@/lib/attendance-timesheet';
 import { calendarDays, calendarLabel, shiftCalendar } from '@/lib/calendar';
@@ -26,12 +26,13 @@ const dayOptions = { weekday: 'long', day: 'numeric', month: 'long', year: 'nume
 const arrowOffsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
 type EditorSelection = { date: string; entry?: AttendanceEntry };
-type AttendanceData = { month: string; entries: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
-type CalendarProps = { identity: Identity; today: string; month: string; person: string; initialDay?: string; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
+type AttendanceData = { month: string; person?: string; entries: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
+type CalendarProps = { identity: Identity; today: string; month: string; person: string; initialDay: string; requestedDay?: string; counts: AttendanceDayCount[] | null; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
 
-function monthLink(identity: Identity, month: string, person: string) {
+function monthLink(identity: Identity, month: string, person: string, day?: string) {
   const params = new URLSearchParams({ mese: month });
   if (person) params.set('persona', person);
+  if (day?.startsWith(month)) params.set('giorno', day);
   return orgLink('/gestione/presenze?' + params, identity);
 }
 
@@ -80,15 +81,16 @@ function PersonOptions({ people }: { people: AttendancePerson[] }) {
   });
 }
 
-export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay = '', initial, people, sites }: CalendarProps) {
+export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay, requestedDay = '', counts, initial, people, sites }: CalendarProps) {
   const today = useRomeToday(initialToday);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const fallback = useMemo(() => ({ month, entries: initial, people, sites }), [month, initial, people, sites]);
+  const fallback = useMemo<AttendanceData>(() => ({ month, person, entries: initial, people, sites }), [month, person, initial, people, sites]);
   const [snapshot, setData] = useState(fallback);
-  const data = snapshot.month === month ? snapshot : fallback;
+  const data = snapshot.month === month && (identity.demo || snapshot.person === person) ? snapshot : fallback;
   const defaultDay = today.startsWith(month) ? today : month + '-01';
-  const [selected, setSelected] = useState(initialDay);
+  const [selected, setSelected] = useState(requestedDay);
+  useEffect(() => { setSelected(requestedDay); }, [month, requestedDay]);
   const [editor, setEditor] = useState<EditorSelection | null>(null);
   const [notice, setNotice] = useState('');
   const [syncError, setSyncError] = useState('');
@@ -119,6 +121,38 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   }, [identity.demo, month, today]);
 
   const date = selected.startsWith(month) ? selected : defaultDay;
+  const [daily, setDaily] = useState<{ day: string; entries: AttendanceEntry[]; error?: boolean } | null>(null);
+  const [dayRevision, setDayRevision] = useState(0);
+  const totals = useMemo(() => counts && new Map(counts.map(count => [count.work_date, count])), [counts]);
+  const hasInitialDay = date === initialDay;
+  const initialComplete = hasInitialDay && initial.length < attendanceDayPageSize;
+  const needsDetail = counts !== null && !initialComplete;
+  useEffect(() => {
+    if (!needsDetail) return;
+    const controller = new AbortController();
+    async function loadDay() {
+      const rows = hasInitialDay ? [...initial] : [];
+      let after = rows.at(-1)?.id;
+      while (true) {
+        const params = new URLSearchParams({ azienda: identity.org.id, giorno: date });
+        if (after) params.set('dopo', after);
+        const response = await fetch('/api/presenze?' + params, { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const { entries } = await response.json() as { entries: AttendanceEntry[] };
+        rows.push(...entries);
+        if (entries.length < attendanceDayPageSize) break;
+        after = entries.at(-1)!.id;
+      }
+      if (!controller.signal.aborted) setDaily({ day: date, entries: rows });
+    }
+    loadDay().catch(() => {
+      if (!controller.signal.aborted) setDaily({ day: date, entries: [], error: true });
+    });
+    return () => controller.abort();
+  }, [date, dayRevision, hasInitialDay, identity.org.id, initial, needsDetail]);
+  const dayPending = needsDetail && daily?.day !== date;
+  const dayError = needsDetail && daily?.day === date && daily.error;
+  const displayedEntries = needsDetail && daily?.day === date ? daily.entries : data.entries;
   const selection = { view: 'mese', date: month + '-01' } as const;
   const days = calendarDays(selection);
   // December 9999 is truncated at the domain's final permitted date.
@@ -133,14 +167,14 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const canCreate = person ? onlyPerson && !onlyPerson.archived : availablePeople.length > 0;
   const entriesByDay = useMemo(() => {
     const result = new Map<string, AttendanceEntry[]>();
-    for (const entry of data.entries) {
+    for (const entry of displayedEntries) {
       if (person && entry.person_id !== person) continue;
       const day = result.get(entry.work_date);
       if (day) day.push(entry);
       else result.set(entry.work_date, [entry]);
     }
     return result;
-  }, [data.entries, person]);
+  }, [displayedEntries, person]);
   const selectedEntries = entriesByDay.get(date) ?? [];
   const personGroups = useMemo(() => {
     const groups = new Map<string, AttendanceEntry[]>();
@@ -159,6 +193,7 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   }, [date, entriesByDay, peopleById]);
 
   function chooseDate(day: string, revealDetails: boolean) {
+    if (day !== date) setDaily(null);
     setSelected(day);
     setNotice('');
     if (revealDetails && window.matchMedia('(max-width: 850px)').matches) detail.current?.scrollIntoView({ block: 'nearest' });
@@ -174,9 +209,9 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     monthGrid.current?.querySelector<HTMLButtonElement>(`button[data-date='${target}']`)?.focus();
   }
 
-  function goTo(period: string, personId: string) {
+  function goTo(period: string, personId: string, targetDay = date) {
     setNotice('');
-    startTransition(() => router.push(monthLink(identity, period, personId), { scroll: false }));
+    startTransition(() => router.push(monthLink(identity, period, personId, targetDay), { scroll: false }));
   }
 
   function openEditor(entry?: AttendanceEntry) {
@@ -206,8 +241,11 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
       ...saved.filter(entry => entry.work_date.startsWith(month))] }));
     closeEditor();
     const date = saved[0]?.work_date;
-    if (date && !date.startsWith(month)) goTo(date.slice(0, 7), person);
-    else if (!identity.demo) router.refresh();
+    if (date && !date.startsWith(month)) goTo(date.slice(0, 7), person, date);
+    else if (!identity.demo) {
+      if (counts !== null) { setDaily(null); setDayRevision(value => value + 1); }
+      router.refresh();
+    }
     if (date) setSelected(date);
     const visible = person ? saved.filter(entry => entry.person_id === person).length : saved.length;
     let message = action.action === 'remove' ? 'Registrazione rimossa.' : saved.length === 1 ? 'Registrazione salvata.' : `${saved.length} registrazioni salvate.`;
@@ -229,7 +267,8 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
       </Link>
     </div>
     {syncError && <p className="form-error" role="alert">{syncError}</p>}
-    <div className={styles.workspace} aria-busy={pending || undefined}>
+    <div className={styles.workspace} aria-busy={pending || undefined}
+      data-performance-ready={!pending && !dayPending && !dayError && !syncError && (!identity.demo || data !== fallback) ? 'presenze' : undefined}>
       <section className={`panel ${styles.calendar}`} aria-labelledby="attendance-month-title">
         <header className={styles.calendarHeader}>
           <div className={styles.monthTitle}>
@@ -259,9 +298,9 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
               const number = Number(day.slice(8));
               if (!day.startsWith(month)) return <td key={day} className={styles.outsideDay}><span aria-hidden="true">{number}</span></td>;
               const dayEntries = entriesByDay.get(day) ?? [];
-              const work = dayEntries.filter(item => item.kind === 'work').length;
-              const absent = dayEntries.length - work;
-              const daySummary = [registrationCount(dayEntries.length), work && (work === 1 ? '1 presenza' : `${work} presenze`),
+              const work = totals ? totals.get(day)?.work ?? 0 : dayEntries.filter(item => item.kind === 'work').length;
+              const absent = totals ? totals.get(day)?.absent ?? 0 : dayEntries.length - work;
+              const daySummary = [registrationCount(work + absent), work && (work === 1 ? '1 presenza' : `${work} presenze`),
                 absent && (absent === 1 ? '1 assenza' : `${absent} assenze`)].filter(Boolean).join(', ');
               return <td key={day}><button type="button" data-date={day} data-selected={day === date}
                 aria-current={day === today ? 'date' : undefined}
@@ -277,17 +316,20 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
             })}</tr>)}</tbody>
           </table>
         </div>
-        {entriesByDay.size > 0 && <p className={styles.mobileKey} aria-hidden="true"><span>P · Presenze</span><span>A · Assenze</span></p>}
+        {(totals?.size ?? entriesByDay.size) > 0 && <p className={styles.mobileKey} aria-hidden="true"><span>P · Presenze</span><span>A · Assenze</span></p>}
       </section>
 
       <section ref={detail} tabIndex={-1} className={`panel ${styles.detail}`} aria-labelledby="attendance-day-title">
         <header className={styles.detailHeader}>
           <div><h2 id="attendance-day-title">{formatDate(date, dayOptions)}</h2>
-            <p>{registrationCount(selectedEntries.length)}</p></div>
+            <p>{registrationCount(totals ? (totals.get(date)?.work ?? 0) + (totals.get(date)?.absent ?? 0) : selectedEntries.length)}</p></div>
           {canCreate && <button type="button" className="button primary" disabled={Boolean(syncError)} onClick={() => openEditor()}><Plus size={17}/> Nuova registrazione</button>}
         </header>
         <StatusToast text={notice} onClose={() => setNotice('')}/>
-        {personGroups.length ? <ul className={styles.entries} role="list">{personGroups.map(({ personId, participant, name, entries }) => {
+        {dayPending ? <p role="status">Caricamento presenze…</p> : dayError ? <div role="alert">
+          Impossibile caricare le presenze del giorno. <button type="button" className="button secondary" onClick={() => {
+            setDaily(null); setDayRevision(value => value + 1);
+          }}>Riprova</button></div> : personGroups.length ? <ul className={styles.entries} role="list">{personGroups.map(({ personId, participant, name, entries }) => {
           const sharedKind = entries.every(entry => entry.kind === entries[0].kind) ? entries[0].kind : null;
           return <li className={styles.personGroup} key={personId}>
             <div className={styles.personHeading}>

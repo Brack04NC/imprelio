@@ -2,15 +2,14 @@
 
 import { StatusToast } from './feedback-toast';
 import { ArrowUpRight, ChevronLeft, ChevronRight, FileImage, FileText, FolderOpen, Search, Trash2, Upload } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { blankDocumentFields, documentExtractionSchema, documentFieldLimits, documentKindLabels, documentKinds,
-  documentMaxBytes, documentMimeForName, type DocumentEntry, type DocumentExtraction, type DocumentFields,
+  documentMaxBytes, documentMimeForName, documentPageSize, paginateDocuments, summarizeDocument, type DocumentSite, type DocumentSummary, type DocumentEntry, type DocumentExtraction, type DocumentFields,
   type DocumentKind } from '@/lib/document-intake';
-import { DocumentIntakeError, documentIntakeChangeEvent, documentIntakeSyncKey, documentOpenHref, listDocuments,
+import { DocumentIntakeError, documentIntakeChangeEvent, documentIntakeSyncKey, documentOpenHref, documentDetails, documentSites, listDocumentPage, listDocuments,
   readDemoDocument, saveImportedDocument } from '@/lib/document-intake-client';
 import { demoKey } from '@/lib/demo';
 import { formatDate, romeDate, type Identity } from '@/lib/domain';
-import type { SiteOption } from '@/lib/operation-types';
 import { demoSiteOptions } from '@/lib/operations-demo';
 import { forgetOfflineFile, offlineFileScope } from '@/lib/pwa-files';
 import { demoTrashKey } from '@/lib/trash-storage';
@@ -27,8 +26,7 @@ const acceptedFiles = '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,ima
 const sizeFormat = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 const amountFormat = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dateFormat = { day: '2-digit', month: 'short', year: 'numeric' } as const;
-const rowsPerPage = 12;
-const migrationNotice = 'Per attivare l’archivio applica la migrazione 017 in Supabase.';
+const migrationNotice = 'Aggiorna lo schema Supabase per utilizzare l’archivio documenti.';
 const statusLabels: Record<DocumentExtraction['status'], string> = {
   extracted: 'Dati estratti', review: 'Da verificare', unreadable: 'Nessun dato rilevato',
 };
@@ -45,13 +43,13 @@ function formatSize(bytes: number) {
     : `${sizeFormat.format(Math.max(1, bytes / 1024))} KB`;
 }
 
-function formatTotal(fields: DocumentFields) {
+function formatTotal(fields: Pick<DocumentFields, 'total' | 'currency'>) {
   const total = Number(fields.total);
   if (!fields.total || !Number.isFinite(total)) return '';
   return [amountFormat.format(total), fields.currency].filter(Boolean).join(' ');
 }
 
-function documentTitle(entry: DocumentEntry) {
+function documentTitle(entry: DocumentSummary) {
   return entry.extraction.fields.title || entry.file_name;
 }
 
@@ -63,7 +61,7 @@ function ExtractedStatus({ status }: { status: DocumentExtraction['status'] }) {
   return <span className={styles.status} data-status={status}>{statusLabels[status]}</span>;
 }
 
-function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentEntry; identity: Identity;
+function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentSummary; identity: Identity;
   controlRef?: (element: HTMLAnchorElement | HTMLButtonElement | null) => void;
 }) {
   const [error, setError] = useState('');
@@ -97,9 +95,9 @@ function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentEntry; i
   </div>;
 }
 
-function DocumentRow({ entry, identity, site, showDetails, remove }: { entry: DocumentEntry; identity: Identity; site?: SiteOption;
-  showDetails: (entry: DocumentEntry, trigger: HTMLElement | null) => void;
-  remove: (entry: DocumentEntry, trigger: HTMLElement | null) => void;
+function DocumentRow({ entry, identity, site, showDetails, remove }: { entry: DocumentSummary; identity: Identity; site?: Pick<DocumentSite, 'name'>;
+  showDetails: (entry: DocumentSummary, trigger: HTMLElement | null) => void;
+  remove: (entry: DocumentSummary, trigger: HTMLElement | null) => void;
 }) {
   const original = useRef<HTMLAnchorElement | HTMLButtonElement | null>(null);
   const fileActions = useArchiveFileActions(identity, entry, () => readDemoDocument(entry));
@@ -143,7 +141,19 @@ function DocumentRow({ entry, identity, site, showDetails, remove }: { entry: Do
   </li>}</ContextActions>;
 }
 
-function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEntry; identity: Identity; site?: SiteOption; onClose: () => void }) {
+function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentSummary; identity: Identity; site?: Pick<DocumentSite, 'name'>; onClose: () => void }) {
+  const [transcript, setTranscript] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setTranscript(null);
+    setError('');
+    void documentDetails(identity, entry, controller.signal).then(result => {
+      if (!controller.signal.aborted) setTranscript(result.extraction.fields.text);
+    }).catch(() => { if (!controller.signal.aborted) setError('Impossibile caricare il testo del documento.'); });
+    return () => controller.abort();
+  }, [identity, entry, attempt]);
   const fileActions = useArchiveFileActions(identity, entry, () => readDemoDocument(entry));
   const { fields, status } = entry.extraction;
   const values = [
@@ -166,7 +176,8 @@ function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEn
       {fileActions.printFeedback}
       <details className={styles.transcript}>
         <summary>Testo riconosciuto</summary>
-        <p>{fields.text || 'Nessun testo disponibile.'}</p>
+        {error ? <><p role="alert">{error}</p><button type="button" className="button secondary" onClick={() => setAttempt(value => value + 1)}>Riprova</button></>
+          : <p role="status">{transcript === null ? 'Caricamento del testo…' : transcript || 'Nessun testo disponibile.'}</p>}
       </details>
     </div>
     <footer className="drawer-footer"><button type="button" className="button secondary" onClick={onClose}>Chiudi dettagli</button></footer>
@@ -174,21 +185,27 @@ function DocumentDetails({ entry, identity, site, onClose }: { entry: DocumentEn
 }
 
 export function DocumentIntake({ identity, sites, initialKind, initialSite, initialImport = false }: {
-  identity: Identity; sites: SiteOption[]; initialKind?: DocumentKind; initialSite?: string; initialImport?: boolean;
+  identity: Identity; sites: DocumentSite[]; initialKind?: DocumentKind; initialSite?: string; initialImport?: boolean;
 }) {
-  const [entries, setEntries] = useState<DocumentEntry[]>([]);
+  const [remoteEntries, setEntries] = useState<DocumentSummary[]>([]);
+  const [remoteTotal, setTotal] = useState(0);
+  const [remoteMatched, setMatched] = useState(0);
   const [siteOptions, setSiteOptions] = useState(sites);
+  const [sitesLoaded, setSitesLoaded] = useState(identity.demo);
+  const [sitesError, setSitesError] = useState(false);
+  const [siteAttempt, setSiteAttempt] = useState(0);
+  const [demoEntries, setDemoEntries] = useState<DocumentSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
-  const [canImport, setCanImport] = useState(identity.demo);
+  const [canImport, setCanImport] = useState(true);
   const [revision, setRevision] = useState(0);
   const [notice, setNotice] = useState('');
   const [kindFilter, setKindFilter] = useState<DocumentKind | ''>('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const [editorOpen, setEditorOpen] = useState(identity.demo && initialImport);
+  const [editorOpen, setEditorOpen] = useState(initialImport);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [detail, setDetail] = useState<DocumentEntry | null>(null);
+  const [detail, setDetail] = useState<DocumentSummary | null>(null);
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
   const [editorError, setEditorError] = useState('');
@@ -197,26 +214,40 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
   const detailsTrigger = useRef<HTMLElement | null>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
   const inFlight = useRef(false);
-  const pendingImport = useRef(initialImport && !identity.demo);
   const org = identity.org.id;
   const demo = identity.demo;
+  const localPage = useMemo(() => demo && demoEntries ? paginateDocuments(demoEntries, siteOptions, search, kindFilter, page) : null,
+    [demo, demoEntries, siteOptions, search, kindFilter, page]);
+  const entries = localPage?.entries ?? remoteEntries;
+  const total = localPage?.total ?? remoteTotal;
+  const matched = localPage?.matched ?? remoteMatched;
+  const remoteSearch = demo ? '' : search.trim();
+  const remoteKind = demo ? '' : kindFilter;
+  const remotePage = demo ? 1 : page;
   const importedTrash = useTrashRemoval(identity, { kind: 'document_import', onChange(action, id) { syncTrash('intake', action, id); } });
   const estimateTrash = useTrashRemoval(identity, { kind: 'estimate_pdf', onChange(action, id) { syncTrash('estimate-pdf', action, id); } });
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    void listDocuments(identity, controller.signal).then(rows => {
+    async function loadPage() {
+      if (demo) {
+        const rows = await listDocuments(identity, controller.signal);
+        if (!controller.signal.aborted) setDemoEntries(rows.map(summarizeDocument));
+      } else {
+        const result = await listDocumentPage(identity, remoteSearch, remoteKind, remotePage, controller.signal);
+        if (controller.signal.aborted) return;
+        setEntries(result.entries);
+        setTotal(result.total);
+        setMatched(result.matched);
+      }
+    }
+    const load = () => loadPage().then(() => {
       if (controller.signal.aborted) return;
-      setEntries(rows);
       setListError('');
       setEditorError(previous => previous === migrationNotice ? '' : previous);
       setLoading(false);
       setCanImport(true);
-      if (pendingImport.current) {
-        pendingImport.current = false;
-        setEditorOpen(true);
-      }
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof DocumentIntakeError && failure.code === 'migration_missing') {
@@ -228,8 +259,22 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
       } else setListError('Impossibile caricare l’archivio.');
       setLoading(false);
     });
+    const timer = window.setTimeout(() => void load(), remoteSearch ? 150 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [identity, demo, revision, remotePage, remoteSearch, remoteKind]);
+
+  useEffect(() => {
+    if (demo || !editorOpen || sitesLoaded) return;
+    const controller = new AbortController();
+    setSitesError(false);
+    void documentSites(org, controller.signal).then(rows => {
+      if (controller.signal.aborted) return;
+      setSiteOptions(rows);
+      setSitesLoaded(true);
+      setDraft(previous => previous?.site && !rows.some(row => row.id === previous.site) ? { ...previous, site: '' } : previous);
+    }).catch(() => { if (!controller.signal.aborted) setSitesError(true); });
     return () => controller.abort();
-  }, [identity, revision]);
+  }, [demo, editorOpen, org, sitesLoaded, siteAttempt]);
 
   useEffect(() => {
     const refresh = () => setRevision(value => value + 1);
@@ -242,7 +287,6 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
       catch { setSiteOptions(sites); }
     }
     if (demo) readDemoSites();
-    else setSiteOptions(sites);
     window.addEventListener(documentIntakeChangeEvent, refresh);
     window.addEventListener('storage', sync);
     return () => {
@@ -254,26 +298,21 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
   useEffect(() => () => extractionController.current?.abort(), [demo, org]);
 
   const siteById = new Map(siteOptions.map(site => [site.id, site]));
-  const query = search.trim().toLocaleLowerCase('it');
-  const filtered = entries.filter(entry => {
-    if (kindFilter && entry.kind !== kindFilter) return false;
-    const { fields } = entry.extraction;
-    return !query || [entry.file_name, fields.title, fields.number, fields.issuer, fields.recipient,
-      entry.site_id && siteById.get(entry.site_id)?.name].some(value => value?.toLocaleLowerCase('it').includes(query));
-  });
-  const pages = Math.max(1, Math.ceil(filtered.length / rowsPerPage));
+  const siteOf = (entry: DocumentSummary) => entry.site_name ? { name: entry.site_name } : entry.site_id ? siteById.get(entry.site_id) : undefined;
+  const pages = Math.max(1, Math.ceil(matched / documentPageSize));
   const current = Math.min(page, pages);
 
   function syncTrash(source: DocumentEntry['source'], action: TrashAction['action'], id: string) {
     if (action === 'delete') {
       forgetOfflineFile(offlineFileScope(identity), source, id);
       setEntries(previous => previous.filter(entry => entry.source !== source || entry.id !== id));
+      if (demo) setDemoEntries(previous => previous?.filter(entry => entry.source !== source || entry.id !== id) ?? null);
     }
     setRevision(value => value + 1);
     requestAnimationFrame(() => { if (document.activeElement === document.body) listHeading.current?.focus(); });
   }
 
-  function remove(entry: DocumentEntry, trigger: HTMLElement | null) {
+  function remove(entry: DocumentSummary, trigger: HTMLElement | null) {
     const trash = entry.source === 'estimate-pdf' ? estimateTrash : importedTrash;
     trash.request(entry.id, entry.file_name, trigger);
   }
@@ -288,7 +327,7 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
     const controller = new AbortController();
     extractionController.current = controller;
     const id = crypto.randomUUID();
-    const site = draft?.site ?? (initialSite && siteById.has(initialSite) ? initialSite : '');
+    const site = draft?.site ?? (initialSite && (!sitesLoaded || siteById.has(initialSite)) ? initialSite : '');
     setNotice('');
     setEditorError('');
     setProgress('Preparazione del file…');
@@ -323,7 +362,7 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canImport || inFlight.current || !draft?.extraction) return;
+    if (!canImport || inFlight.current || !draft?.extraction || (draft.site && !sitesLoaded)) return;
     const parsed = documentExtractionSchema.safeParse(draft.extraction);
     if (!parsed.success) { setEditorError('Controlla data, importo e valuta del documento.'); return; }
     const extraction = parsed.data;
@@ -333,7 +372,9 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
     try {
       const entry = await saveImportedDocument(identity,
         { id: draft.id, file: draft.file, kind: extraction.kind, site_id: draft.site || null, extraction });
-      setEntries(previous => [entry, ...previous.filter(item => item.id !== entry.id || item.source !== entry.source)]);
+      const prepend = (previous: DocumentSummary[]) => [summarizeDocument(entry), ...previous.filter(item => item.id !== entry.id || item.source !== entry.source)];
+      if (demo) setDemoEntries(previous => prepend(previous ?? []));
+      else setEntries(previous => prepend(previous).slice(0, documentPageSize));
       setSearch(''); setKindFilter(''); setPage(1);
       setNotice('Documento e originale salvati.');
       closeEditor('archive');
@@ -359,13 +400,13 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
       </button>
     </section>
     <StatusToast text={notice} onClose={() => setNotice('')}/>
-    <section className="panel" aria-labelledby="document-list-heading">
+    <section className="panel" aria-labelledby="document-list-heading" data-performance-ready={!loading && !listError ? 'archivio-documenti' : undefined} aria-busy={loading}>
       <header className="panel-header"><div><h2 id="document-list-heading" ref={listHeading} tabIndex={-1}>Documenti salvati</h2>
-        {!loading && !listError && <p>{entries.length} {entries.length === 1 ? 'documento' : 'documenti'}</p>}
+        {!loading && !listError && <p>{total} {total === 1 ? 'documento' : 'documenti'}</p>}
       </div></header>
-      {entries.length > 0 && <div className={styles.filters}>
+      {(total > 0 || search || kindFilter) && <div className={styles.filters}>
         <label className="search-field"><Search size={17} aria-hidden="true"/><span className="sr-only">Cerca documenti</span>
-          <input type="search" placeholder="Cerca per nome, numero o cantiere" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }}/>
+          <input type="search" maxLength={250} placeholder="Cerca per nome, numero o cantiere" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }}/>
         </label>
         <label className={`filter-field ${styles.kindFilter}`}><span className="sr-only">Filtra per tipo</span><select value={kindFilter}
           onChange={event => { setKindFilter(event.target.value as DocumentKind | ''); setPage(1); }}>
@@ -376,14 +417,14 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
       {listError ? <div className={styles.listState}><p role="alert">{listError}</p>
         <button className="button secondary" type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>Riprova</button></div>
         : loading && !entries.length ? <p className={styles.listState} role="status">Caricamento documenti…</p>
-          : !filtered.length ? <div className={styles.emptyState}><FolderOpen size={25} aria-hidden="true"/>
-            <strong>{entries.length ? 'Nessun risultato' : 'Nessun documento salvato'}</strong>
-            <p>{entries.length ? 'Modifica la ricerca o il tipo di documento.' : 'Importa un file per aggiungere la prima riga all’archivio.'}</p></div> : null}
-      {filtered.length > 0 && <>
+          : !entries.length ? <div className={styles.emptyState}><FolderOpen size={25} aria-hidden="true"/>
+            <strong>{total ? 'Nessun risultato' : 'Nessun documento salvato'}</strong>
+            <p>{total ? 'Modifica la ricerca o il tipo di documento.' : 'Importa un file per aggiungere la prima riga all’archivio.'}</p></div> : null}
+      {!listError && entries.length > 0 && <>
         <div className={styles.columnHeadings} aria-hidden="true"><span>Documento</span><span>Emittente</span><span>Data</span><span>Totale</span><span>Originale</span></div>
         <ul className={styles.rows} role="list">
-          {filtered.slice((current - 1) * rowsPerPage, current * rowsPerPage).map(entry => <DocumentRow key={`${entry.source}:${entry.id}`}
-            entry={entry} identity={identity} site={entry.site_id ? siteById.get(entry.site_id) : undefined} remove={remove}
+          {entries.map(entry => <DocumentRow key={`${entry.source}:${entry.id}`}
+            entry={entry} identity={identity} site={siteOf(entry)} remove={remove}
             showDetails={(next, trigger) => { detailsTrigger.current = trigger; setDetail(next); }}/>)}</ul>
         {pages > 1 && <footer className={styles.pagination} aria-label="Paginazione documenti">
           <button type="button" className="button secondary" disabled={current === 1} onClick={() => setPage(current - 1)}>
@@ -427,12 +468,13 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
               <label>Totale<input inputMode="decimal" value={fields.total} placeholder="0,00" onChange={event => changeField('total', event.target.value)}/></label>
               <label>Valuta<input value={fields.currency} maxLength={3} placeholder="EUR" onChange={event => changeField('currency', event.target.value)}/></label>
             </div>
-            <label>Cantiere<select value={draft.site} onChange={event => {
+            <label>Cantiere<select value={draft.site} disabled={!sitesLoaded} onChange={event => {
               const site = event.currentTarget.value;
               setDraft(previous => previous ? { ...previous, site } : previous);
-            }}><option value="">Nessun cantiere</option>
+            }}><option value="">{sitesLoaded ? 'Nessun cantiere' : sitesError ? 'Cantieri non disponibili' : 'Caricamento cantieri…'}</option>
               {siteOptions.map(site => <option value={site.id} key={site.id}>{[site.name, site.city].filter(Boolean).join(' · ')}</option>)}
             </select></label>
+            {sitesError && <button type="button" className="button secondary" onClick={() => setSiteAttempt(value => value + 1)}>Riprova a caricare i cantieri</button>}
             <details className={styles.transcript}><summary>Testo riconosciuto</summary>
               <label>Testo<textarea value={fields.text} rows={7} maxLength={documentFieldLimits.text} onChange={event => changeField('text', event.target.value)}/></label>
             </details>
@@ -441,11 +483,11 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
         </fieldset>
         <footer className={`drawer-footer ${styles.editorFooter}`}>
           <button className="button secondary" type="button" disabled={saving} onClick={() => closeEditor()}>Annulla</button>
-          <button className="button primary" type="submit" disabled={!canImport || saving || !draft?.extraction}>{saving ? 'Salvataggio…' : 'Salva documento'}</button>
+          <button className="button primary" type="submit" disabled={!canImport || saving || !draft?.extraction || Boolean(draft.site && !sitesLoaded)}>{saving ? 'Salvataggio…' : 'Salva documento'}</button>
         </footer>
       </form>
     </Drawer>}
-    {detail && <DocumentDetails entry={detail} identity={identity} site={detail.site_id ? siteById.get(detail.site_id) : undefined} onClose={() => {
+    {detail && <DocumentDetails entry={detail} identity={identity} site={siteOf(detail)} onClose={() => {
       setDetail(null);
       requestAnimationFrame(() => (detailsTrigger.current?.isConnected ? detailsTrigger.current : listHeading.current)?.focus());
     }}/>}

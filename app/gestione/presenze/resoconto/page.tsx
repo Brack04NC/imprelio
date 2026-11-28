@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { redirect } from 'next/navigation';
 import { AttendanceTimesheet } from '@/components/attendance-timesheet';
 import { Shell } from '@/components/shell';
 import { isAttendanceMigrationMissing, readAttendance, readAttendancePeople } from '@/lib/attendance-backend';
 import { buildTimesheet, timesheetFilters, timesheetRange } from '@/lib/attendance-timesheet';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
+import { performanceEnabled } from '@/lib/performance-rollout';
 import { operationSites } from '@/lib/operations-backend';
 
 export const metadata: Metadata = { title: 'Resoconto presenze' };
@@ -15,16 +16,17 @@ export default async function ResocontoPresenze({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const organization = typeof params.azienda === 'string' ? params.azienda : null;
-  const { identity, db, signedIn } = await session(organization);
+  const { identity, db, signedIn } = await pageSession(params.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
-  if (organization && organization !== identity.org.id) notFound();
   const today = romeDate();
   const filters = timesheetFilters(params, today);
   const { from, to } = timesheetRange(filters);
   const site = filters.place.startsWith('site:') ? filters.place.slice(5) : undefined;
+  const place = site ? 'site' : filters.place;
+  const scoped = performanceEnabled('presenze', identity.org.id);
   const data = db ? await Promise.all([
-    readAttendance(db, identity.org.id, from, to, site), readAttendancePeople(db, identity.org.id), operationSites(db, identity.org.id),
+    readAttendance(db, identity.org.id, from, to, site, scoped ? filters.person : undefined,
+      scoped ? place : undefined), readAttendancePeople(db, identity.org.id), operationSites(db, identity.org.id),
   ]).then(([entries, people, sites]) => ({ people, sites, report: buildTimesheet(entries, people, sites, filters) }))
     .catch((error: unknown) => { if (isAttendanceMigrationMissing(error)) return null; throw error; }) : null;
   const calendar = '/gestione/presenze?' + new URLSearchParams({ azienda: identity.org.id, mese: filters.date.slice(0, 7), giorno: filters.date,

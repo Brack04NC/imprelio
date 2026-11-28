@@ -1,6 +1,6 @@
 import { demoSeed, getDemo } from './demo.ts';
 import { getWarehouseAvailability, isVehicleArticle, vehicleStockConversionError, vehicleStockMovementError } from './operation-resources.ts';
-import { areas, operationKinds, type OperationArea, type OperationKind, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types.ts';
+import { areas, OperationConflict, operationKinds, type OperationArea, type OperationKind, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types.ts';
 import { plusDays } from './domain.ts';
 import { demoTombstoneIds } from './trash-storage.ts';
 
@@ -99,11 +99,13 @@ export function updateLocalOperation(today: string, action: OperationWrite) {
   const old = records.find(record => record.id === action.id);
   if ((old && old.kind !== action.kind) || (!old && action.action !== 'save'))
     throw new Error('Questa scheda non è più disponibile.');
-  const updated_at = new Date().toISOString();
+  const previousTime = old ? Date.parse(old.updated_at) : NaN;
+  const updated_at = new Date(Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0)).toISOString();
   let value: OperationRecord;
   if (action.action === 'save') {
     if (old?.archived) throw new Error('Ripristina la scheda prima di modificarla.');
-    const { action: _, ...rest } = action;
+    const { action: _, expected_updated_at, ...rest } = action;
+    if ((old?.updated_at ?? null) !== (expected_updated_at ?? null)) throw new OperationConflict();
     if (rest.site_id && !demoSiteOptions(today, true).some(site => site.id === rest.site_id))
       throw new Error('Il cantiere selezionato non è più disponibile.');
     value = withoutVehicleStock({ ...rest, archived: false, updated_at });
@@ -128,4 +130,9 @@ export function updateLocalOperation(today: string, action: OperationWrite) {
   }
   localStorage.setItem(operationsKey, JSON.stringify(isVehicleArticle(value) ? normalizeVehicleRecords(next) : next));
   return value;
+}
+
+export async function saveLocalOperation(today: string, action: OperationWrite) {
+  if (navigator.locks) return navigator.locks.request(operationsKey, () => updateLocalOperation(today, action));
+  return updateLocalOperation(today, action);
 }

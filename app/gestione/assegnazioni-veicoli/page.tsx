@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Shell } from '@/components/shell';
 import { VehicleAssignments } from '@/components/vehicle-assignments';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { romeTime } from '@/lib/vehicle-periods';
 import { operationSites } from '@/lib/operations-backend';
@@ -14,10 +14,10 @@ import { isVehicleAssignmentsMigrationMissing, readVehicleAssignmentList, readVe
 export const metadata: Metadata = { title: 'Assegnazioni veicoli' };
 
 export default async function VehicleAssignmentsPage({ searchParams }: {
-  searchParams: Promise<{ azienda?: string; veicolo?: string; nuovo?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; veicolo?: string; nuovo?: string }>;
 }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await session(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const now = new Date();
   const today = romeDate(now);

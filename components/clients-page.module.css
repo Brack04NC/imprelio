@@ -1,4 +1,5 @@
 .grid { display: grid; grid-template-columns: minmax(215px, 1fr) minmax(0, 2fr); gap: 18px; align-items: start; }
+.pagination { justify-content: center; padding: 6px 9px 12px; }
 .search { padding: 0 19px 12px; }
 .clientList, .siteList { list-style: none; padding: 0; margin: 0; }
 .clientList { max-height: 420px; overflow-y: auto; padding: 0 9px 9px; }

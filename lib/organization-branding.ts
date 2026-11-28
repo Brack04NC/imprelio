@@ -21,6 +21,22 @@ export const organizationBrandingSchema = z.strictObject({
   sidebar_logo: logoSchema.nullable(),
   updated_at: z.iso.datetime({ offset: true }).nullable(),
 });
+const logoPath = z.string().regex(/^\/api\/organization-branding\/logo\?azienda=[0-9a-f-]{36}&v=[0-9A-FTZ:+.%-]+$/i);
+export const brandingDisplaySchema = organizationBrandingSchema.extend({ sidebar_logo: z.union([logoSchema, logoPath]).nullable() });
+const summarySchema = organizationBrandingSchema.omit({ sidebar_logo: true }).extend({ has_logo: z.boolean() });
+
+export function brandingSummary(org: string, input: unknown): OrganizationBranding | undefined {
+  const compact = summarySchema.safeParse(input);
+  const stored = compact.success ? null : organizationBrandingSchema.safeParse(input);
+  const summary = compact.success ? compact.data : stored?.success
+    ? { ...stored.data, has_logo: Boolean(stored.data.sidebar_logo) } : undefined;
+  if (!summary) return;
+  const { sidebar_name, updated_at, has_logo } = summary;
+  const sidebar_logo = has_logo && updated_at
+    ? '/api/organization-branding/logo?' + new URLSearchParams({ azienda: org, v: updated_at }) : null;
+  return { sidebar_name, updated_at, sidebar_logo };
+}
+
 export type OrganizationBranding = z.infer<typeof organizationBrandingSchema>;
 export const emptyOrganizationBranding: OrganizationBranding = { sidebar_name: null, sidebar_logo: null, updated_at: null };
 

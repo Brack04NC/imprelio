@@ -5,16 +5,16 @@ import { z } from 'zod';
 import { signOut } from '@/app/login/actions';
 import { PlatformOverview } from '@/components/platform-overview';
 import { Shell } from '@/components/shell';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { hasPlatformAccess, readPlatformCompany, readPlatformDirectory } from '@/lib/platform-overview-backend';
 
 export const metadata: Metadata = { title: 'Aziende e utenti' };
 
 export default async function Aziende({ searchParams }: {
-  searchParams: Promise<{ azienda?: string; azienda_riepilogo?: string; q?: string; pagina?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; azienda_riepilogo?: string; q?: string; pagina?: string }>;
 }) {
   const params = await searchParams;
-  const { db, identity, signedIn } = await session(typeof params.azienda === 'string' ? params.azienda : null);
+  const { db, identity, signedIn } = await pageSession(params.azienda);
   if (!signedIn) redirect('/login');
   if (!db || !await hasPlatformAccess(db)) notFound();
 

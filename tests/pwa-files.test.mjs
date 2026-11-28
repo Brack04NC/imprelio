@@ -24,6 +24,8 @@ test('I file offline sono completi, temporanei e separati per account, ruolo e a
   assert.equal(await (await loadOfflineFile(identity, file)).blob.text(), 'PDF');
   assert.deepEqual(offlineFiles(scope), [{ source: file.source, id: file.id }]);
   assert.equal(openOfflineFile(offlineFileScope(other), file.source, file.id), null);
+  const replacementAccount = { ...identity, accountId: crypto.randomUUID() };
+  assert.equal(openOfflineFile(offlineFileScope(replacementAccount), file.source, file.id), null);
   const reduced = { ...identity, org: { ...identity.org, role: 'coordinator' } };
   assert.equal(openOfflineFile(offlineFileScope(reduced), file.source, file.id), null);
 

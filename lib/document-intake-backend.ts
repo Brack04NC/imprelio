@@ -3,7 +3,7 @@ import 'server-only';
 import { z } from 'zod';
 import type { database } from './backend';
 import {
-  blankDocumentFields, documentEntrySchema, documentExtractionSchema, type DocumentEntry, type DocumentExtraction,
+  blankDocumentFields, documentEntrySchema, documentExtractionSchema, documentPageSchema, type DocumentSite, type DocumentKind, type DocumentEntry, type DocumentExtraction,
 } from './document-intake';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -101,6 +101,40 @@ export async function listDocuments(db: Database, org: string) {
     || a.id.localeCompare(b.id) || a.source.localeCompare(b.source));
 }
 
+export async function readArchiveSites(db: Database, org: string): Promise<DocumentSite[]> {
+  const rows: DocumentSite[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.from('sites').select('id,name,city').eq('organization_id', org)
+      .order('name').order('id').range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < pageSize) return rows;
+  }
+}
+
+export async function readDocumentPage(db: Database, org: string, search: string, kind: DocumentKind | '', page: number) {
+  const { data, error } = await db.rpc('imprelio_document_page', {
+    org, search_term: search, doc_kind: kind, requested_page: page,
+  });
+  if (error) throw error;
+  return documentPageSchema.parse(data);
+}
+
+export async function readDocumentDetails(db: Database, org: string, id: string, source: Source) {
+  if (source === 'estimate-pdf') {
+    const { data, error } = await db.from('estimate_pdf_files').select(estimateFields)
+      .eq('organization_id', org).eq('id', id).not('uploaded_at', 'is', null).maybeSingle();
+    if (error) throw error;
+    if (data) return estimateEntry(estimateRowSchema.parse(data));
+  } else {
+    const { data, error } = await db.from('document_imports').select(intakeFields)
+      .eq('organization_id', org).eq('id', id).not('uploaded_at', 'is', null).maybeSingle();
+    if (error) throw error;
+    if (data) return intakeEntry(importRowSchema.parse(data));
+  }
+  throw failure('not_found', 404, 'Documento non disponibile.');
+}
+
 export async function prepareDocument(db: Database, org: string, reservation: Reservation) {
   const { data: result, error } = await db.rpc('imprelio_prepare_document', {
     org, file_id: reservation.id, document_kind: reservation.kind, original_name: reservation.file_name,
@@ -149,7 +183,7 @@ function hasSignature(bytes: Uint8Array, mime: Reservation['mime_type']) {
   }
 }
 
-export async function verifiedDocumentOriginal(db: Pick<Database, 'storage'>, org: string, id: string, source: Source,
+export async function verifiedOriginalVersion(db: Pick<Database, 'storage'>, org: string, id: string, source: Source,
   mime: Reservation['mime_type'], expiresIn = signedReadSeconds) {
   const { data, error } = await db.storage.from(names[source]).createSignedUrl(objectKey(org, id, mime), expiresIn);
   if (error) throw error;
@@ -167,7 +201,12 @@ export async function verifiedDocumentOriginal(db: Pick<Database, 'storage'>, or
   if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mime || !hasSignature(bytes, mime)) {
     throw failure('invalid_file', 422, 'Il contenuto del file non corrisponde al formato selezionato.');
   }
-  return url;
+  return { url, etag: response.headers.get('etag'), ranges: response.status === 206 };
+}
+
+export async function verifiedDocumentOriginal(db: Pick<Database, 'storage'>, org: string, id: string, source: Source,
+  mime: Reservation['mime_type'], expiresIn = signedReadSeconds) {
+  return (await verifiedOriginalVersion(db, org, id, source, mime, expiresIn)).url;
 }
 
 export async function finishDocument(db: Database, org: string, id: string, extraction: DocumentExtraction) {

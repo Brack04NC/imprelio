@@ -30,7 +30,7 @@ export function PwaOfflineSettings({ identity }: { identity: Identity }) {
     const vault = await vaultModule();
     const copies = await vault.listVaults().catch(() => []);
     const current = latest.devices.find(item => item.current && item.state === 'approved');
-    const activeCopy = copies.find(copy => copy.id === current?.id && copy.accountId === identity.accountId);
+    const activeCopy = copies.find(copy => !copy.blocked && copy.id === current?.id && copy.accountId === identity.accountId);
     for (const copy of copies) {
       if (copy.orgId === org && copy.accountId === identity.accountId && (!latest.enabled || copy.id !== current?.id)) {
         await vault.deleteVault(copy.id);
@@ -80,8 +80,9 @@ export function PwaOfflineSettings({ identity }: { identity: Identity }) {
       const result = await prepareVault(org, identity.org.name, device.id, identity.accountId, secret, value => {
         setProgress(`Sincronizzazione · ${number.format(value.total)} elementi · ${number.format(value.bytes / 1048576)} MB…`);
       }, request.signal);
-      await refresh(request.signal);
+      if (request.signal.aborted) return;
       setProgress(`Copia pronta · ${number.format(result.total)} elementi · ${number.format(result.bytes / 1048576)} MB.`);
+      await refresh(request.signal).catch(() => {});
     } catch (cause) {
       setError(request.signal.aborted ? 'Sincronizzazione annullata.' :
         cause instanceof DOMException && cause.name === 'QuotaExceededError' ? 'Spazio insufficiente. Libera spazio e riprova.' :

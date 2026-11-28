@@ -2,16 +2,14 @@ import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { SettingsPage, type SettingsSection } from '@/components/settings-page';
 import { Shell } from '@/components/shell';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 
 export const metadata: Metadata = { title: 'Impostazioni' };
 
-export default async function Impostazioni({ searchParams }: { searchParams: Promise<{ azienda?: string; sezione?: string }> }) {
+export default async function Impostazioni({ searchParams }: { searchParams: Promise<{ azienda?: string | string[]; sezione?: string }> }) {
   const { azienda, sezione } = await searchParams;
-  const organization = typeof azienda === 'string' ? azienda.toLowerCase() : null;
-  const { identity, db, signedIn } = await session(organization);
+  const { identity, signedIn } = await pageSession(azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
-  if (db && organization && identity.org.id !== organization) notFound();
 
   let selected: SettingsSection = 'aspetto';
   if (sezione === 'scorciatoie' || sezione === 'dispositivi') selected = sezione;

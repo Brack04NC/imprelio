@@ -2,7 +2,6 @@ import 'server-only';
 
 import type { database } from './backend';
 import { backupOriginalSchema, type BackupSnapshot } from './backup';
-import { readTrashEntries } from './trash-backend';
 
 type Database = Awaited<ReturnType<typeof database>>;
 type Rows = BackupSnapshot['datasets'][string];
@@ -33,88 +32,6 @@ const tables: Table[] = [
   { name: 'organization_branding', columns: 'organization_id,sidebar_name,sidebar_logo,updated_at', order: 'organization_id' },
 ];
 const regionalTables = ['regional_catalog_sources', 'regional_catalogs', 'regional_catalog_entries', 'regional_pricing_beta'];
-
-function errorCode(error: unknown) {
-  return (error as { code?: string } | null)?.code;
-}
-
-async function readRows(db: Database, org: string, table: Table, columns: string) {
-  const rows: Rows = [];
-  const key = table.order ?? 'id';
-  let after: string | undefined;
-  for (;;) {
-    const query = db.from(table.name).select(columns).eq('organization_id', org).order(key).limit(pageSize);
-    if (table.finalized) query.not('uploaded_at', 'is', null);
-    if (after) query.gt(key, after);
-    const { data, error } = await query;
-    if (error) throw error;
-    const page = data as unknown as Rows;
-    rows.push(...page);
-    if (page.length < pageSize) return rows;
-    const last = page.at(-1)?.[key];
-    if (typeof last !== 'string' || last === after) throw new Error('Impossibile completare la lettura dei dati.');
-    after = last;
-  }
-}
-
-async function readTable(db: Database, org: string, table: Table) {
-  const { name, columns, legacy } = table;
-  try { return { name, rows: await readRows(db, org, table, columns) }; }
-  catch (error) {
-    const code = errorCode(error);
-    if (!table.required && ['42P01', 'PGRST205'].includes(code ?? '')) return { name, rows: [], gap: { dataset: name } };
-    if (!legacy || !['42703', 'PGRST204'].includes(code ?? '')) throw error;
-    return { name, rows: await readRows(db, org, table, legacy),
-      gap: { dataset: name, fields: columns.split(',').filter(column => !legacy.split(',').includes(column)) } };
-  }
-}
-
-async function readRegionalTable(db: Database, org: string, name: string) {
-  const rows: Rows = [];
-  let after: string | undefined;
-  for (;;) {
-    const query = db.rpc('imprelio_backup_regional_rows', { org, dataset: name }).order('key').limit(pageSize);
-    if (after) query.gt('key', after);
-    const { data, error } = await query;
-    if (error) {
-      if (['42883', 'PGRST202'].includes(errorCode(error) ?? '')) return { name, rows: [], gap: { dataset: name } };
-      throw error;
-    }
-    const page = data as { key: string; data: Rows[number] }[];
-    rows.push(...page.map(row => row.data));
-    if (page.length < pageSize) return { name, rows };
-    const last = page.at(-1)?.key;
-    if (typeof last !== 'string' || last === after) throw new Error('Impossibile completare la lettura del prezzario.');
-    after = last;
-  }
-}
-
-async function readTrash(db: Database, org: string) {
-  const name = 'trash_summary';
-  try { return { name, rows: await readTrashEntries(db, org) }; }
-  catch (error) {
-    if (['42883', 'PGRST202'].includes(errorCode(error) ?? '')) return { name, rows: [], gap: { dataset: name } };
-    throw error;
-  }
-}
-
-export async function readCloudBackup(db: Database, org: string): Promise<BackupSnapshot> {
-  const partitions = await Promise.all([
-    ...tables.map(table => readTable(db, org, table)),
-    ...regionalTables.map(name => readRegionalTable(db, org, name)),
-    readTrash(db, org),
-  ]);
-  const datasets = Object.fromEntries(partitions.map(part => [part.name, part.rows]));
-  const sites = new Set(datasets.sites.map(site => site.id));
-  // Older PDF metadata policies hide the document tombstone but leave its worksite visibility to the archive.
-  datasets.estimate_pdf_files = datasets.estimate_pdf_files.filter(file => sites.has(file.site_id));
-  datasets.document_imports = datasets.document_imports.filter(file => file.site_id === null || sites.has(file.site_id));
-  const originals = backupOriginalSchema.array().parse([
-    ...datasets.document_imports.map(file => ({ ...file, source: 'intake' })),
-    ...datasets.estimate_pdf_files.map(file => ({ ...file, source: 'estimate-pdf', mime_type: 'application/pdf' })),
-  ]);
-  return { datasets, originals, unavailable: partitions.flatMap(part => part.gap ? [part.gap] : []) };
-}
 
 function* jsonArray(rows: readonly unknown[]) {
   yield '[';
@@ -156,4 +73,127 @@ export function streamBackupSnapshot(snapshot: BackupSnapshot) {
     },
     cancel() { json.return(); },
   });
+}
+
+// The staged export consumes one database page at a time. Only original metadata, visible site
+// IDs and counts survive the current page, so a long OCR archive does not become a single blob.
+function partitions(db: Database, org: string, unavailable: BackupSnapshot['unavailable'], signal: AbortSignal, check?: () => Promise<void>) {
+  async function* dataset(table: Table) {
+    let columns = table.columns;
+    const key = table.order ?? 'id';
+    let after: string | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      await check?.();
+      const query = db.from(table.name).select(columns).eq('organization_id', org).order(key).limit(pageSize);
+      if (table.finalized) query.not('uploaded_at', 'is', null);
+      if (after) query.gt(key, after);
+      const { data, error } = await query.abortSignal(signal);
+      if (error) {
+        if (!after && table.legacy && columns !== table.legacy && ['42703', 'PGRST204'].includes(error.code)) {
+          columns = table.legacy;
+          unavailable.push({ dataset: table.name, fields: table.columns.split(',').filter(column => !columns.split(',').includes(column)) });
+          continue;
+        }
+        if (!after && !table.required && ['42P01', 'PGRST205'].includes(error.code)) {
+          unavailable.push({ dataset: table.name });
+          return;
+        }
+        throw error;
+      }
+      const page = data as unknown as Rows;
+      yield* page;
+      if (page.length < pageSize) return;
+      const last = page.at(-1)?.[key];
+      if (typeof last !== 'string' || last === after) throw new Error('Impossibile completare la lettura dei dati.');
+      after = last;
+    }
+  }
+  async function* regional(name: string) {
+    let after: string | undefined;
+    for (;;) {
+      signal.throwIfAborted();
+      await check?.();
+      const query = db.rpc('imprelio_backup_regional_rows', { org, dataset: name }).order('key').limit(pageSize);
+      if (after) query.gt('key', after);
+      const { data, error } = await query.abortSignal(signal);
+      if (error) {
+        if (!after && ['42883', 'PGRST202'].includes(error.code)) { unavailable.push({ dataset: name }); return; }
+        throw error;
+      }
+      const page = data as { key: string; data: Rows[number] }[];
+      for (const row of page) yield row.data;
+      if (page.length < pageSize) return;
+      const last = page.at(-1)?.key;
+      if (!last || last === after) throw new Error('Lettura incompleta del prezzario.');
+      after = last;
+    }
+  }
+  async function* trash() {
+    for (let offset = 0; ; offset += pageSize) {
+      signal.throwIfAborted();
+      await check?.();
+      const { data, error } = await db.rpc('imprelio_trash_list', { org })
+        .order('deleted_at', { ascending: false }).order('kind').order('id').range(offset, offset + pageSize - 1).abortSignal(signal);
+      if (error) {
+        if (!offset && ['42883', 'PGRST202'].includes(error.code)) { unavailable.push({ dataset: 'trash_summary' }); return; }
+        throw error;
+      }
+      const page = data as Rows;
+      yield* page;
+      if (page.length < pageSize) return;
+    }
+  }
+  return [...tables.map(table => ({ name: table.name, rows: dataset(table) })),
+    ...regionalTables.map(name => ({ name, rows: regional(name) })), { name: 'trash_summary', rows: trash() }];
+}
+
+function includeBackupRow(name: string, row: Rows[number], sites: Set<unknown>, originals: BackupSnapshot['originals']) {
+  if (name === 'sites') sites.add(row.id);
+  if (name !== 'document_imports' && name !== 'estimate_pdf_files') return true;
+  const pdf = name === 'estimate_pdf_files';
+  if ((pdf || row.site_id !== null) && !sites.has(row.site_id)) return false;
+  originals.push(backupOriginalSchema.parse(pdf ? { ...row, source: 'estimate-pdf', mime_type: 'application/pdf' }
+    : { ...row, source: 'intake' }));
+  return true;
+}
+
+export async function readCloudBackup(db: Database, org: string, signal: AbortSignal): Promise<BackupSnapshot> {
+  const unavailable: BackupSnapshot['unavailable'] = [];
+  const sets = await Promise.all(partitions(db, org, unavailable, signal).map(async ({ name, rows }) => {
+    const collected: Rows = [];
+    for await (const row of rows) collected.push(row);
+    return { name, collected };
+  }));
+  const originals: BackupSnapshot['originals'] = [];
+  const sites = new Set<unknown>();
+  const datasets = Object.fromEntries(sets.map(({ name, collected }) => [name,
+    collected.filter(row => includeBackupRow(name, row, sites, originals))]));
+  const order = sets.map(set => set.name);
+  unavailable.sort((a, b) => order.indexOf(a.dataset) - order.indexOf(b.dataset));
+  originals.sort((a, b) => Number(a.source === 'estimate-pdf') - Number(b.source === 'estimate-pdf'));
+  return { datasets, originals, unavailable };
+}
+
+export function cloudBackupContents(db: Database, org: string, signal: AbortSignal, check?: () => Promise<void>) {
+  const originals: BackupSnapshot['originals'] = [];
+  const unavailable: BackupSnapshot['unavailable'] = [];
+  const counts: Record<string, number> = {};
+  const sites = new Set<unknown>();
+  async function* exportData() {
+    const sets = partitions(db, org, unavailable, signal, check);
+    yield '{';
+    for (const [index, { name, rows }] of sets.entries()) {
+      counts[name] = 0;
+      yield (index ? ',' : '') + JSON.stringify(name) + ':[';
+      for await (const row of rows) {
+        if (!includeBackupRow(name, row, sites, originals)) continue;
+        yield (counts[name]++ ? ',' : '') + JSON.stringify(row);
+      }
+      yield ']';
+    }
+    originals.sort((a, b) => Number(a.source === 'estimate-pdf') - Number(b.source === 'estimate-pdf'));
+    yield '}';
+  }
+  return { data: exportData(), counts, originals, unavailable };
 }

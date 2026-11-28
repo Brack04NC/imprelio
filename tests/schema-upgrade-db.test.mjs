@@ -24,7 +24,7 @@ test('Il pacchetto rileva le versioni precedenti, aggiorna fino all’ultima e p
     assert.equal(before.esito, version === target ? 'OK' : 'AGGIORNAMENTO_DISPONIBILE');
     assert.deepEqual(before.migrazioni_da_applicare, expectedMigrations);
 
-    if (!['202611180011', '202611180012', '202611180015', '202611180020', target].includes(version)) continue;
+    if (!['202611180011', '202611180012', '202611180015', '202611180020', '202611180035', target].includes(version)) continue;
     await db.exec('begin');
     const result = (await db.exec(upgrade)).at(-1).rows[0];
     assert.deepEqual(result, { esito: 'OK', migrazione_rilevata: target, migrazione_attesa: target, controlli: before.controlli });

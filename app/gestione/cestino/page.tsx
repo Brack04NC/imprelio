@@ -1,19 +1,17 @@
 import type { Metadata } from 'next';
-import { notFound, redirect } from 'next/navigation';
+import { redirect } from 'next/navigation';
 import { Shell } from '@/components/shell';
 import { TrashWorkspace } from '@/components/trash-workspace';
-import { session } from '@/lib/backend';
+import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { isTrashListMigrationMissing, readTrashEntries } from '@/lib/trash-backend';
 
 export const metadata: Metadata = { title: 'Cestino' };
 
-export default async function Cestino({ searchParams }: { searchParams: Promise<{ azienda?: string }> }) {
+export default async function Cestino({ searchParams }: { searchParams: Promise<{ azienda?: string | string[] }> }) {
   const query = await searchParams;
-  const organization = typeof query.azienda === 'string' ? query.azienda.toLowerCase() : null;
-  const { identity, db, signedIn } = await session(organization);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
-  if (db && organization && identity.org.id !== organization) notFound();
   const entries = db ? await readTrashEntries(db, identity.org.id).catch((error: unknown) => {
     if (isTrashListMigrationMissing(error)) return null;
     throw error;

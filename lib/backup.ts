@@ -40,40 +40,56 @@ export const backupExclusions = [
 
 const jsonFile = (name: string, input: unknown) => ({ name, input: JSON.stringify(input, null, 2) });
 
-export async function assembleBackup(identity: Identity, preferences: unknown, snapshot: BackupSnapshot, now: Date,
-  readFile: (file: BackupOriginal) => Promise<Blob>, onProgress: (current: number, total: number) => void,
+type BackupFileInput = Blob | ReadableStream<Uint8Array>;
+export type BackupContents = {
+  data: AsyncIterable<string> | string;
+  counts: Record<string, number>;
+  originals: BackupOriginal[];
+  unavailable: BackupSnapshot['unavailable'];
+};
+
+export async function streamWorkspaceBackup(identity: Identity, preferences: unknown, source: BackupContents, now: Date,
+  readFile: (file: BackupOriginal) => Promise<BackupFileInput>, onProgress: (current: number, total: number) => void,
   signal: AbortSignal) {
   const settings = z.json().parse(preferences ?? {});
-  const { downloadZip } = await import('client-zip');
+  const { makeZip } = await import('client-zip');
   const saved: (BackupOriginal & { path: string })[] = [];
   const missing: BackupOriginal[] = [];
   async function* contents() {
     signal.throwIfAborted();
-    yield jsonFile('dati.json', snapshot.datasets);
+    yield { name: 'dati.json', input: source.data };
     yield jsonFile('impostazioni.json', settings);
-    for (const [index, file] of snapshot.originals.entries()) {
+    for (const [index, file] of source.originals.entries()) {
       signal.throwIfAborted();
-      onProgress(index + 1, snapshot.originals.length);
-      let blob: Blob;
+      onProgress(index + 1, source.originals.length);
+      let input: BackupFileInput;
       try {
-        blob = await readFile(file);
-        if (blob.size !== file.size_bytes || blob.type !== file.mime_type) throw new Error('Il file è incompleto.');
+        input = await readFile(file);
+        if (input instanceof Blob && (input.size !== file.size_bytes || input.type !== file.mime_type)) {
+          throw new Error('Il file è incompleto.');
+        }
       } catch { signal.throwIfAborted(); missing.push(file); continue; }
       const path = backupOriginalPath(file);
       saved.push({ ...file, path });
-      yield { name: path, input: blob };
+      yield { name: path, size: file.size_bytes, input };
     }
     signal.throwIfAborted();
     yield jsonFile('manifesto.json', {
       app: 'Imprelio', version: 1, exported_at: now.toISOString(),
       organization: { id: identity.org.id, name: identity.org.name },
       source: identity.demo ? 'demo' : 'supabase',
-      datasets: Object.fromEntries(Object.entries(snapshot.datasets).map(([name, rows]) => [name, rows.length])),
-      unavailable: snapshot.unavailable,
-      originals: saved,
-      missing_originals: missing,
-      exclusions: backupExclusions,
+      datasets: source.counts, unavailable: source.unavailable,
+      originals: saved, missing_originals: missing, exclusions: backupExclusions,
     });
   }
-  return { blob: await downloadZip(contents()).blob(), missing: missing.length };
+  return { stream: makeZip(contents()), missing };
+}
+
+export async function assembleBackup(identity: Identity, preferences: unknown, snapshot: BackupSnapshot, now: Date,
+  readFile: (file: BackupOriginal) => Promise<Blob>, onProgress: (current: number, total: number) => void,
+  signal: AbortSignal) {
+  const data = JSON.stringify(snapshot.datasets, null, 2);
+  const counts = Object.fromEntries(Object.entries(snapshot.datasets).map(([name, rows]) => [name, rows.length]));
+  const zip = await streamWorkspaceBackup(identity, preferences, { ...snapshot, data, counts }, now, readFile, onProgress, signal);
+  return { blob: await new Response(zip.stream).blob(), missing: zip.missing.length };
 }

@@ -2,5 +2,5 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "regions": ["fra1"],
-  "crons": [{ "path": "/api/pwa/push/dispatch", "schedule": "0 7 * * *" }]
+  "crons": [{ "path": "/api/pwa/push/dispatch", "schedule": "0 7 * * *" }, { "path": "/api/backup/cleanup", "schedule": "25 7 * * *" }]
 }

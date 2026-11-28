@@ -4,7 +4,8 @@ import { redirect } from 'next/navigation';
 import { z } from 'zod';
 import { EstimatePricing } from '@/components/estimate-pricing';
 import { Shell } from '@/components/shell';
-import { readClientOptions, session } from '@/lib/backend';
+import { readClientOptions, pageSession } from '@/lib/backend';
+import { performanceEnabled } from '@/lib/performance-rollout';
 import { demoSeed } from '@/lib/demo';
 import { romeDate } from '@/lib/domain';
 import { readPricing } from '@/lib/estimate-pricing-backend';
@@ -14,10 +15,10 @@ import { demoSiteOptions } from '@/lib/operations-demo';
 export const metadata: Metadata = { title: 'Preventivi da PDF' };
 
 export default async function PreventiviComputo({ searchParams }: {
-  searchParams: Promise<{ azienda?: string; cantiere?: string; preventivo?: string; pdf?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; cantiere?: string; preventivo?: string; pdf?: string }>;
 }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await session(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const quoteParam = z.uuid().safeParse(query.preventivo);
@@ -37,7 +38,7 @@ export default async function PreventiviComputo({ searchParams }: {
   }) : { rates: [], quotes: [] };
   return <Shell identity={identity} section="preventivi-computo">
     {pricing ? <EstimatePricing key={JSON.stringify([identity.org.id, query.cantiere, requestedQuote, requestedPdf])} identity={identity} initial={pricing}
-      sites={sites} clients={clients} today={today} requestedSite={query.cantiere} requestedQuote={requestedQuote} requestedPdf={requestedPdf}/> :
+      indexedPricing={performanceEnabled('computi', identity.org.id, identity.demo)} sites={sites} clients={clients} today={today} requestedSite={query.cantiere} requestedQuote={requestedQuote} requestedPdf={requestedPdf}/> :
       <section className="empty panel"><strong>Preventivi da PDF in attesa dell’aggiornamento del database</strong>
         <p>Applica la migrazione Preventivi da computo in Supabase.</p><Link href={back} className="button secondary">Torna ai computi</Link>
       </section>}

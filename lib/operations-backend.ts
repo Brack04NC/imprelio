@@ -1,7 +1,7 @@
 import 'server-only';
 import type { database } from './backend';
 import { vehicleStockConversionError, vehicleStockMovementError } from './operation-resources';
-import { areas, type OperationArea, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types';
+import { areas, OperationConflict, type OperationArea, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types';
 import { maintenanceScheduleError, vehicleMaintenance } from './vehicle-maintenance';
 import { isItalianRegion } from './italian-regions';
 
@@ -39,7 +39,7 @@ export async function operationSites(db: Database, organization: string, withReg
   }
 }
 
-export async function writeOperation(db: Database, organization: string, action: OperationWrite) {
+export async function writeOperation(db: Database, organization: string, action: OperationWrite): Promise<OperationRecord> {
   if (action.action === 'save' && vehicleMaintenance(action)) {
     const { error } = await db.from('vehicle_assignments').select('site_id').eq('organization_id', organization).limit(0);
     if (error && ['42703', '42P01', 'PGRST204', 'PGRST205'].includes(error.code)) {
@@ -47,8 +47,10 @@ export async function writeOperation(db: Database, organization: string, action:
     }
     if (error) throw new Error('Impossibile verificare le assegnazioni. Riprova.');
   }
-  const { error } = await db.rpc('imprelio_operation_write', { org: organization, payload: action });
-  if (!error) return;
+  const { data, error } = await db.rpc('imprelio_operation_write_checked', { org: organization, payload: action });
+  if (!error && data) return data as OperationRecord;
+  if (error?.code === 'PT409') throw new OperationConflict();
+  if (!error) throw new Error('Salvataggio non riuscito. Riprova.');
   if (error.code === '23P01' && error.message.includes('manutenzione')) throw new Error(maintenanceScheduleError);
   if (error.code === 'P0001') {
     if (error.message === 'I veicoli non hanno movimenti di magazzino') throw new Error(vehicleStockMovementError);
@@ -58,6 +60,6 @@ export async function writeOperation(db: Database, organization: string, action:
   }
   if (error.code === 'P0002' || error.code === '23503') throw new Error('La scheda, il cantiere o l’articolo collegato non è più disponibile.');
   if (error.code === '42501') throw new Error('L’azienda non è accessibile con questo profilo.');
-  if (error.code === '42P01' || error.code === 'PGRST202') throw new Error('Il database va aggiornato con la migrazione Operatività.');
+  if (['42P01', '42883', 'PGRST202'].includes(error.code)) throw new Error('Aggiorna il database con la migrazione 045 per salvare le schede operative.');
   throw new Error('Salvataggio non riuscito. Riprova.');
 }

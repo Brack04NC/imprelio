@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
+import { documentPageSchema } from '../lib/document-intake.ts';
 
 test('L’archivio documenti collega metadati e originali privati senza duplicare i PDF dei computi', async t => {
   const db = new PGlite({ extensions: { btree_gist } });
@@ -32,7 +33,7 @@ test('L’archivio documenti collega metadati e originali privati senza duplicar
   `);
   const folder = new URL('../supabase/migrations/', import.meta.url);
   const prerequisites = (await readdir(folder)).filter(name => name.endsWith('.sql') && name < '202611180016').sort();
-  const archiveMigrations = ['202611180017_archivio_documenti.sql', '202611180018_cestino_rls.sql', '202611180019_cestino_documenti.sql'];
+  const archiveMigrations = ['202611180017_archivio_documenti.sql', '202611180018_cestino_rls.sql', '202611180019_cestino_documenti.sql', '202611180036_archivio_paginato.sql'];
   for (const name of [...prerequisites, ...archiveMigrations]) await db.exec(await readFile(new URL(name, folder), 'utf8'));
 
   const bucket = 'document-originals';
@@ -162,10 +163,56 @@ test('L’archivio documenti collega metadati e originali privati senza duplicar
   await assert.rejects(attach(estimate), { code: 'P0002' });
   await put(org + '/' + original + '.pdf', 37, 'application/pdf', 'estimate-source-pdfs');
   await db.query('select public.imprelio_finish_estimate_pdf($1,$2)', [org, original]);
+  const beforeExtraction = (await db.query("select public.imprelio_document_page($1, '', 'estimate', 1) as result", [org])).rows[0].result;
+  assert.equal(beforeExtraction.entries[0].extraction.status, 'unreadable');
+  documentPageSchema.parse(beforeExtraction);
   assert.deepEqual((await attach(estimate)).document_extraction, estimate);
   assert.deepEqual((await attach(estimate)).document_extraction, estimate);
   assert.deepEqual(await published(), [{ extraction }]);
+  const page = async (search = '', kind = '', number = 1) => (await db.query(
+    'select public.imprelio_document_page($1,$2,$3,$4) as value', [org, search, kind, number],
+  )).rows[0].value;
+  assert.deepEqual((await page('CANTIERE')).entries.map(file => file.source).sort(), ['estimate-pdf', 'intake']);
+  assert.equal((await page('', 'estimate')).matched, 1);
+  await signIn(outsider);
+  assert.equal((await page()).total, 0);
+  await db.exec('set role anon');
+  await assert.rejects(page(), { code: '42501' });
+  await db.exec('reset role');
+  const fixture = { ...extraction, fields: { ...extraction.fields, text: 'x'.repeat(24000) } };
+  await db.query(`
+    insert into public.document_imports (organization_id,id,created_by,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction)
+    select $1, gen_random_uuid(), $2, 'invoice', case when n = 200 then 'Ultima _%.pdf' else 'Another ' || n || '.pdf' end,
+      'application/pdf', 37, $3, date '2025-12-31' - n, now(), $4::jsonb from generate_series(1,200) n
+  `, [org, owner, site, JSON.stringify(fixture)]);
+  await signIn(owner);
+  const first = await page();
+  assert.deepEqual(documentPageSchema.parse(first), first);
+  assert.equal(first.entries.length, 12);
+  assert.equal(first.total, 202);
+  const pageBytes = Buffer.byteLength(JSON.stringify(first));
+  assert.ok(pageBytes < 65536);
+  t.diagnostic(`Archivio, 12 riepiloghi su ${first.total} documenti: ${pageBytes} byte.`);
+  assert.ok(first.entries.every(file => !Object.hasOwn(file.extraction.fields, 'text')));
+  assert.equal((await page('_%')).entries[0].file_name, 'Ultima _%.pdf');
+  assert.equal((await page('_%')).matched, 1);
+  assert.equal((await page('x'.repeat(50))).matched, 0);
+  const last = await page('', '', 1000);
+  assert.equal(last.page, 17);
+  assert.equal(last.entries.at(-1).file_name, 'Ultima _%.pdf');
   await db.query("select public.imprelio_trash_write($1,'estimate_pdf',$2,'delete')", [org, original]);
   await assert.rejects(attach(estimate), { code: 'P0002' });
   assert.deepEqual((await db.query('select document_extraction from public.estimate_pdf_files')).rows, []);
+  assert.equal((await page('', 'estimate')).matched, 0);
+  await trash('estimate_pdf', original, 'restore');
+  assert.equal((await page('', 'estimate')).matched, 1);
+  await db.exec('reset role');
+  await db.query(`insert into public.document_imports
+    (organization_id,id,created_by,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction)
+    select organization_id,id,$3,'invoice',file_name,'application/pdf',size_bytes,site_id,uploaded_at,uploaded_at,$4::jsonb
+    from public.estimate_pdf_files where organization_id=$1 and id=$2`, [org, original, owner, JSON.stringify(extraction)]);
+  await signIn(owner);
+  const collisions = (await page('Computo.pdf')).entries.filter(entry => entry.id === original);
+  assert.deepEqual(collisions.map(entry => entry.source), ['estimate-pdf', 'intake']);
+
 });

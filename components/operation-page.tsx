@@ -12,11 +12,14 @@ import { SiteFromEstimate } from './site-from-estimate';
 import { Shell, orgLink } from './shell';
 import { useTrashRemoval } from './trash-removal';
 import { documentIntakeHref } from '@/lib/document-intake';
+import { useWarehousePage, warehouseRequest } from './use-warehouse-page';
+import { collectOptions, type OptionPage } from '@/lib/option-pages';
+import { warehouseKey, warehouseStart, type WarehousePage } from '@/lib/warehouse';
 import { useRomeToday } from './use-rome-today';
 import type { Identity } from '@/lib/domain';
 import { demoKey } from '@/lib/demo';
-import { demoSiteOptions, localOperations, operationsKey, updateLocalOperation } from '@/lib/operations-demo';
-import { areas, type Definition, type Field, type OperationArea, type OperationKind, type OperationRecord, type OperationWrite, type Option, type SiteOption, type Values } from '@/lib/operation-types';
+import { demoSiteOptions, localOperations, operationsKey, saveLocalOperation } from '@/lib/operations-demo';
+import { areas, OperationConflict, type Definition, type Field, type OperationArea, type OperationKind, type OperationRecord, type OperationWrite, type Option, type SiteOption, type Values } from '@/lib/operation-types';
 import { applicableFields, operationDefinition, validateOperation } from '@/lib/operations';
 import { documentLineQuantity, formatQuantity } from '@/lib/operation-documents';
 import { formatStockQuantity, getWarehouseAvailability, isBelowMinimum, isStockArticle, isVehicleArticle, stockMinimum } from '@/lib/operation-resources';
@@ -56,9 +59,9 @@ function effectiveStatus(record: OperationRecord, today: string) {
   return period && vehicleMaintenanceState(period, today) === 'active' ? 'inactive' : record.status;
 }
 
-export function OperationPage({ identity, area, today: initialToday, initial, sites, requestedSite, requestedKind, requestedVehicle, requestedRecord, editVehicle }: {
-  identity: Identity; area: OperationArea; today: string; initial: OperationRecord[]; sites: SiteOption[];
-  requestedSite?: string; requestedKind?: string; requestedVehicle?: string; requestedRecord?: string; editVehicle?: boolean;
+export function OperationPage({ identity, area, today: initialToday, initial, sites, warehouse, requestedSite, requestedKind, requestedVehicle, requestedRecord, requestedArticle, editVehicle }: {
+  identity: Identity; area: OperationArea; today: string; initial: OperationRecord[]; sites: SiteOption[]; warehouse?: WarehousePage;
+  requestedSite?: string; requestedKind?: string; requestedVehicle?: string; requestedRecord?: string; requestedArticle?: string; editVehicle?: boolean;
 }) {
   const router = useRouter();
   const today = useRomeToday(initialToday, area === 'magazzino');
@@ -68,6 +71,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
     ? requestedVehicle.toLowerCase() : '';
   const fleetView = area === 'magazzino' && (requestedKind === 'veicoli' || Boolean(linkedId));
   const [kind, setKind] = useState(fleetView ? 'article' : kinds.find(value => value === requestedKind) ?? kinds[0]);
+  const [articleFilter, setArticleFilter] = useState(requestedArticle ?? '');
   const [vehicleFilter, setVehicleFilter] = useState(linkedId);
   const [records, setRecords] = useState(initial);
   const [recordsReady, setRecordsReady] = useState(!identity.demo);
@@ -75,7 +79,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const [siteFilter, setSiteFilter] = useState(typeof requestedSite === 'string' && /^[a-f0-9-]{36}$/i.test(requestedSite) ? requestedSite : '');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
-  const [archive, setArchive] = useState(() => Boolean(linkedId && initial.some(record => record.id === linkedId && record.archived)));
+  const [archive, setArchive] = useState(() => warehouse?.archive ?? Boolean(linkedId && initial.some(record => record.id === linkedId && record.archived)));
   const [page, setPage] = useState(1);
   const [editor, setEditor] = useState<Editing | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,8 +92,23 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const inFlight = useRef(false);
   const definition = operationDefinition(kind);
   const AreaIcon = areaIcons[area];
-  const warehouseAvailability = useMemo(() => area === 'magazzino' ? getWarehouseAvailability(records) : new Map<string, bigint>(), [area, records]);
-  const warehouseVehicles = useMemo(() => new Set(records.filter(isVehicleArticle).map(record => record.id)), [records]);
+  const [revision, setRevision] = useState(0);
+  const [remoteArticles, setRemoteArticles] = useState<Option[]>([]);
+  const editorRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => editorRequest.current?.abort(), []);
+  const initialFilters = warehouseStart(initialToday, { tipo: requestedKind, veicolo: requestedVehicle, scheda: requestedRecord, cantiere: requestedSite, articolo: requestedArticle });
+  const firstKey = warehouseKey({ ...initialFilters, archive: warehouse?.archive ?? false });
+  const remote = useWarehousePage(identity.org.id, warehouse, firstKey, {
+    kind: kind === 'movement' ? 'movement' : 'article', fleet: fleetView, query, status, archive, page, today,
+    site: definition.site !== 'none' && availableSites.some(site => site.id === siteFilter) ? siteFilter : null,
+    article: kind === 'movement' ? articleFilter || null : null, vehicle: vehicleFilter || null, selected: requestedRecord ?? null,
+  }, revision);
+  const pageRecords = warehouse ? remote.page?.records ?? [] : records;
+  const referenceRecords = warehouse ? remote.page?.related ?? [] : records;
+  const warehouseAvailability = useMemo(() => warehouse
+    ? new Map(Object.entries(remote.page?.balances ?? {}).map(([id, amount]) => [id, BigInt(amount)]))
+    : area === 'magazzino' ? getWarehouseAvailability(records) : new Map<string, bigint>(), [area, records, warehouse, remote.page]);
+  const warehouseVehicles = new Set(referenceRecords.filter(isVehicleArticle).map(record => record.id));
   const movementFor = editor && editor !== 'create' && 'movementFor' in editor ? editor.movementFor : '';
   const editingRecord = editor && editor !== 'create' && 'id' in editor ? editor : undefined;
   const returnToVehicle = Boolean(editVehicle && editingRecord?.id === linkedId);
@@ -98,6 +117,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
     if (identity.demo) {
       setRecords(localOperations(today, area));
     } else {
+      if (warehouse) { setRevision(value => value + 1); return; }
       if (action === 'delete') setRecords(previous => previous.filter(record => record.id !== id));
       router.refresh();
     }
@@ -126,21 +146,46 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   useEffect(() => {
     if (identity.demo) return;
     function refreshRecords() {
-      if (document.visibilityState === 'visible' && !inFlight.current) router.refresh();
+      if (document.visibilityState === 'visible' && !inFlight.current) {
+        if (warehouse) setRevision(value => value + 1); else router.refresh();
+      }
     }
     window.addEventListener('focus', refreshRecords);
     return () => window.removeEventListener('focus', refreshRecords);
-  }, [identity.demo, router]);
+  }, [identity.demo, router, warehouse]);
 
   function selectKind(value: OperationKind) {
+    if (editorRequest.current) {
+      editorRequest.current.abort();
+      editorRequest.current = null;
+      if (!inFlight.current) setBusy(false);
+    }
     if (value !== 'article') setVehicleFilter('');
+    if (value !== 'movement') setArticleFilter('');
     if (value !== kind) setArchive(false);
     setKind(value); setStatus(''); setQuery(''); setPage(1); setNotice(undefined);
   }
 
   function openView(value: Editing) {
     focusBack.current = document.activeElement as HTMLElement;
-    setEditor(value);
+    if (!warehouse) { setEditor(value); return; }
+    const item = typeof value === 'object' && 'id' in value ? value : null;
+    const articles = kind === 'movement' || (typeof value === 'object' && 'movementFor' in value);
+    if (!item && !articles) { setEditor(value); return; }
+    editorRequest.current?.abort();
+    const controller = new AbortController();
+    editorRequest.current = controller;
+    setBusy(true);
+    warehouseRequest<{ record: OperationRecord | null; articles: OptionPage }>(identity.org.id,
+      { mode: 'editor', id: item?.id ?? null, articles }, controller.signal)
+      .then(async data => {
+        const options = await collectOptions(offset => warehouseRequest<OptionPage>(identity.org.id, {
+          mode: 'options', offset,
+        }, controller.signal), data.articles);
+        if (!controller.signal.aborted) { setRemoteArticles(options); setEditor(data.record ?? value); }
+      })
+      .catch(error => { if (!controller.signal.aborted) setNotice({ text: error.message, error: true }); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
   }
   function closeView() {
     setEditor(null);
@@ -166,31 +211,27 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
             throw new Error(maintenanceScheduleError);
           }
         }
-        record = updateLocalOperation(today, action);
+        record = await saveLocalOperation(today, action);
       } else {
         const response = await fetch('/api/operativita?' + new URLSearchParams({ azienda: identity.org.id }), {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
         });
         const result = await response.json().catch(() => null);
-        if (!response.ok || !result) throw new Error(result?.error || 'Salvataggio non riuscito. Riprova.');
-        const updated_at = new Date().toISOString();
-        if (action.action === 'save') {
-          const { action: _, ...saved } = action;
-          record = { ...saved, archived: false, updated_at };
-        } else {
-          const previous = records.find(item => item.id === action.id)!;
-          record = { ...previous, archived: action.action === 'archive', updated_at };
-        }
-        if (!returnToVehicle) router.refresh();
+        if (response.status === 409) throw new OperationConflict();
+        if (!response.ok || !result?.record) throw new Error(result?.error || 'Salvataggio non riuscito. Riprova.');
+        record = result.record;
+        if (warehouse) setRevision(value => value + 1);
+        else if (!returnToVehicle) router.refresh();
       }
       if (['article', 'worker', 'order', 'invoice'].includes(record.kind)) notifyUrgentChanges(identity.org.id);
-      setRecords(previous => [record, ...previous.filter(item => item.id !== record.id)]);
+      if (!warehouse) setRecords(previous => [record, ...previous.filter(item => item.id !== record.id)]);
       if (action.action === 'save' && action.kind === kind) {
         setArchive(false);
         setPage(1);
         if (status && status !== effectiveStatus(record, today)) setStatus('');
         if (filterBySite && filterBySite.id !== record.site_id) setSiteFilter('');
         if (vehicleFilter && vehicleFilter !== record.id) setVehicleFilter('');
+        if (kind === 'movement' && articleFilter && record.fields.article_id !== articleFilter) setArticleFilter('');
         if (!matchesSearch(record)) setQuery('');
       }
       setNotice({ text: action.action === 'archive' ? 'Scheda archiviata.' : action.action === 'restore' ? 'Scheda ripristinata.' : 'Scheda salvata.' });
@@ -200,6 +241,13 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) opener.focus({ preventScroll: true });
         else listHeading.current?.focus();
       });
+    } catch (error) {
+      if (error instanceof OperationConflict) {
+        if (identity.demo) setRecords(localOperations(today, area));
+        else if (warehouse) setRevision(value => value + 1);
+        else router.refresh();
+      }
+      throw error;
     } finally { inFlight.current = false; setBusy(false); }
   }
 
@@ -214,40 +262,44 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const needle = query.trim().toLocaleLowerCase('it');
   const filterBySite = definition.site !== 'none' && selectedSite;
   const filterByVehicle = kind === 'article' && vehicleFilter;
-  const linkedVehicle = filterByVehicle && records.find(record => record.id === vehicleFilter && record.kind === 'article'
+  const linkedVehicle = warehouse ? remote.page?.linkedVehicle : filterByVehicle && records.find(record => record.id === vehicleFilter && record.kind === 'article'
     && record.fields.category === 'vehicles');
-  const linkedRecord = requestedRecord && records.find(record => record.id === requestedRecord && record.kind === kind && !record.archived);
-  const hasFilters = Boolean(needle || status || filterBySite || filterByVehicle);
-  const kindRecords = records.filter(record => record.kind === kind && (!fleetView || record.fields.category === 'vehicles'));
-  const active = kindRecords.filter(record => !record.archived).length;
-  const archived = kindRecords.length - active;
+  const filterByArticle = kind === 'movement' && articleFilter;
+  const linkedArticle = warehouse ? remote.page?.linkedArticle : filterByArticle && records.find(record => record.id === articleFilter && isStockArticle(record));
+  const linkedRecord = warehouse ? remote.page?.linkedRecord : requestedRecord && records.find(record => record.id === requestedRecord && record.kind === kind && !record.archived);
+  const hasFilters = Boolean(needle || status || filterBySite || filterByVehicle || filterByArticle);
+  const kindRecords = pageRecords.filter(record => record.kind === kind && (!fleetView || record.fields.category === 'vehicles'));
+  const active = remote.page?.active ?? kindRecords.filter(record => !record.archived).length;
+  const archived = remote.page?.archived ?? kindRecords.length - active;
   function matchesSearch(record: OperationRecord) {
     return !needle || [record.title, ...Object.values(record.fields), siteById.get(record.site_id ?? '')?.name]
       .some(value => value?.toLocaleLowerCase('it').includes(needle));
   }
   const filtered = kindRecords.filter(record => record.archived === archive
-    && (!filterBySite || record.site_id === filterBySite.id) && (!filterByVehicle || linkedVehicle && record.id === linkedVehicle.id)
+    && (!filterBySite || record.site_id === filterBySite.id) && (!filterByArticle || (linkedArticle && record.fields.article_id === articleFilter))
+    && (!filterByVehicle || linkedVehicle && record.id === linkedVehicle.id)
     && (!status || effectiveStatus(record, today) === status) && matchesSearch(record))
     .sort((first, second) => Number(second.id === requestedRecord) - Number(first.id === requestedRecord)
       || second.updated_at.localeCompare(first.updated_at) || first.title.localeCompare(second.title, 'it'));
-  const pageCount = Math.max(1, Math.ceil(filtered.length / numberPerPage));
-  const shownPage = Math.min(page, pageCount);
-  const shown = filtered.slice((shownPage - 1) * numberPerPage, shownPage * numberPerPage);
-  const articles = records.filter(record => isStockArticle(record) && !record.archived)
+  const pageCount = Math.max(1, Math.ceil((remote.page?.total ?? filtered.length) / numberPerPage));
+  const shownPage = remote.page?.page ?? Math.min(page, pageCount);
+  const shown = warehouse ? pageRecords : filtered.slice((shownPage - 1) * numberPerPage, shownPage * numberPerPage);
+  const articles = warehouse ? remoteArticles : records.filter(record => isStockArticle(record) && !record.archived)
     .map(record => ({ value: record.id, label: record.title + (record.fields.unit ? ' · ' + record.fields.unit : '') }));
   const historicalArticle = editingRecord?.archived && editingRecord.kind === 'movement'
-    ? records.find(record => record.kind === 'article' && record.id === editingRecord.fields.article_id)
+    ? referenceRecords.find(record => record.kind === 'article' && record.id === editingRecord.fields.article_id)
     : undefined;
   const editorArticles = historicalArticle && !articles.some(article => article.value === historicalArticle.id)
     ? [...articles, { value: historicalArticle.id, label: historicalArticle.title }]
     : articles;
-  const needsArticle = kind === 'movement' && !articles.length;
+  const needsArticle = kind === 'movement' && (warehouse ? remote.page?.hasArticles === false : !articles.length);
   const selectedVisible = shown.some(record => record.id === requestedRecord);
 
   useEffect(() => {
     if (!editVehicle || !recordsReady || !linkedVehicle || linkedVehicle.archived || linkedEditorOpened.current || editor) return;
     linkedEditorOpened.current = true;
-    setEditor(linkedVehicle);
+    const item = pageRecords.find(record => record.id === linkedVehicle.id);
+    if (item) openView(item);
   }, [editVehicle, recordsReady, linkedVehicle, editor]);
 
   useEffect(() => {
@@ -288,7 +340,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         {(area === 'magazzino' || area === 'personale') && <Link className="button secondary" href={orgLink('/gestione/assegnazioni-veicoli', identity)}>
           <Truck size={18}/> Assegnazioni veicoli
         </Link>}
-        {kind !== 'estimate' && <button className="button primary" disabled={busy} onClick={openCreate}>
+        {kind !== 'estimate' && <button className="button primary" disabled={busy || Boolean(warehouse && !remote.page)} onClick={openCreate}>
           <Plus size={19}/> {fleetView ? 'Nuovo veicolo' : `Aggiungi ${needsArticle ? 'articolo' : definition.singular.toLocaleLowerCase('it')}`}
         </button>}
       </div>
@@ -322,7 +374,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
       </Link>}
     </div>}
 
-    <section className={styles.list} aria-labelledby="operation-list-heading">
+    <section className={styles.list} aria-busy={warehouse ? !remote.page && !remote.error : undefined} data-performance-ready={area === 'magazzino' && recordsReady && (!warehouse || (remote.page && !remote.error)) ? 'magazzino' : undefined} aria-labelledby="operation-list-heading">
       <div className={styles.listHeading}><div><h2 id="operation-list-heading" ref={listHeading} tabIndex={-1}>{fleetView ? 'Veicoli' : kind === 'estimate' ? 'Elenco computi' : definition.plural}</h2>
         {kind !== 'estimate' && <p>{fleetView ? 'Consulta i mezzi aziendali, le scadenze e lo storico di utilizzo.' : definition.description}</p>}</div>
         <div className={styles.listActions}>
@@ -342,14 +394,20 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
           <option value="">Tutti i cantieri</option>{availableSites.map(site => <option key={site.id} value={site.id}>{site.name} · {site.city}</option>)}
         </select></label>}
       </div>
+      {filterByArticle && <div className={styles.linkedVehicle}>
+        <span>Movimenti dell’articolo <strong>{linkedArticle ? linkedArticle.title : 'selezionato'}</strong></span>
+        <button type="button" className="button text-button" onClick={() => { setArticleFilter(''); setPage(1); }}>Mostra tutti i movimenti</button>
+      </div>}
       {linkedVehicle && <div className={styles.linkedVehicle}>
         <span>Veicolo selezionato <strong>{linkedVehicle.title}</strong></span>
         <button type="button" className="button text-button" onClick={() => { setVehicleFilter(''); setPage(1); }}>Mostra tutti i veicoli</button>
       </div>}
       <StatusToast text={notice?.text} error={notice?.error} onClose={() => setNotice(undefined)}/>
-      {recordsReady && requestedRecord && !linkedRecord && !archive && kind === (requestedKind ?? kinds[0]) &&
+      {recordsReady && (!warehouse || remote.page) && requestedRecord && !linkedRecord && !archive && kind === (requestedKind ?? kinds[0]) &&
         <p role="status" className={styles.linkedVehicle}>La scheda collegata non è più disponibile tra le schede attive.</p>}
-      {shown.length > 0 ? <ul className={styles.cards} role="list">{shown.map(record => {
+      {warehouse && remote.error ? <div className={styles.empty} role="alert"><p>{remote.error}</p>
+        <button type="button" className="button secondary" onClick={() => setRevision(value => value + 1)}>Riprova</button></div>
+        : warehouse && !remote.page ? <p role="status">Caricamento magazzino…</p> : shown.length > 0 ? <ul className={styles.cards} role="list">{shown.map(record => {
         const site = siteById.get(record.site_id ?? '');
         const siteHref = site && orgLink('/cantieri/' + site.id, identity);
         const available = warehouseAvailability.get(record.id) ?? 0n;
@@ -382,7 +440,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
               </div></div>
             <h3 ref={selected ? selectedHeading : undefined} tabIndex={selected ? -1 : undefined}>{record.title}</h3>
             {record.record_date && <time dateTime={record.record_date}>{dateLabel(record.record_date)}</time>}
-            {definition.summary?.(record, records).filter(Boolean).map((value, index) => <p key={index} className={styles.summary}>{value}</p>)}
+            {definition.summary?.(record, referenceRecords).filter(Boolean).map((value, index) => <p key={index} className={styles.summary}>{value}</p>)}
             {historicalVehicleMovement && <p className={styles.summary}>Movimento storico del veicolo</p>}
             {stockArticle && <dl className={styles.stock}>
               <div><dt>Disponibilità</dt><dd>{formatStockQuantity(available)} {record.fields.unit}</dd></div>
@@ -430,7 +488,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         {hasFilters ? <>
           <p>{filterByVehicle && !linkedVehicle ? 'Il veicolo collegato non è disponibile.' : 'Prova senza i filtri attuali.'}</p>
           <button type="button" className="button secondary" onClick={() => {
-            setQuery(''); setStatus(''); setSiteFilter(''); setVehicleFilter(''); setPage(1);
+            setQuery(''); setStatus(''); setSiteFilter(''); setVehicleFilter(''); setArticleFilter(''); setPage(1);
           }}>Azzera filtri</button>
         </> : <p>{archive ? 'Le schede archiviate compariranno qui.' : needsArticle
           ? 'Aggiungi un articolo prima di registrare un carico o uno scarico.' : 'Aggiungi la prima scheda per iniziare.'}</p>}
@@ -441,7 +499,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
       </div>}
     </section>
     {editor && <OperationEditor key={kind + ':' + (movementFor || editingRecord?.id || 'new')}
-      definition={movementFor ? operationDefinition('movement') : definition} record={editingRecord} today={today}
+      definition={editingRecord ? operationDefinition(editingRecord.kind) : movementFor ? operationDefinition('movement') : definition} record={editingRecord} today={today}
       identity={identity} sites={availableSites} articles={editorArticles} movementFor={movementFor} fleetView={fleetView && !movementFor}
       selectedSite={selectedSite?.id ?? ''} onClose={closeView} save={persist}
       onSiteCreated={site => setAvailableSites(previous => [site, ...previous.filter(item => item.id !== site.id)])}/>}
@@ -542,7 +600,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
         maintenance_to: isVehicle && maintenance.enabled ? maintenance.end_date : '',
       } : fields;
       await save({ action: 'save', id: identifier.current, kind: definition.kind, title, status, site_id: site || null,
-        record_date: date || null, fields: savedFields, lines: lines.map(line => line.fields) });
+        expected_updated_at: record?.updated_at ?? null, record_date: date || null, fields: savedFields, lines: lines.map(line => line.fields) });
     } catch (failure) {
       setError({ text: failure instanceof Error ? failure.message : 'Salvataggio non riuscito.' });
     } finally { inFlight.current = false; setBusy(false); }
@@ -630,7 +688,11 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
         </fieldset>
         {error && <p ref={errorRef} tabIndex={-1} className={`form-error ${styles.editorError}`} role="alert">{error.text}</p>}
       </div>
-      <footer className="drawer-footer"><button type="button" disabled={busy} className="button secondary" onClick={onClose}>{readOnly ? 'Torna all’elenco' : 'Annulla'}</button>
+      <footer className="drawer-footer">{record && isStockArticle(record) &&
+        <Link className="button text-button" href={orgLink('/gestione/magazzino?' + new URLSearchParams({
+          tipo: 'movement', articolo: record.id,
+        }), identity)}>Storico movimenti <ArrowUpRight size={16}/></Link>}
+        <button type="button" disabled={busy} className="button secondary" onClick={onClose}>{readOnly ? 'Torna all’elenco' : 'Annulla'}</button>
         {!readOnly && <button type="submit" className="button primary" disabled={busy}>{busy ? 'Salvataggio…' : 'Salva scheda'}</button>}</footer>
     </form>
   </Drawer>

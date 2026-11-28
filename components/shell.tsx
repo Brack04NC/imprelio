@@ -3,6 +3,7 @@
 import { PwaWorkspace } from './pwa-workspace';
 
 import Image from 'next/image';
+import dynamic from 'next/dynamic';
 import Link, { useLinkStatus } from 'next/link';
 import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Search, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
   PanelLeftClose, PanelLeftOpen, ArrowUpRight } from 'lucide-react';
@@ -20,6 +21,8 @@ import { FunctionDock } from './function-dock';
 import { useOrganizationBranding } from './use-organization-branding';
 import { UserAvatar } from './user-avatar';
 import { usePreferenceStore, WorkspacePreferencesProvider } from './workspace-preferences';
+
+const WorkspacePerformance = dynamic(() => import('./workspace-performance'), { ssr: false });
 
 // Each page renders a new Shell, so retain the menu offsets for this browser tab.
 const sidebarScrollOffsets = new Map<string, number>();
@@ -247,6 +250,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
         ...workspaceNavigation[id], id, href: orgLink(workspaceNavigation[id].href, identity),
       }))}/>}
       <FeedbackHost/>
+      {identity.performancePilot && <WorkspacePerformance identity={identity} section={section}/>}
     </div>
   </div></PwaWorkspace></WorkspacePreferencesProvider>;
 }

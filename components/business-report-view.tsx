@@ -4,6 +4,7 @@ import type { buildBusinessReport, ReportFilters } from '@/lib/business-reports'
 import { formatDate } from '@/lib/domain';
 import { formatEuro } from '@/lib/operation-documents';
 import styles from './business-report.module.css';
+import type { InvoiceList } from './use-report-invoices';
 
 type Report = ReturnType<typeof buildBusinessReport>;
 type Invoice = Report['invoices'][number];
@@ -134,7 +135,17 @@ export function StatisticsResources({ figures }: { figures: Report['activity'] }
   </Panel>;
 }
 
-function CashStatus({ summary, today, settled }: { summary: Report['summary']; today: string; settled: Invoice[] }) {
+type DetailsNavigation = { more: (list: InvoiceList) => void; busy: boolean };
+
+function MoreInvoices({ list, busy, more }: DetailsNavigation & { list: InvoiceList }) {
+  return <button type="button" className={`button secondary ${styles.loadMore}`} disabled={busy} onClick={() => more(list)}>
+    {busy ? 'Caricamento…' : 'Carica altre fatture'}
+  </button>;
+}
+
+function CashStatus({ summary, today, settled, total, more, busy }: DetailsNavigation & {
+  summary: Report['summary']; today: string; settled: Invoice[]; total: number;
+}) {
   return <Panel id="report-cash" title="Incassi, pagamenti e scadenze" Icon={Wallet}
     description="Importi IVA inclusa. Incassi e pagamenti seguono la data di saldo. Crediti e debiti aperti si riferiscono alle fatture del periodo.">
     <dl className={styles.cashGrid}>
@@ -149,9 +160,12 @@ function CashStatus({ summary, today, settled }: { summary: Report['summary']; t
     {summary.missingPaidDate > 0 && <ul className={styles.quality} aria-label="Dati sui pagamenti da verificare">
       <li>Fatture saldate senza data di saldo · {count.format(summary.missingPaidDate)}</li>
     </ul>}
-    {settled.length > 0 && <details className={styles.dataDetails}>
-      <summary>Dettaglio incassi e pagamenti ({count.format(settled.length)})</summary>
-      <InvoiceTable rows={settled} id="Incassi e pagamenti per data di saldo"/>
+    {total > 0 && <details className={styles.dataDetails} onToggle={event => {
+      if (event.currentTarget.open && !settled.length) more('settled');
+    }}>
+      <summary>Dettaglio incassi e pagamenti ({count.format(total)})</summary>
+      {settled.length > 0 && <InvoiceTable rows={settled} id="Incassi e pagamenti per data di saldo"/>}
+      {settled.length < total && <MoreInvoices list="settled" busy={busy} more={more}/>}
     </details>}
   </Panel>;
 }
@@ -197,7 +211,7 @@ function InvoiceTable({ rows, id }: { rows: Invoice[]; id: string }) {
   </div>;
 }
 
-function Documents({ report, balance }: { report: Report; balance: boolean }) {
+function Documents({ report, balance, more, busy }: DetailsNavigation & { report: Report; balance: boolean }) {
   const { invoices, summary } = report;
   const shown = 12;
   return <Panel id="report-documents" title="Fatture del periodo" Icon={ReceiptText}
@@ -209,15 +223,18 @@ function Documents({ report, balance }: { report: Report; balance: boolean }) {
     </ul>}
     {!invoices.length ? <p className={styles.empty}>Nessuna fattura trovata per questi filtri.</p> : <>
       <InvoiceTable rows={invoices.slice(0, shown)} id="Dettaglio fatture, scorrimento orizzontale"/>
-      {invoices.length > shown && <details className={styles.dataDetails}>
-        <summary>Altre fatture ({count.format(invoices.length - shown)})</summary>
-        <InvoiceTable rows={invoices.slice(shown)} id="Altre fatture, scorrimento orizzontale"/>
+       {report.invoiceCount > shown && <details className={styles.dataDetails} onToggle={event => {
+        if (event.currentTarget.open && invoices.length === shown) more('issued');
+      }}>
+        <summary>Altre fatture ({count.format(report.invoiceCount - shown)})</summary>
+        {invoices.length > shown && <InvoiceTable rows={invoices.slice(shown)} id="Altre fatture, scorrimento orizzontale"/>}
+        {invoices.length < report.invoiceCount && <MoreInvoices list="issued" more={more} busy={busy}/>}
       </details>}
     </>}
   </Panel>;
 }
 
-export function BusinessReportView({ mode, report, filters, today }: {
+export function BusinessReportView({ mode, report, filters, today, more, busy }: DetailsNavigation & {
   mode: 'statistics' | 'balance'; report: Report; filters: ReportFilters; today: string;
 }) {
   const { summary } = report;
@@ -226,9 +243,11 @@ export function BusinessReportView({ mode, report, filters, today }: {
     {' '}Bozze e importi incompleti sono riepilogati a parte.</p>;
   const details = <>
     {limitations}
-    <CashStatus summary={summary} today={today} settled={report.settledInvoices}/>
+    {(report.invoices.length < report.invoiceCount || report.settledInvoices.length < report.settledCount) &&
+      <p className={styles.printHint}>Questa stampa contiene le fatture già caricate. Per includerle tutte, usa «Stampa resoconto» in Imprelio.</p>}
+    <CashStatus summary={summary} today={today} settled={report.settledInvoices} total={report.settledCount} more={more} busy={busy}/>
     <SiteMargins sites={report.sites}/>
-    <Documents report={report} balance={mode === 'balance'}/>
+    <Documents report={report} balance={mode === 'balance'} more={more} busy={busy}/>
   </>;
 
   if (mode === 'statistics') return <div className={styles.report}>

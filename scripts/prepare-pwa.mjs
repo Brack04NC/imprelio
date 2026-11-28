@@ -23,7 +23,7 @@ const icons = await Promise.all(iconSpecs.map(async ({ path, size, fraction }) =
 }));
 
 const assets = ['offline.html', 'offline-view.js', 'offline-view.css', 'pwa-vault.js',
-  'brand/imprelio-apple-touch-icon.png', 'brand/imprelio-favicon.ico'];
+  'brand/imprelio-apple-touch-icon.png'];
 const files = await Promise.all(assets.map(async path => ({ path, bytes: await readFile(new URL(path, publicFolder)) })));
 const version = createHash('sha256').update(template);
 for (const { path, bytes } of [...files, ...icons]) {

@@ -5,7 +5,7 @@ import { clientSchema } from '@/lib/client-directory';
 import { demoKey, getDemoBacking } from '@/lib/demo';
 import type { Client, Identity } from '@/lib/domain';
 import { isDemoTombstoned } from '@/lib/trash-storage';
-import { Drawer } from './editor';
+import { Drawer, focusOnDialogOpen } from './editor';
 
 export function EstimateClientEditor({ identity, today, initialName, onClose, onCreated }: {
   identity: Identity; today: string; initialName?: string; onClose: () => void; onCreated: (client: Client) => void;
@@ -66,7 +66,7 @@ export function EstimateClientEditor({ identity, today, initialName, onClose, on
   return <Drawer title="Nuovo cliente" onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={save} aria-busy={busy}>
       <fieldset className="form-grid drawer-fields" disabled={busy}>
-        <label>Nome o ragione sociale<input autoFocus name="name" required maxLength={140} defaultValue={initialName?.slice(0, 140)}/></label>
+        <label>Nome o ragione sociale<input ref={focusOnDialogOpen} name="name" required maxLength={140} defaultValue={initialName?.slice(0, 140)}/></label>
         <label>Email<input name="email" type="email" maxLength={254}/></label>
         <label>Telefono<input name="phone" type="tel" maxLength={50}/></label>
         {error && <p className="form-error" role="alert">{error}</p>}

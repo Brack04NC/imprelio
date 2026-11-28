@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
+import { PerformanceVitals } from '@/components/performance-vitals';
 import { PwaRegister } from '@/components/pwa-install';
-import { PwaSessionLifecycle } from '@/components/pwa-workspace';
+import { PwaSessionLifecycle } from '@/components/pwa-session-lifecycle';
 import '@fontsource-variable/inter';
 import './globals.css';
 
@@ -22,5 +23,5 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: '#101e32' };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="it"><body><PwaRegister/><PwaSessionLifecycle/>{children}</body></html>;
+  return <html lang="it"><body><PwaRegister/><PwaSessionLifecycle/>{process.env.IMPRELIO_PERFORMANCE_ROLLOUT?.includes('misure@') && <PerformanceVitals/>}{children}</body></html>;
 }

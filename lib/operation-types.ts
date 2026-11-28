@@ -48,8 +48,14 @@ export type Definition = {
   totals?: (fields: Values, lines: Values[]) => { label: string; value: string }[];
 };
 export type OperationWrite =
-  | { action: 'save' } & Omit<OperationRecord, 'archived' | 'updated_at'>
+  | { action: 'save'; expected_updated_at: string | null } & Omit<OperationRecord, 'archived' | 'updated_at'>
   | { action: 'archive' | 'restore'; id: string; kind: OperationKind };
+
+export class OperationConflict extends Error {
+  constructor() {
+    super('La scheda è cambiata dopo l’apertura. Le modifiche qui inserite sono ancora visibili. Per usare i dati più recenti, chiudi la scheda e riaprila.');
+  }
+}
 export type SiteOption = { id: string; name: string; city: string; client_id: string | null; client: string; region_code?: ItalianRegion | null };
 
 export const areas = {
