@@ -8,6 +8,7 @@ import { performanceEnabled } from '@/lib/performance-rollout';
 import { readDashboard } from '@/lib/home-dashboard-backend';
 import { readDemoDashboard } from '@/lib/home-dashboard-demo';
 import { hasPlatformAccess } from '@/lib/platform-overview-backend';
+import { romeTime } from '@/lib/vehicle-periods';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
@@ -18,8 +19,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
     if (signedIn && db && await hasPlatformAccess(db)) redirect('/accessi/aziende');
     redirect(signedIn ? '/login?errore=accesso' : '/login');
   }
-  const today = romeDate();
+  const now = new Date();
+  const today = romeDate(now);
   const previews = !!db && performanceEnabled('dashboard', identity.org.id, identity.demo);
   const initial = db ? (previews ? emptyDashboardData : await readDashboard(db, identity.org.id, today)) : readDemoDashboard(today, false);
-  return <HomeDashboard key={JSON.stringify([identity.org.id, identity.accountId, identity.email, identity.org.role])} previews={previews} identity={identity} today={today} initial={initial}/>;
+  return <HomeDashboard key={JSON.stringify([identity.org.id, identity.accountId, identity.email, identity.org.role])}
+    previews={previews} identity={identity} today={today} initialTime={romeTime(now)} initial={initial}/>;
 }

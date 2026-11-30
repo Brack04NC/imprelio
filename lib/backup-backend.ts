@@ -2,10 +2,11 @@ import 'server-only';
 
 import type { database } from './backend';
 import { backupOriginalSchema, type BackupSnapshot } from './backup';
+import { scaffoldRecordColumns } from './site-scaffolds';
 
 type Database = Awaited<ReturnType<typeof database>>;
 type Rows = BackupSnapshot['datasets'][string];
-type Table = { name: string; columns: string; order?: string; finalized?: boolean; legacy?: string; required?: boolean };
+type Table = { name: string; columns: string; order?: string; finalized?: boolean; legacy?: string | string[]; required?: boolean };
 const pageSize = 300;
 
 // Allowlist the fields so account data and future internal columns cannot enter the export.
@@ -15,10 +16,13 @@ const tables: Table[] = [
     legacy: 'id,number,name,city,address,manager,status,client_id', required: true },
   { name: 'interventions', columns: 'id,site_id,kind,zone,due_date,time,notes,status', required: true },
   { name: 'operation_records', columns: 'id,kind,site_id,title,status,record_date,fields,lines,archived,updated_at' },
-  { name: 'vehicle_assignments', columns: 'id,vehicle_id,assignee_id,site_id,periods,updated_at', legacy: 'id,vehicle_id,assignee_id,periods,updated_at' },
+  { name: 'vehicle_assignments', columns: 'id,vehicle_id,assignee_id,site_id,periods,updated_at,booked_by',
+    legacy: ['id,vehicle_id,assignee_id,site_id,periods,updated_at', 'id,vehicle_id,assignee_id,periods,updated_at'] },
   { name: 'vehicle_log_entries', columns: 'id,vehicle_id,kind,state,title,start_date,end_date,operator_id,site_id,location,notes,operator_name,site_name,updated_at' },
   { name: 'site_staff_assignments', columns: 'id,site_id,assignee_id,periods,created_at,updated_at' },
-  { name: 'programme_equipment_assignments', columns: 'id,site_id,assignee_id,article_id,work_date,quantity,created_at,updated_at' },
+  { name: 'site_scaffold_records', columns: scaffoldRecordColumns },
+  { name: 'programme_equipment_assignments', columns: 'id,site_id,assignee_id,article_id,work_date,quantity,created_at,updated_at,start_time,end_time',
+    legacy: 'id,site_id,assignee_id,article_id,work_date,quantity,created_at,updated_at' },
   { name: 'attendance_entries', columns: 'id,person_id,work_date,kind,start_time,end_time,workplace,site_id,updated_at' },
   { name: 'worker_deadlines', columns: 'id,worker_id,category,title,completed_on,due_on,archived,updated_at' },
   { name: 'estimate_rates', columns: 'id,label,code,phrase,unit,kind,months,price' },
@@ -80,20 +84,21 @@ export function streamBackupSnapshot(snapshot: BackupSnapshot) {
 // IDs and counts survive the current page, so a long OCR archive does not become a single blob.
 function partitions(db: Database, org: string, unavailable: BackupSnapshot['unavailable'], signal: AbortSignal, check?: () => Promise<void>) {
   async function* dataset(table: Table) {
-    let columns = table.columns;
+    const columnVariants = [table.columns, ...(typeof table.legacy === 'string' ? [table.legacy] : table.legacy ?? [])];
+    let variant = 0;
     const key = table.order ?? 'id';
     let after: string | undefined;
     for (;;) {
       signal.throwIfAborted();
       await check?.();
+      const columns = columnVariants[variant];
       const query = db.from(table.name).select(columns).eq('organization_id', org).order(key).limit(pageSize);
       if (table.finalized) query.not('uploaded_at', 'is', null);
       if (after) query.gt(key, after);
       const { data, error } = await query.abortSignal(signal);
       if (error) {
-        if (!after && table.legacy && columns !== table.legacy && ['42703', 'PGRST204'].includes(error.code)) {
-          columns = table.legacy;
-          unavailable.push({ dataset: table.name, fields: table.columns.split(',').filter(column => !columns.split(',').includes(column)) });
+        if (!after && variant + 1 < columnVariants.length && ['42703', 'PGRST204'].includes(error.code)) {
+          variant++;
           continue;
         }
         if (!after && !table.required && ['42P01', 'PGRST205'].includes(error.code)) {
@@ -101,6 +106,9 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
           return;
         }
         throw error;
+      }
+      if (!after && variant) {
+        unavailable.push({ dataset: table.name, fields: table.columns.split(',').filter(column => !columns.split(',').includes(column)) });
       }
       const page = data as unknown as Rows;
       yield* page;

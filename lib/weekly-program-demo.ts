@@ -1,14 +1,16 @@
 import { getDemo } from './demo.ts';
 import { getWarehouseAvailability, isVehicleArticle, parseStockQuantity } from './operation-resources.ts';
 import { demoSiteOptions, localOperations } from './operations-demo.ts';
-import type { SiteStaffAssignmentAction } from './site-staff-assignments.ts';
+import { putSiteStaffDay, removeSiteStaffDay, type SiteStaffAssignment, type SiteStaffAssignmentAction,
+  type SiteStaffPeriod } from './site-staff-assignments.ts';
 import {
   readLocalCompanySiteStaffAssignments, siteStaffAssignmentsKey, writeLocalSiteStaffAssignments,
 } from './site-staff-assignments-demo.ts';
-import { localVehicleAssignments, updateLocalVehicleAssignment, vehicleAssignmentsKey } from './vehicle-assignments.ts';
+import { localVehicleAssignments, prepareLocalVehicleAssignment, updateLocalVehicleAssignment, validateVehicleAssignment,
+  vehicleAssignmentsKey } from './vehicle-assignments.ts';
 import { periodsOverlap } from './vehicle-periods.ts';
 import {
-  isWeeklyVehicleDay, parseWeeklyProgramEquipment, updateWeeklyStaffDays, validateWeeklyProgramAction, weeklyProgramSelection, weeklyStaffCovers,
+  isWeeklyVehicleDay, parseWeeklyProgramEquipment, validateWeeklyProgramAction, weeklyDayPeriod, weeklyProgramSelection, weeklyStaffCovers,
   type WeeklyProgramAction, type WeeklyProgramData, type WeeklyProgramEquipment,
 } from './weekly-program.ts';
 
@@ -68,10 +70,20 @@ export function readLocalWeeklyProgram(today: string, weekStart: string): Weekly
 }
 
 type StaffAction = Extract<WeeklyProgramAction, { action: 'staff_save' | 'staff_remove' }>;
+type StaffEdit = Extract<WeeklyProgramAction, { action: 'staff_edit' }>;
 type EquipmentAction = Extract<WeeklyProgramAction, { action: 'equipment_save' | 'equipment_remove' }>;
 type VehicleAction = Extract<WeeklyProgramAction, { action: 'vehicle_save' | 'vehicle_remove' }>;
 
 const stale = () => new Error('Il Programma è cambiato. Aggiorna la settimana prima di riprovare.');
+
+function staffChange(current: SiteStaffAssignment | undefined, site_id: string, assignee_id: string,
+  periods: SiteStaffPeriod[]): SiteStaffAssignmentAction {
+  if (!periods.length && current) return { action: 'remove', id: current.id, site_id, expected_updated_at: current.updated_at };
+  return {
+    action: 'save', id: current?.id ?? crypto.randomUUID(), site_id, assignee_id,
+    expected_updated_at: current?.updated_at ?? null, periods,
+  };
+}
 
 function writeWeeklyStaff(today: string, actions: readonly StaffAction[]) {
   const { assignments, assignees } = readLocalCompanySiteStaffAssignments(today);
@@ -94,25 +106,53 @@ function writeWeeklyStaff(today: string, actions: readonly StaffAction[]) {
     const changed = entries.filter(row => Boolean(current && weeklyStaffCovers(current, row.work_date)) !== add);
     if (!changed.length) continue;
     if ((!add || expected_updated_at !== null) && expected_updated_at !== (current?.updated_at ?? null)) throw stale();
-    const periods = updateWeeklyStaffDays(current?.periods ?? [], changed.map(row => row.work_date), add);
-    if (periods.length) {
-      changes.push({
-        action: 'save', id: current?.id ?? crypto.randomUUID(), site_id, assignee_id,
-        expected_updated_at: current?.updated_at ?? null, periods,
-      });
-    } else if (current) changes.push({ action: 'remove', id: current.id, site_id, expected_updated_at: current.updated_at });
+    let periods = current?.periods ?? [];
+    for (const row of changed) {
+      if (row.action === 'staff_save') {
+        if (!weeklyStaffCovers({ periods }, row.work_date)) {
+          periods = putSiteStaffDay(periods, row.work_date, row.start_time, row.end_time);
+        }
+      } else {
+        periods = removeSiteStaffDay(periods, row.work_date);
+      }
+    }
+    changes.push(staffChange(current, site_id, assignee_id, periods));
   }
   writeLocalSiteStaffAssignments(today, changes);
 }
 
-function requirePlanningTarget(today: string, siteId: string, assigneeId: string | null, day: string) {
-  if (!getDemo(today).sites.some(row => row.id === siteId)) throw new Error('Il cantiere non è più disponibile.');
-  if (!assigneeId) return;
+function writeWeeklyStaffEdit(today: string, input: StaffEdit) {
   const { assignments, assignees } = readLocalCompanySiteStaffAssignments(today);
-  if (!assignees.some(row => row.id === assigneeId && !row.archived)
-    || !assignments.some(row => row.site_id === siteId && row.assignee_id === assigneeId && weeklyStaffCovers(row, day))) {
-    throw new Error('Assegna prima la persona o la squadra a questo cantiere nella giornata scelta.');
+  const source = assignments.find(row => row.site_id === input.previous_site_id && row.assignee_id === input.previous_assignee_id);
+  const original = source?.periods.find(row => row.start_date <= input.previous_work_date && input.previous_work_date <= row.end_date);
+  if (!source || !original) throw stale();
+  const sameEntry = source.site_id === input.site_id && source.assignee_id === input.assignee_id;
+  const sameDay = input.previous_work_date === input.work_date;
+  if (sameEntry && sameDay && (original.start_time ?? null) === (input.start_time ?? null)
+    && (original.end_time ?? null) === (input.end_time ?? null)) return;
+  if (source.updated_at !== input.expected_updated_at) throw stale();
+  if (!getDemo(today).sites.some(row => row.id === input.site_id)
+    || !assignees.some(row => row.id === input.assignee_id && !row.archived)) {
+    throw new Error('Il cantiere o la risorsa non è più disponibile.');
   }
+  const destination = sameEntry ? source : assignments.find(row => row.site_id === input.site_id && row.assignee_id === input.assignee_id);
+  if (!(sameEntry && sameDay) && destination && weeklyStaffCovers(destination, input.work_date)) {
+    throw new Error('La persona o la squadra è già in programma nel cantiere per quel giorno.');
+  }
+  const sourcePeriods = removeSiteStaffDay(source.periods, input.previous_work_date);
+  const destinationPeriods = putSiteStaffDay(sameEntry ? sourcePeriods : destination?.periods ?? [], input.work_date,
+    input.start_time, input.end_time);
+  const changes = [staffChange(destination, input.site_id, input.assignee_id, destinationPeriods)];
+  if (!sameEntry) changes.unshift(staffChange(source, source.site_id, source.assignee_id, sourcePeriods));
+  writeLocalSiteStaffAssignments(today, changes);
+}
+
+function planningRoster(today: string, siteId: string, day: string) {
+  if (!getDemo(today).sites.some(row => row.id === siteId)) throw new Error('Il cantiere non è più disponibile.');
+  const { assignments, assignees } = readLocalCompanySiteStaffAssignments(today);
+  const active = new Set(assignees.filter(row => !row.archived).map(row => row.id));
+  return assignments.filter(row => row.site_id === siteId && active.has(row.assignee_id) && weeklyStaffCovers(row, day))
+    .map(row => row.assignee_id);
 }
 
 function writeWeeklyEquipment(today: string, input: EquipmentAction) {
@@ -125,12 +165,15 @@ function writeWeeklyEquipment(today: string, input: EquipmentAction) {
     return;
   }
   const { action: _, expected_updated_at, ...data } = input;
-  requirePlanningTarget(today, data.site_id, data.assignee_id, data.work_date);
+  if (!planningRoster(today, data.site_id, data.work_date).includes(data.assignee_id)) {
+    throw new Error('Assegna prima la persona o la squadra a questo cantiere nella giornata scelta.');
+  }
   const article = localOperations(today, 'magazzino').find(row => row.id === data.article_id);
   if (article?.kind !== 'article' || article.archived || article.status !== 'active' || article.fields.category !== 'equipment')
     throw new Error('L’attrezzatura selezionata non è disponibile.');
   if (current && current.site_id === data.site_id && current.assignee_id === data.assignee_id
     && current.work_date === data.work_date && current.article_id === data.article_id
+    && (current.start_time ?? null) === (data.start_time ?? null) && (current.end_time ?? null) === (data.end_time ?? null)
     && parseStockQuantity(current.quantity) === parseStockQuantity(data.quantity)) return;
   if ((current?.updated_at ?? null) !== expected_updated_at) throw stale();
   if (rows.some(row => row.id !== data.id && row.site_id === data.site_id && row.assignee_id === data.assignee_id
@@ -140,24 +183,44 @@ function writeWeeklyEquipment(today: string, input: EquipmentAction) {
   localStorage.setItem(weeklyEquipmentKey, JSON.stringify([{ ...data, updated_at }, ...rows.filter(row => row.id !== input.id)]));
 }
 
-function writeWeeklyVehicle(today: string, input: VehicleAction) {
+function writeWeeklyVehicle(today: string, input: VehicleAction, actorName?: string) {
   const current = localVehicleAssignments(today).find(row => row.id === input.id);
-  if (current && (!current.site_id || !isWeeklyVehicleDay(current.periods, input.work_date)))
+  const originalDay = input.action === 'vehicle_save' ? input.previous_work_date ?? input.work_date : input.work_date;
+  const sameRequestedPeriod = input.action === 'vehicle_save' && current?.periods.length === 1
+    && JSON.stringify(current.periods[0]) === JSON.stringify(weeklyDayPeriod(input.work_date, input));
+  if (current && (!current.site_id || (!isWeeklyVehicleDay(current.periods, originalDay) && !sameRequestedPeriod)))
     throw new Error('Per modificare questo periodo, apri Assegnazioni veicoli.');
   const { id, expected_updated_at } = input;
   if (input.action === 'vehicle_remove') {
     updateLocalVehicleAssignment(today, { action: 'remove', id, expected_updated_at });
     return;
   }
-  const { site_id, assignee_id, vehicle_id, work_date } = input;
-  requirePlanningTarget(today, site_id, assignee_id, work_date);
-  updateLocalVehicleAssignment(today, {
+  const { site_id, assignee_id, vehicle_id, work_date, start_time, end_time } = input;
+  const roster = planningRoster(today, site_id, work_date);
+  if (!assignee_id) throw new Error('Seleziona la persona o squadra a cui assegnare il veicolo.');
+  const action = validateVehicleAssignment({
     action: 'save', id, site_id, assignee_id, vehicle_id, expected_updated_at,
-    periods: [{ start_date: work_date, end_date: work_date }],
+    periods: [weeklyDayPeriod(work_date, input)],
   });
+  const prepared = prepareLocalVehicleAssignment(today, action, actorName);
+  if (input.add_staff && !roster.length) {
+    const previousStaff = localStorage.getItem(siteStaffAssignmentsKey);
+    writeWeeklyStaff(today, [{ action: 'staff_save', site_id, assignee_id, work_date, start_time, end_time, expected_updated_at: null }]);
+    try {
+      if (prepared.rows) localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(prepared.rows));
+    } catch (error) {
+      if (previousStaff === null) localStorage.removeItem(siteStaffAssignmentsKey);
+      else localStorage.setItem(siteStaffAssignmentsKey, previousStaff);
+      throw error;
+    }
+    return;
+  }
+  if (input.add_staff && prepared.rows) throw new Error('Il personale del cantiere è cambiato. Aggiorna la settimana e scegli chi è già in programma.');
+  if (!roster.includes(assignee_id)) throw new Error('Assegna prima la persona o la squadra a questo cantiere nella giornata scelta.');
+  if (prepared.rows) localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(prepared.rows));
 }
 
-export async function writeLocalWeeklyProgram(today: string, input: unknown): Promise<void> {
+export async function writeLocalWeeklyProgram(today: string, input: unknown, actorName?: string): Promise<void> {
   const action = validateWeeklyProgramAction(input);
   let storageKey;
   let write: () => void;
@@ -169,6 +232,11 @@ export async function writeLocalWeeklyProgram(today: string, input: unknown): Pr
       write = () => writeWeeklyStaff(today, action.action === 'staff_batch' ? action.entries : [action]);
       break;
     }
+    case 'staff_edit': {
+      storageKey = siteStaffAssignmentsKey;
+      write = () => writeWeeklyStaffEdit(today, action);
+      break;
+    }
     case 'equipment_save':
     case 'equipment_remove':
       storageKey = weeklyEquipmentKey;
@@ -177,9 +245,16 @@ export async function writeLocalWeeklyProgram(today: string, input: unknown): Pr
     case 'vehicle_save':
     case 'vehicle_remove':
       storageKey = vehicleAssignmentsKey;
-      write = () => writeWeeklyVehicle(today, action);
+      write = () => writeWeeklyVehicle(today, action, actorName);
       break;
   }
-  if (globalThis.navigator?.locks) await navigator.locks.request(storageKey, write);
-  else write();
+  if (!globalThis.navigator?.locks) {
+    write();
+    return;
+  }
+  if (action.action === 'vehicle_save' || action.action === 'equipment_save') {
+    await navigator.locks.request(siteStaffAssignmentsKey, () => navigator.locks.request(storageKey, write));
+  } else {
+    await navigator.locks.request(storageKey, write);
+  }
 }

@@ -43,7 +43,13 @@ export async function readSiteStaffAssignments(db: Database, org: string, site: 
 }
 
 export async function writeSiteStaffAssignment(db: Database, org: string, action: SiteStaffAssignmentAction) {
-  const { data, error } = await db.rpc('imprelio_site_staff_assignment_write', { org, payload: action });
+  const parameters = { org, payload: action };
+  let { data, error } = await db.rpc('imprelio_site_staff_assignment_write_v2', parameters);
+  if (error?.code === 'PGRST202' || error?.code === '42883') {
+    if (action.action === 'save' && (action.periods.length > 50 || action.periods.some(period => period.start_time)))
+      throw Object.assign(new Error('Per questo piano del personale serve la migrazione 050.'), { code: 'staff_hours_migration_missing' });
+    ({ data, error } = await db.rpc('imprelio_site_staff_assignment_write', parameters));
+  }
   if (error) throw error;
   return action.action === 'remove' ? null : siteStaffAssignmentSchema.parse(data);
 }

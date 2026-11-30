@@ -22,8 +22,8 @@ type DraftPeriod = Period & { key: string };
 const sortedByName = (a: SiteStaffAssignee, b: SiteStaffAssignee) => a.title.localeCompare(b.title, 'it');
 const dateLabel = (date: string) => formatDate(date, { day: 'numeric', month: 'short', year: 'numeric' });
 
-function createPeriod(start_date = '', end_date = ''): DraftPeriod {
-  return { key: crypto.randomUUID(), start_date, end_date };
+function createPeriod(period: Period = { start_date: '', end_date: '' }): DraftPeriod {
+  return { key: crypto.randomUUID(), ...period };
 }
 
 async function request<T>(url: string, options: RequestInit): Promise<T> {
@@ -85,7 +85,8 @@ export function SiteStaffAssignments({ identity, siteId, today }: { identity: Id
 
   async function save(action: SiteStaffAssignmentAction) {
     if (identity.demo) {
-      await writeLocalSiteStaffAssignment(today, action);
+      if (navigator.locks) await navigator.locks.request(siteStaffAssignmentsKey, () => writeLocalSiteStaffAssignment(today, action));
+      else writeLocalSiteStaffAssignment(today, action);
       setData(readLocalSiteStaffAssignments(today, siteId));
     } else {
       const result = await request<{ assignment: SiteStaffAssignment | null }>(url, {
@@ -124,7 +125,8 @@ export function SiteStaffAssignments({ identity, siteId, today }: { identity: Id
                 <p>{[group, person?.detail, person?.archived && 'Archiviata · Sola lettura'].filter(Boolean).join(' · ')}</p>
                 <ul className={styles.periods} aria-label={`Periodi di ${name}`}>{row.periods.map(period => <li key={period.start_date}>
                   <CalendarDays size={14} aria-hidden="true"/><span><time dateTime={period.start_date}>{dateLabel(period.start_date)}</time>
-                  {period.end_date !== period.start_date && <> – <time dateTime={period.end_date}>{dateLabel(period.end_date)}</time></>}</span>
+                  {period.end_date !== period.start_date && <> – <time dateTime={period.end_date}>{dateLabel(period.end_date)}</time></>}
+                  {period.start_time && <> · <time>{period.start_time}</time>–<time>{period.end_time}</time></>}</span>
                 </li>)}</ul>
               </div>
               {person && !person.archived && <button type="button" className="button secondary" aria-label={`Modifica assegnazione di ${name}`} aria-haspopup="dialog"
@@ -156,7 +158,7 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
 }) {
   const [id] = useState(() => assignment?.id ?? crypto.randomUUID());
   const [assigneeId, setAssigneeId] = useState(assignment?.assignee_id ?? '');
-  const [periods, setPeriods] = useState(() => assignment ? assignment.periods.map(p => createPeriod(p.start_date, p.end_date)) : [createPeriod(today, today)]);
+  const [periods, setPeriods] = useState(() => assignment ? assignment.periods.map(createPeriod) : [createPeriod({ start_date: today, end_date: today })]);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; reload: boolean } | null>(null);
@@ -177,7 +179,7 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
     setPeriods(rows => rows.map(row => {
       if (row.key !== key) return row;
       if (field === 'start_date' && (!row.end_date || row.start_date === row.end_date)) return { ...row, start_date: value, end_date: value };
-      return { ...row, [field]: value };
+      return { ...row, [field]: field.endsWith('_time') ? value || undefined : value };
     }));
     setError(null);
   }
@@ -192,7 +194,7 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
     try {
       const target = { id, site_id: siteId, expected_updated_at: assignment?.updated_at ?? null };
       const action = validateSiteStaffAssignment(removing ? { ...target, action: 'remove' } : {
-        ...target, action: 'save', assignee_id: assigneeId, periods: periods.map(({ start_date, end_date }) => ({ start_date, end_date })),
+        ...target, action: 'save', assignee_id: assigneeId, periods: periods.map(({ key: _, ...period }) => period),
       });
       writing = true;
       await onSave(action);
@@ -225,6 +227,13 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
                 <label>Al<input type="date" required min={period.start_date || '0001-01-01'} max="9999-12-31" value={period.end_date}
                   onChange={event => update(period.key, 'end_date', event.target.value)}/></label>
               </div>
+              {((period.start_date && period.start_date === period.end_date) || period.start_time || period.end_time) &&
+                <div className={styles.dates}>
+                  <label>Inizio (facoltativo)<input type="time" value={period.start_time ?? ''}
+                    onChange={event => update(period.key, 'start_time', event.target.value)}/></label>
+                  <label>Fine (facoltativa)<input type="time" value={period.end_time ?? ''}
+                    onChange={event => update(period.key, 'end_time', event.target.value)}/></label>
+                </div>}
               {!unavailable && periods.length > 1 && <button type="button" className="button text-button" aria-label={`Rimuovi periodo ${index + 1}`} onClick={() => {
                 const next = periods.filter(row => row.key !== period.key);
                 periodFocus.current = next[Math.min(index, next.length - 1)].key;

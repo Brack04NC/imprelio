@@ -13,6 +13,7 @@ import { demoTrashKey } from '@/lib/trash-storage';
 import { Shell, orgLink } from './shell';
 import { Editor } from './editor';
 import { OperationLinks } from './operation-links';
+import { SiteScaffoldRegister } from './site-scaffold-register';
 import { SiteStaffAssignments } from './site-staff-assignments';
 import { AgendaRow, interventionActions, interventionMenuLabel, interventionName, jobIcons } from './agenda-row';
 import { ContextActions } from './context-actions';
@@ -287,6 +288,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
           <div><span className="site-code">{current.site.code}</span><h1 ref={heading} tabIndex={-1}>{current.site.name}</h1></div>
           <Badge label={siteLabels[current.site.status]} tone={current.site.status} />
           <div className={styles.siteActions}>
+            <a className="button secondary" href="#registro-ponteggi"><HardHat size={16} aria-hidden="true"/> Ponteggi e noleggi</a>
             <button type="button" className="button secondary" onClick={() => openEditor({ type: 'site', site: current.site })}><Pencil size={16} aria-hidden="true"/> Modifica cantiere</button>
             <button type="button" className={`button secondary ${styles.deleteButton}`} disabled={Boolean(pendingJob) || loading}
               onClick={event => {
@@ -326,6 +328,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
           </ContextActions>;
         })}</ul> : <div className="empty"><CalendarDays size={26}/><strong>Nessun intervento programmato</strong><p>Aggiungi un sopralluogo, un montaggio o un altro lavoro.</p></div>}
       </section>
+      <SiteScaffoldRegister key={'registro-ponteggi:' + current.site.id} identity={identity} siteId={current.site.id} today={today}/>
       <SiteStaffAssignments key={current.site.id} identity={identity} siteId={current.site.id} today={today}/>
       <OperationLinks identity={identity} site={current.site}/>
     </> : <div className="panel empty" role="status">

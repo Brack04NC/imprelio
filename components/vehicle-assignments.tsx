@@ -260,8 +260,8 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
 
   async function persist(action: VehicleAssignmentAction) {
     if (identity.demo) {
-      const saved = navigator.locks ? await navigator.locks.request(vehicleAssignmentsKey, () => updateLocalVehicleAssignment(today, action))
-        : updateLocalVehicleAssignment(today, action);
+      const store = () => updateLocalVehicleAssignment(today, action, identity.profile?.profile_alias || identity.name);
+      const saved = navigator.locks ? await navigator.locks.request(vehicleAssignmentsKey, store) : store();
       setAssignments(localVehicleAssignments(today));
       return saved;
     }
@@ -353,6 +353,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
               ? <>Cantiere · <Link className={styles.siteLink} href={orgLink(`/cantieri/${site.id}`, identity)}>{describeSite(site)}</Link></>
               : 'Cantiere non disponibile'}</p>}
             {assignment.assignee_id && <p>{[assignee?.title ?? 'Assegnatario non disponibile', group?.singular].filter(Boolean).join(' · ')}</p>}
+            {assignment.booked_by && <p>Registrato da {assignment.booked_by}</p>}
             <ul className={styles.periodTags} aria-label="Periodi assegnati">
               {assignment.periods.map(period => <li key={vehiclePeriodStart(period)}><CalendarDays size={14}/>{describeVehiclePeriod(period)}</li>)}
             </ul>

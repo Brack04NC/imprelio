@@ -1,31 +1,37 @@
 import { z } from 'zod';
 import { calendarDays, calendarLabel, calendarRange, calendarSelection } from './calendar.ts';
-import { plusDays, siteStates } from './domain.ts';
+import { siteStates } from './domain.ts';
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 import { parseStockQuantity } from './operation-resources.ts';
-import { maxSiteStaffPeriods, siteStaffAssignmentSchema, type SiteStaffAssignment } from './site-staff-assignments.ts';
+import { siteStaffAssignmentSchema, type SiteStaffPeriod } from './site-staff-assignments.ts';
 import { vehiclePeriodSchema, periodsOverlap, type VehiclePeriod } from './vehicle-periods.ts';
 
 const id = z.uuid().toLowerCase();
 const date = z.iso.date().refine(value => value >= '0001-01-01');
 const version = z.iso.datetime({ offset: true });
+const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullish();
+const hours = { start_time: time, end_time: time };
 const quantity = z.string().trim().transform(value => value.replace(',', '.')).refine(value => (parseStockQuantity(value) ?? 0n) > 0n);
 const dayTarget = { work_date: date, site_id: id, assignee_id: id };
-const equipment = z.object({ id, ...dayTarget, article_id: id, quantity, updated_at: version });
+const equipment = z.object({ id, ...dayTarget, ...hours, article_id: id, quantity, updated_at: version }).refine(validWeeklyHours);
 const expected = { expected_updated_at: version.nullable() };
 
-const staffSave = z.strictObject({ action: z.literal('staff_save'), ...dayTarget, ...expected });
+const staffSave = z.strictObject({ action: z.literal('staff_save'), ...dayTarget, ...hours, ...expected });
 export const maxWeeklyStaffEntries = 100;
 const weeklyProgramActions = z.discriminatedUnion('action', [
   staffSave,
   z.strictObject({ action: z.literal('staff_remove'), ...dayTarget, ...expected }),
+  z.strictObject({ action: z.literal('staff_edit'), ...dayTarget, ...hours, ...expected,
+    previous_site_id: id, previous_assignee_id: id, previous_work_date: date }),
   z.strictObject({ action: z.literal('staff_batch'), entries: z.array(staffSave).min(1).max(maxWeeklyStaffEntries) }),
-  z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, article_id: id, quantity, ...expected }),
+  z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, ...hours, article_id: id, quantity, ...expected }),
   z.strictObject({ action: z.literal('equipment_remove'), id, ...expected }),
-  z.strictObject({ action: z.literal('vehicle_save'), id, work_date: date, site_id: id, assignee_id: id.nullable(), vehicle_id: id, ...expected }),
+  z.strictObject({ action: z.literal('vehicle_save'), id, work_date: date, site_id: id, assignee_id: id.nullable(), vehicle_id: id,
+    ...hours, ...expected, previous_work_date: date.optional(), add_staff: z.boolean().optional() }),
   z.strictObject({ action: z.literal('vehicle_remove'), id, work_date: date, ...expected }),
 ]);
 export type WeeklyProgramAction = z.infer<typeof weeklyProgramActions>;
+export type WeeklyProgramHours = { start_time?: string | null; end_time?: string | null };
 
 const stock = z.string().regex(/^-?\d+(?:\.\d{1,3})?$/);
 const article = z.object({ id, title: z.string(), unit: z.string(), quantity: stock, available: z.boolean().optional() });
@@ -35,7 +41,7 @@ const vehicle = z.object({
 });
 const vehicleAssignment = z.object({
   id, vehicle_id: id, site_id: id.nullable(), assignee_id: id.nullable(),
-  periods: z.array(vehiclePeriodSchema).min(1), updated_at: version,
+  periods: z.array(vehiclePeriodSchema).min(1), booked_by: z.string().nullish(), updated_at: version,
 }).refine(row => Boolean(row.site_id || row.assignee_id));
 const weekData = z.object({
   weekStart: date, weekEnd: date,
@@ -59,11 +65,26 @@ export type WeeklyProgramData = z.infer<typeof weekData>;
 export type WeeklyProgramEquipment = z.infer<typeof equipment>;
 export type WeeklyProgramArticle = z.infer<typeof article>;
 
+function validWeeklyHours({ start_time, end_time }: WeeklyProgramHours) {
+  if (!start_time && !end_time) return true;
+  return Boolean(start_time && end_time && start_time < end_time);
+}
+
 export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
   const validated = weeklyProgramActions.safeParse(raw);
-  if (validated.success) return validated.data;
+  if (validated.success) {
+    const action = validated.data;
+    const timed = action.action === 'staff_batch' ? action.entries : (
+      action.action === 'staff_save' || action.action === 'staff_edit' || action.action === 'equipment_save' || action.action === 'vehicle_save'
+        ? [action] : []);
+    if (timed.some(entry => !validWeeklyHours(entry))) throw new Error('Inserisci ora di inizio e fine. La fine deve essere successiva all’inizio.');
+    if (action.action === 'vehicle_save' && action.add_staff && !action.assignee_id)
+      throw new Error('Seleziona la persona o squadra da aggiungere al cantiere.');
+    return action;
+  }
   const issue = validated.error.issues[0]?.path.at(-1);
-  if (issue === 'work_date') throw new Error('Seleziona un giorno valido.');
+  if (issue === 'work_date' || issue === 'previous_work_date') throw new Error('Seleziona un giorno valido.');
+  if (issue === 'start_time' || issue === 'end_time') throw new Error('Inserisci orari validi.');
   if (issue === 'quantity') throw new Error('Inserisci una quantità positiva con al massimo tre decimali.');
   if (issue === 'entries') throw new Error(`Seleziona da 1 a ${maxWeeklyStaffEntries} assegnazioni di personale.`);
   throw new Error('Controlla i dati dell’assegnazione prima di salvare.');
@@ -87,54 +108,48 @@ export function weeklyProgramData(raw: unknown, weekStart: string): WeeklyProgra
   return data;
 }
 
-type StaffPeriod = SiteStaffAssignment['periods'][number];
-export function weeklyStaffCovers(row: { periods: readonly StaffPeriod[] }, day: string) {
+export function weeklyStaffCovers(row: { periods: readonly SiteStaffPeriod[] }, day: string) {
   return row.periods.some(period => period.start_date <= day && period.end_date >= day);
 }
 
-function adjustStaffDay(periods: readonly StaffPeriod[], day: string, add: boolean): StaffPeriod[] {
-  if (add) return [...periods, { start_date: day, end_date: day }];
-  return periods.flatMap(period => {
-    if (day < period.start_date || day > period.end_date) return [period];
-    const remaining = [];
-    if (period.start_date < day) remaining.push({ start_date: period.start_date, end_date: plusDays(day, -1) });
-    if (day < period.end_date) remaining.push({ start_date: plusDays(day, 1), end_date: period.end_date });
-    return remaining;
-  });
-}
-
-export function updateWeeklyStaffDays(periods: readonly StaffPeriod[], days: readonly string[], add: boolean) {
-  const changes = [...new Set(days)].filter(day => weeklyStaffCovers({ periods }, day) !== add);
-  if (!changes.length) return [...periods];
-  const intervals = changes.reduce((current, day) => adjustStaffDay(current, day, add), [...periods]);
-  intervals.sort((a, b) => a.start_date.localeCompare(b.start_date));
-  const merged: StaffPeriod[] = [];
-  for (const period of intervals) {
-    const previous = merged.at(-1);
-    if (previous && period.start_date === plusDays(previous.end_date, 1)) previous.end_date = period.end_date;
-    else merged.push({ ...period });
-  }
-  if (merged.length > maxSiteStaffPeriods) throw new Error(`Puoi salvare fino a ${maxSiteStaffPeriods} periodi per assegnazione.`);
-  return merged;
-}
-
 export function weeklyVehicleIncludes(period: VehiclePeriod, workDate: string) {
-  return periodsOverlap(period, { start_date: workDate, end_date: workDate });
+  return periodsOverlap(period, weeklyDayPeriod(workDate));
+}
+
+export function weeklyDayPeriod(day: string, times?: WeeklyProgramHours): VehiclePeriod {
+  const date = { start_date: day, end_date: day };
+  if (!times?.start_time || !times.end_time) return date;
+  return { ...date, start_time: times.start_time, end_time: times.end_time };
 }
 
 export function isWeeklyVehicleDay(periods: readonly VehiclePeriod[], workDate: string) {
-  return periods.length === 1 && periods[0].start_date === workDate && periods[0].end_date === workDate
-    && !periods[0].start_time && !periods[0].end_time;
+  return periods.length === 1 && periods[0].start_date === workDate && periods[0].end_date === workDate;
 }
 
-export function weeklyEquipmentAvailable(article: WeeklyProgramArticle, bookings: readonly WeeklyProgramEquipment[], workDate: string, excludeId?: string) {
+export function weeklyEquipmentAvailable(article: WeeklyProgramArticle, bookings: readonly WeeklyProgramEquipment[],
+  workDate: string, excludeId?: string, times?: WeeklyProgramHours) {
   const [whole, fraction = ''] = article.quantity.replace(/^-/, '').split('.');
   const balance = BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0'));
-  let available = article.quantity.startsWith('-') ? -balance : balance;
+  const available = article.quantity.startsWith('-') ? -balance : balance;
+  const startsAt = times?.start_time ?? '00:00';
+  const endsAt = times?.end_time ?? '24:00';
+  const changes = new Map<string, bigint>();
   for (const booking of bookings) {
-    if (booking.id !== excludeId && booking.article_id === article.id && booking.work_date === workDate) {
-      available -= parseStockQuantity(booking.quantity) ?? 0n;
-    }
+    if (booking.id === excludeId || booking.article_id !== article.id || booking.work_date !== workDate) continue;
+    const bookingStart = booking.start_time ?? '00:00';
+    const bookingEnd = booking.end_time ?? '24:00';
+    const from = bookingStart < startsAt ? startsAt : bookingStart;
+    const to = bookingEnd > endsAt ? endsAt : bookingEnd;
+    if (from >= to) continue;
+    const quantity = parseStockQuantity(booking.quantity) ?? 0n;
+    changes.set(from, (changes.get(from) ?? 0n) + quantity);
+    changes.set(to, (changes.get(to) ?? 0n) - quantity);
   }
-  return available;
+  let committed = 0n;
+  let peak = 0n;
+  for (const date of [...changes.keys()].sort()) {
+    committed += changes.get(date)!;
+    if (committed > peak) peak = committed;
+  }
+  return available - peak;
 }

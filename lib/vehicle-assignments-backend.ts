@@ -15,32 +15,36 @@ export function isVehicleAssignmentsMigrationMissing(error: unknown) {
   return code === '42P01' || code === 'PGRST205' || code === 'PGRST202';
 }
 
-function isSiteColumnMissing(error: { code: string } | null) {
+function isAssignmentColumnMissing(error: { code: string } | null) {
   return error?.code === '42703' || error?.code === 'PGRST204';
 }
 
 function normalizeAssignment(assignment: AssignmentRow): VehicleAssignment {
-  const { id, vehicle_id, assignee_id, site_id = null, periods, updated_at } = assignment;
-  return { id, vehicle_id, assignee_id, site_id, periods, updated_at };
+  const { id, vehicle_id, assignee_id, site_id = null, periods, updated_at, booked_by } = assignment;
+  return { id, vehicle_id, assignee_id, site_id, periods, updated_at, booked_by };
 }
 
 export async function readVehicleAssignmentList(db: Database, organization: string, vehicle?: string) {
   const assignments: VehicleAssignment[] = [];
-  let supportsSiteAssignment = true;
+  let columns = assignmentColumns + ',site_id,booked_by';
   const readPage = (columns: string, offset: number) => {
     const query = db.from('vehicle_assignments').select(columns).eq('organization_id', organization);
     if (vehicle) query.eq('vehicle_id', vehicle);
     return query.order('id').range(offset, offset + pageSize - 1);
   };
   for (let offset = 0; ; offset += pageSize) {
-    let page = await readPage(supportsSiteAssignment ? assignmentColumns + ',site_id' : assignmentColumns, offset);
-    if (offset === 0 && isSiteColumnMissing(page.error)) {
-      supportsSiteAssignment = false;
-      page = await readPage(assignmentColumns, offset);
+    let page = await readPage(columns, offset);
+    if (offset === 0 && isAssignmentColumnMissing(page.error)) {
+      columns = assignmentColumns + ',site_id';
+      page = await readPage(columns, offset);
+      if (isAssignmentColumnMissing(page.error)) {
+        columns = assignmentColumns;
+        page = await readPage(columns, offset);
+      }
     }
     if (page.error) throw page.error;
     assignments.push(...(page.data as unknown as AssignmentRow[]).map(normalizeAssignment));
-    if (page.data.length < pageSize) return { assignments, supportsSiteAssignment };
+    if (page.data.length < pageSize) return { assignments, supportsSiteAssignment: columns !== assignmentColumns };
   }
 }
 
@@ -89,7 +93,7 @@ export async function writeVehicleAssignment(db: Database, organization: string,
   if (error.code === '22023') {
     if (action.action === 'save' && action.site_id) {
       const { error: siteError } = await db.from('vehicle_assignments').select('site_id').eq('organization_id', organization).limit(1);
-      if (isSiteColumnMissing(siteError)) throw new Error('Aggiorna il database per assegnare un veicolo direttamente a un cantiere.');
+      if (isAssignmentColumnMissing(siteError)) throw new Error('Aggiorna il database per assegnare un veicolo direttamente a un cantiere.');
     }
     throw new Error('Controlla le date e i periodi inseriti.');
   }

@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180049.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180052.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180049. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180052. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -45,6 +45,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.pwa_push_deliveries', ''),
   ('tabella', 'public.pwa_push_settings', ''),
   ('tabella', 'public.pwa_push_subscriptions', ''),
+  ('tabella', 'public.site_scaffold_records', ''),
   ('tabella', 'public.site_staff_assignments', ''),
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
@@ -197,7 +198,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
   ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574'),
   ('202611180048', '202611180048_programma_settimanale.sql', 844, '492bf38a92eb441bd0151375576e9bee'),
-  ('202611180049', '202611180049_veicoli_cantiere_utilizzatore.sql', 846, '8b115e63a14aec8f092e39ecf1d9abc9')
+  ('202611180049', '202611180049_veicoli_cantiere_utilizzatore.sql', 846, '8b115e63a14aec8f092e39ecf1d9abc9'),
+  ('202611180050', '202611180050_orari_personale_programma.sql', 853, '840ae7c7cc958ab28137cee968ec5450'),
+  ('202611180051', '202611180051_orari_attrezzature_veicoli.sql', 866, '04ae75cb74a6f438819c2717185ace31'),
+  ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -217,7 +221,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180049' then
+  if partenza = '202611180052' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -4756,9 +4760,847 @@ grant execute on function public.imprelio_vehicle_assignment_write_v3(uuid, json
 $imprelio_m202611180049$;
   end if;
 
+  if partenza < '202611180050' then
+    raise notice 'Applico %', '202611180050_orari_personale_programma.sql';
+    execute $imprelio_m202611180050$
+-- Un periodo con orari occupa una giornata, quindi un cantiere lungo richiede
+-- più periodi del registro storico, che conservava soprattutto intervalli consecutivi.
+alter table public.site_staff_assignments
+  drop constraint site_staff_assignments_periods_check,
+  add constraint site_staff_assignments_periods_check check (
+    case when jsonb_typeof(periods) = 'array' then jsonb_array_length(periods) between 1 and 500 else false end
+  );
+
+create function imprelio_private.require_site_staff_assignee(org uuid, assignee uuid)
+returns void language plpgsql stable set search_path = '' as $$
+begin
+  if not exists (
+    select from public.operation_records where organization_id = org and id = assignee
+      and kind in ('crew', 'worker', 'employee') and not archived
+  ) or imprelio_private.is_trashed(org, 'operation', assignee) then
+    raise exception 'Persona o squadra non disponibile.' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+create function imprelio_private.write_site_staff_assignment(org uuid, payload jsonb, allow_hours boolean)
+returns jsonb language plpgsql set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+  site uuid;
+  assignee uuid;
+  expected_version timestamptz;
+  existing public.site_staff_assignments%rowtype;
+  periods jsonb := payload->'periods';
+  period jsonb;
+  start_day date;
+  end_day date;
+  previous_end date;
+  normalized jsonb := '[]';
+  max_periods constant integer := case when allow_hours then 500 else 50 end;
+  max_payload constant integer := case when allow_hours then 65536 else 16384 end;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > max_payload
+    or coalesce(operation, '') not in ('save', 'remove')
+    or jsonb_typeof(payload->'id') is distinct from 'string'
+    or jsonb_typeof(payload->'site_id') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'expected_updated_at'), 'null') not in ('null', 'string') then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  target := (payload->>'id')::uuid;
+  site := (payload->>'site_id')::uuid;
+  expected_version := (payload->>'expected_updated_at')::timestamptz;
+
+  perform imprelio_private.lock_live_records(org);
+  perform imprelio_private.programme_check_site(org, site);
+
+  select * into existing from public.site_staff_assignments where organization_id = org and id = target;
+  if found and (existing.site_id <> site or not exists (
+    select 1 from public.operation_records where organization_id = org and id = existing.assignee_id and not archived
+  ) or imprelio_private.is_trashed(org, 'operation', existing.assignee_id)) then
+    raise exception 'Assegnazione non disponibile per le modifiche' using errcode = 'P0002';
+  end if;
+  if not allow_hours and (jsonb_array_length(existing.periods) > max_periods or exists (
+    select from jsonb_array_elements(existing.periods) as slot(value) where slot.value->>'start_time' is not null
+  )) then
+    raise exception 'Aggiorna l’applicazione per modificare questa assegnazione' using errcode = 'PT409';
+  end if;
+
+  if operation = 'remove' then
+    if existing.id is not null and existing.updated_at is distinct from expected_version then
+      raise exception 'L’assegnazione è stata modificata. Ricarica i periodi e riprova.' using errcode = 'PT409';
+    end if;
+    delete from public.site_staff_assignments where organization_id = org and site_id = site and id = target;
+    return null;
+  end if;
+
+  if jsonb_typeof(payload->'assignee_id') is distinct from 'string' or jsonb_typeof(periods) is distinct from 'array' then
+    raise exception 'Dati dell’assegnazione non validi' using errcode = '22023';
+  end if;
+  if jsonb_array_length(periods) not between 1 and max_periods then
+    raise exception 'Inserisci da uno a % periodi', max_periods using errcode = '22023';
+  end if;
+  assignee := (payload->>'assignee_id')::uuid;
+  perform imprelio_private.require_site_staff_assignee(org, assignee);
+
+  for period in select value from jsonb_array_elements(periods) order by value->>'start_date', value->>'end_date'
+  loop
+    if jsonb_typeof(period) is distinct from 'object'
+      or jsonb_typeof(period->'start_date') is distinct from 'string'
+      or jsonb_typeof(period->'end_date') is distinct from 'string'
+      or (period->>'start_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+      or (period->>'end_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+      raise exception 'Inserisci date di inizio e fine valide' using errcode = '22023';
+    end if;
+    start_day := (period->>'start_date')::date;
+    end_day := (period->>'end_date')::date;
+    if end_day < start_day then
+      raise exception 'La fine del periodo precede l’inizio' using errcode = '22023';
+    end if;
+    if period->>'start_time' is not null or period->>'end_time' is not null then
+      if not allow_hours or start_day <> end_day then
+        raise exception 'Inserisci gli orari del personale in una singola giornata' using errcode = '22023';
+      end if;
+      perform imprelio_private.vehicle_booking_window(period);
+    end if;
+    if start_day <= previous_end then
+      raise exception 'I periodi della stessa assegnazione si sovrappongono' using errcode = '23P01';
+    end if;
+    previous_end := end_day;
+    normalized := normalized || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+      'start_date', start_day, 'end_date', end_day, 'start_time', period->>'start_time', 'end_time', period->>'end_time')));
+  end loop;
+
+  if existing.id is null then
+    if expected_version is not null then
+      raise exception 'L’assegnazione è stata rimossa. Ricarica i dati del cantiere.' using errcode = 'PT409';
+    end if;
+    insert into public.site_staff_assignments (organization_id, id, site_id, assignee_id, periods)
+      values (org, target, site, assignee, normalized) returning * into existing;
+  elsif (existing.assignee_id, existing.periods) is distinct from (assignee, normalized) then
+    if existing.updated_at is distinct from expected_version then
+      raise exception 'L’assegnazione è stata modificata. Ricarica i periodi e riprova.' using errcode = 'PT409';
+    end if;
+    update public.site_staff_assignments set assignee_id = assignee, periods = normalized,
+      updated_at = greatest(clock_timestamp(), existing.updated_at + interval '1 microsecond')
+      where organization_id = org and id = target returning * into existing;
+  end if;
+  return to_jsonb(existing);
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Identificativi, date o orari dell’assegnazione non validi' using errcode = '22023';
+end;
+$$;
+
+create or replace function public.imprelio_site_staff_assignment_write(org uuid, payload jsonb)
+returns jsonb language sql security definer set search_path = '' as $$
+  select imprelio_private.write_site_staff_assignment(org, payload, false)
+$$;
+
+create function public.imprelio_site_staff_assignment_write_v2(org uuid, payload jsonb)
+returns jsonb language sql security definer set search_path = '' as $$
+  select imprelio_private.write_site_staff_assignment(org, payload, true)
+$$;
+
+create function imprelio_private.programme_staff_remove_day(periods jsonb, chosen_day date)
+returns jsonb language sql immutable set search_path = '' as $$
+  select coalesce(jsonb_agg(piece.value order by piece.value->>'start_date'), '[]'::jsonb)
+  from jsonb_array_elements(coalesce(periods, '[]')) p(value)
+  cross join lateral (select (p.value->>'start_date')::date as first, (p.value->>'end_date')::date as last) span
+  cross join lateral (
+    select p.value where chosen_day not between span.first and span.last
+    union all select jsonb_build_object('start_date', span.first, 'end_date', chosen_day - 1)
+      where chosen_day > span.first and chosen_day <= span.last
+    union all select jsonb_build_object('start_date', chosen_day + 1, 'end_date', span.last)
+      where chosen_day >= span.first and chosen_day < span.last
+  ) piece(value)
+$$;
+
+create function imprelio_private.programme_staff_put_day(periods jsonb, chosen_day date, new_period jsonb)
+returns jsonb language sql immutable set search_path = '' as $$
+  with intervals as (
+    select p.value, (p.value->>'start_date')::date as first, (p.value->>'end_date')::date as last,
+      p.value->>'start_time' is null and new_period->>'start_time' is null as mergeable
+    from jsonb_array_elements(coalesce(periods, '[]')) p(value)
+  ), pieces as (
+    select i.value from intervals i
+    where not (i.mergeable and (i.last = chosen_day - 1 or i.first = chosen_day + 1))
+    union all
+    select new_period || jsonb_build_object(
+      'start_date', coalesce(min(i.first) filter (where i.mergeable and i.last = chosen_day - 1), chosen_day),
+      'end_date', coalesce(max(i.last) filter (where i.mergeable and i.first = chosen_day + 1), chosen_day))
+    from intervals i
+  )
+  select jsonb_agg(p.value order by p.value->>'start_date') from pieces p
+$$;
+
+create function imprelio_private.programme_staff_save_periods(org uuid, site uuid, assignee uuid,
+  previous public.site_staff_assignments, periods jsonb)
+returns jsonb language plpgsql set search_path = '' as $$
+begin
+  if periods = coalesce(previous.periods, '[]'::jsonb) then return to_jsonb(previous); end if;
+  if jsonb_array_length(periods) > 500 then
+    raise exception 'L’assegnazione risultante supera i 500 periodi consentiti.' using errcode = '22023';
+  end if;
+  if periods = '[]'::jsonb then
+    return public.imprelio_site_staff_assignment_write_v2(org, jsonb_build_object(
+      'action', 'remove', 'id', previous.id, 'site_id', site, 'expected_updated_at', previous.updated_at));
+  end if;
+  return public.imprelio_site_staff_assignment_write_v2(org, jsonb_build_object(
+    'action', 'save', 'id', coalesce(previous.id, gen_random_uuid()), 'site_id', site, 'assignee_id', assignee,
+    'periods', periods, 'expected_updated_at', previous.updated_at));
+end;
+$$;
+
+create function public.imprelio_programme_staff_write_v2(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  entries jsonb;
+  entry jsonb;
+  staff_group record;
+  version timestamptz;
+  previous_site uuid;
+  previous_assignee uuid;
+  previous_day date;
+  previous public.site_staff_assignments%rowtype;
+  current_assignment public.site_staff_assignments%rowtype;
+  chosen_day date;
+  destination_site uuid;
+  destination_assignee uuid;
+  current_period jsonb;
+  new_period jsonb;
+  result_periods jsonb;
+  in_same_assignment boolean := false;
+  result jsonb;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 65536
+    or coalesce(operation, '') not in ('staff_save', 'staff_remove', 'staff_batch', 'staff_edit') then
+    raise exception 'Dati del programma del personale non validi.' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+
+  entries := case when operation = 'staff_batch' then payload->'entries' else jsonb_build_array(payload) end;
+  if jsonb_typeof(entries) is distinct from 'array' then
+    raise exception 'Seleziona le persone o squadre da inserire.' using errcode = '22023';
+  end if;
+  if jsonb_array_length(entries) not between 1 and 100 then
+    raise exception 'Inserisci da 1 a 100 assegnazioni alla volta.' using errcode = '22023';
+  end if;
+  for entry in select value from jsonb_array_elements(entries)
+  loop
+    if jsonb_typeof(entry) is distinct from 'object'
+      or entry->>'action' is distinct from (case when operation = 'staff_batch' then 'staff_save' else operation end)
+      or jsonb_typeof(entry->'site_id') is distinct from 'string'
+      or jsonb_typeof(entry->'assignee_id') is distinct from 'string' then
+      raise exception 'Seleziona cantiere, data e persona o squadra.' using errcode = '22023';
+    end if;
+    chosen_day := imprelio_private.programme_date(entry);
+    perform imprelio_private.programme_version(entry);
+    if operation <> 'staff_remove' then
+      perform imprelio_private.vehicle_booking_window(
+        jsonb_build_object('start_date', chosen_day, 'end_date', chosen_day,
+          'start_time', entry->'start_time', 'end_time', entry->'end_time'));
+    end if;
+  end loop;
+
+  if operation = 'staff_edit' then
+    if jsonb_typeof(payload->'previous_site_id') is distinct from 'string'
+      or jsonb_typeof(payload->'previous_assignee_id') is distinct from 'string' then
+      raise exception 'Indica l’assegnazione da modificare.' using errcode = '22023';
+    end if;
+    previous_site := (payload->>'previous_site_id')::uuid;
+    previous_assignee := (payload->>'previous_assignee_id')::uuid;
+    previous_day := imprelio_private.programme_date(jsonb_build_object('work_date', payload->'previous_work_date'));
+    perform imprelio_private.programme_check_site(org, previous_site);
+    perform imprelio_private.require_site_staff_assignee(org, previous_assignee);
+    destination_site := (payload->>'site_id')::uuid;
+    destination_assignee := (payload->>'assignee_id')::uuid;
+    in_same_assignment := (previous_site, previous_assignee) = (destination_site, destination_assignee);
+    select * into previous from public.site_staff_assignments
+      where organization_id = org and site_id = previous_site and assignee_id = previous_assignee;
+    select p.value into current_period from jsonb_array_elements(previous.periods) p(value)
+      where previous_day between (p.value->>'start_date')::date and (p.value->>'end_date')::date;
+    if current_period is null then
+      raise exception 'L’assegnazione originale è cambiata. Ricarica il programma.' using errcode = 'PT409';
+    end if;
+    if in_same_assignment and previous_day = chosen_day
+      and (current_period->>'start_time', current_period->>'end_time')
+        is not distinct from (payload->>'start_time', payload->>'end_time') then
+      return to_jsonb(previous);
+    end if;
+    if previous.updated_at is distinct from imprelio_private.programme_version(payload) then
+      raise exception 'L’assegnazione originale è cambiata. Ricarica il programma.' using errcode = 'PT409';
+    end if;
+    result_periods := imprelio_private.programme_staff_remove_day(previous.periods, previous_day);
+    if not in_same_assignment then
+      perform imprelio_private.programme_staff_save_periods(org, previous_site, previous_assignee, previous, result_periods);
+    end if;
+  end if;
+
+  for staff_group in
+    select (e.value->>'site_id')::uuid as site_id, (e.value->>'assignee_id')::uuid as assignee_id,
+      min((e.value->>'expected_updated_at')::timestamptz) as version,
+      count(distinct coalesce(e.value->>'expected_updated_at', '')) as version_count,
+      jsonb_agg(e.value order by e.value->>'work_date') as requests
+    from jsonb_array_elements(entries) e(value)
+    group by 1, 2 order by 1, 2
+  loop
+    if staff_group.version_count <> 1 then
+      raise exception 'Ricarica il programma prima di salvare.' using errcode = 'PT409';
+    end if;
+    destination_site := staff_group.site_id;
+    destination_assignee := staff_group.assignee_id;
+    perform imprelio_private.programme_check_site(org, destination_site);
+    perform imprelio_private.require_site_staff_assignee(org, destination_assignee);
+    select * into current_assignment from public.site_staff_assignments
+      where organization_id = org and site_id = destination_site and assignee_id = destination_assignee;
+    if not in_same_assignment then result_periods := coalesce(current_assignment.periods, '[]'); end if;
+    version := staff_group.version;
+
+    for entry in select value from jsonb_array_elements(staff_group.requests)
+    loop
+      chosen_day := imprelio_private.programme_date(entry);
+      select p.value into current_period from jsonb_array_elements(result_periods) p(value)
+        where chosen_day between (p.value->>'start_date')::date and (p.value->>'end_date')::date;
+      if operation = 'staff_remove' then
+        result_periods := imprelio_private.programme_staff_remove_day(result_periods, chosen_day);
+      elsif current_period is null then
+        new_period := jsonb_strip_nulls(jsonb_build_object('start_date', chosen_day, 'end_date', chosen_day,
+          'start_time', entry->'start_time', 'end_time', entry->'end_time'));
+        result_periods := imprelio_private.programme_staff_put_day(result_periods, chosen_day, new_period);
+      elsif operation = 'staff_edit' or (entry->>'start_time' is not null and
+        (current_period->>'start_time', current_period->>'end_time') is distinct from (entry->>'start_time', entry->>'end_time')) then
+        raise exception 'La risorsa è già in programma nel cantiere per quella data.' using errcode = '23505';
+      end if;
+    end loop;
+    if operation <> 'staff_edit' and result_periods <> coalesce(current_assignment.periods, '[]')
+      and (operation = 'staff_remove' or version is not null) and current_assignment.updated_at is distinct from version then
+      raise exception 'Il programma del personale è cambiato. Ricarica e riprova.' using errcode = 'PT409';
+    end if;
+    result := imprelio_private.programme_staff_save_periods(org, destination_site, destination_assignee, current_assignment, result_periods);
+  end loop;
+  return case when operation = 'staff_batch' then null else result end;
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Identificativi, date o orari del personale non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function imprelio_private.require_site_staff_assignee(uuid, uuid),
+  imprelio_private.write_site_staff_assignment(uuid, jsonb, boolean),
+  imprelio_private.programme_staff_remove_day(jsonb, date),
+  imprelio_private.programme_staff_put_day(jsonb, date, jsonb),
+  imprelio_private.programme_staff_save_periods(uuid, uuid, uuid, public.site_staff_assignments, jsonb)
+  from public, anon, authenticated;
+revoke all on function public.imprelio_site_staff_assignment_write_v2(uuid, jsonb),
+  public.imprelio_programme_staff_write_v2(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_site_staff_assignment_write_v2(uuid, jsonb),
+  public.imprelio_programme_staff_write_v2(uuid, jsonb) to authenticated;
+$imprelio_m202611180050$;
+  end if;
+
+  if partenza < '202611180051' then
+    raise notice 'Applico %', '202611180051_orari_attrezzature_veicoli.sql';
+    execute $imprelio_m202611180051$
+alter table public.programme_equipment_assignments
+  add column start_time time without time zone,
+  add column end_time time without time zone,
+  add constraint programme_equipment_hours check (
+    (start_time is null and end_time is null) or
+    (start_time is not null and end_time is not null and start_time < end_time
+      and end_time < time '24:00' and extract(second from start_time) = 0 and extract(second from end_time) = 0)
+  );
+
+alter table public.vehicle_assignments add column booked_by text;
+
+create function imprelio_private.record_vehicle_booker()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  -- Keep the original display name, including when a colleague edits this booking.
+  select coalesce(nullif(btrim(m.profile_alias), ''), left(split_part(m.email, '@', 1), 80))
+    into new.booked_by
+  from public.organization_members m
+  where m.organization_id = new.organization_id and m.user_id = auth.uid() and m.active;
+  return new;
+end;
+$$;
+
+create trigger record_vehicle_booker before insert on public.vehicle_assignments
+  for each row execute function imprelio_private.record_vehicle_booker();
+
+revoke all on function imprelio_private.record_vehicle_booker() from public, anon, authenticated;
+
+create function public.imprelio_programme_week_v2(org uuid, week_start date, site_filter uuid default null)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $$
+declare
+  programme jsonb;
+  equipment jsonb;
+  vehicles jsonb;
+begin
+  programme := public.imprelio_programme_week(org, week_start, site_filter);
+
+  select coalesce(jsonb_agg(item.value || jsonb_build_object(
+    'start_time', to_char(a.start_time, 'HH24:MI'), 'end_time', to_char(a.end_time, 'HH24:MI')
+  ) order by item.ordinality), '[]'::jsonb) into equipment
+  from jsonb_array_elements(programme->'equipment') with ordinality as item(value, ordinality)
+  join public.programme_equipment_assignments a on a.organization_id = org and a.id = (item.value->>'id')::uuid;
+
+  select coalesce(jsonb_agg(item.value || jsonb_build_object('booked_by', a.booked_by)
+    order by item.ordinality), '[]'::jsonb) into vehicles
+  from jsonb_array_elements(programme->'vehicleAssignments') with ordinality as item(value, ordinality)
+  join public.vehicle_assignments a on a.organization_id = org and a.id = (item.value->>'id')::uuid;
+
+  return programme || jsonb_build_object('equipment', equipment, 'vehicleAssignments', vehicles);
+end;
+$$;
+
+-- Save the daily writer as a shared routine for the paths whose base data is unchanged.
+alter function public.imprelio_programme_write(uuid, jsonb) set schema imprelio_private;
+alter function imprelio_private.imprelio_programme_write(uuid, jsonb) rename to programme_write_daily;
+revoke all on function imprelio_private.programme_write_daily(uuid, jsonb) from public, anon, authenticated;
+
+create function public.imprelio_programme_write(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  if payload->>'action' in ('equipment_save', 'equipment_remove') and jsonb_typeof(payload->'id') = 'string' then
+    perform imprelio_private.lock_live_records(org);
+    if exists (
+      select from public.programme_equipment_assignments
+      where organization_id = org and id = (payload->>'id')::uuid and start_time is not null
+    ) then
+      raise exception 'Aggiorna Imprelio per modificare l’assegnazione oraria dell’attrezzatura.' using errcode = 'PT409';
+    end if;
+  end if;
+  return imprelio_private.programme_write_daily(org, payload);
+exception
+  when invalid_text_representation then
+    raise exception 'Identificativi del programma non validi.' using errcode = '22023';
+end;
+$$;
+
+create function imprelio_private.programme_asset_period(payload jsonb, chosen_day date)
+returns jsonb language plpgsql stable set search_path = '' as $$
+declare
+  first text := payload->>'start_time';
+  last text := payload->>'end_time';
+  period jsonb;
+begin
+  if num_nonnulls(first, last) = 1 or (first is not null and first >= last) then
+    raise exception 'Indica l’inizio e la fine della fascia oraria nella stessa giornata.' using errcode = '22023';
+  end if;
+  period := jsonb_strip_nulls(jsonb_build_object(
+    'start_date', chosen_day, 'end_date', chosen_day, 'start_time', first, 'end_time', last));
+  perform imprelio_private.vehicle_booking_window(period);
+  return period;
+end;
+$$;
+
+create function imprelio_private.programme_equipment_write_v2(org uuid, payload jsonb, target uuid)
+returns jsonb language plpgsql set search_path = '' as $$
+declare
+  booked public.programme_equipment_assignments%rowtype;
+  period jsonb;
+  starts time;
+  finishes time;
+  saved jsonb;
+begin
+  if payload->>'action' = 'equipment_remove' then
+    return imprelio_private.programme_write_daily(org, payload);
+  end if;
+  period := imprelio_private.programme_asset_period(payload, imprelio_private.programme_date(payload));
+  starts := (period->>'start_time')::time;
+  finishes := (period->>'end_time')::time;
+  select * into booked from public.programme_equipment_assignments where organization_id = org and id = target;
+  if booked.id is not null and
+    (booked.start_time, booked.end_time) is distinct from (starts, finishes)
+    and booked.updated_at is distinct from imprelio_private.programme_version(payload) then
+    raise exception 'L’assegnazione dell’attrezzatura è cambiata. Ricarica e riprova.' using errcode = 'PT409';
+  end if;
+
+  saved := imprelio_private.programme_write_daily(org, payload - 'start_time' - 'end_time');
+  if (booked.start_time, booked.end_time) is distinct from (starts, finishes) then
+    update public.programme_equipment_assignments a
+      set start_time = starts, end_time = finishes,
+          updated_at = greatest(clock_timestamp(), a.updated_at + interval '1 microsecond')
+      where a.organization_id = org and a.id = target returning * into booked;
+    saved := to_jsonb(booked) || jsonb_build_object('quantity', booked.quantity::text);
+  end if;
+  return saved || jsonb_build_object('start_time', to_char(starts, 'HH24:MI'), 'end_time', to_char(finishes, 'HH24:MI'));
+end;
+$$;
+
+create function imprelio_private.programme_vehicle_conflict(org uuid, vehicle uuid, target uuid, requested jsonb)
+returns text language sql stable set search_path = '' as $$
+  select format('Veicolo già prenotato. %s', concat_ws(' · ',
+    case when a.assignee_id is not null then 'Assegnato a ' || coalesce(person.title, 'risorsa non disponibile') end,
+    case when a.site_id is not null then 'Cantiere ' || coalesce(s.name, 'non disponibile') end,
+    case when a.booked_by is not null then 'Prenotato da ' || a.booked_by end,
+    case when slot.period->>'start_time' is null then
+      case when span.start_day = span.end_day then span.start_day || ' (giornata intera)'
+        else span.start_day || '–' || span.end_day end
+      when span.start_day = span.end_day then span.start_day || ' ' || (slot.period->>'start_time') || '–' || (slot.period->>'end_time')
+      else span.start_day || ' ' || (slot.period->>'start_time') || '–' || span.end_day || ' ' || (slot.period->>'end_time') end
+  ))
+  from public.vehicle_assignments a
+  cross join lateral jsonb_array_elements(a.periods) as slot(period)
+  cross join lateral (select to_char((slot.period->>'start_date')::date, 'DD/MM/YYYY') as start_day,
+    to_char((slot.period->>'end_date')::date, 'DD/MM/YYYY') as end_day) span
+  left join public.operation_records person on person.organization_id = org and person.id = a.assignee_id
+    and not imprelio_private.is_trashed(org, 'operation', person.id)
+  left join public.sites s on s.organization_id = org and s.id = a.site_id
+    and not imprelio_private.is_trashed(org, 'site', s.id)
+  where a.organization_id = org and a.vehicle_id = vehicle and a.id <> target
+    and imprelio_private.vehicle_booking_window(slot.period) && imprelio_private.vehicle_booking_window(requested)
+  order by imprelio_private.vehicle_booking_window(slot.period) asc, a.id
+  limit 1
+$$;
+
+create function imprelio_private.programme_vehicle_write_v2(org uuid, payload jsonb, target uuid)
+returns jsonb language plpgsql set search_path = '' as $$
+declare
+  version timestamptz := imprelio_private.programme_version(payload);
+  chosen_day date := imprelio_private.programme_date(payload);
+  previous_day date := chosen_day;
+  booked public.vehicle_assignments%rowtype;
+  previous_period jsonb;
+  period jsonb;
+  roster uuid[];
+  site uuid;
+  vehicle uuid;
+  assignee uuid;
+  add_staff boolean := false;
+  conflict text;
+begin
+  if payload ? 'previous_work_date' then
+    previous_day := imprelio_private.programme_date(jsonb_build_object('work_date', payload->'previous_work_date'));
+  end if;
+  select * into booked from public.vehicle_assignments where organization_id = org and id = target;
+  previous_period := booked.periods->0;
+
+  if payload->>'action' = 'vehicle_save' then
+    if jsonb_typeof(payload->'site_id') is distinct from 'string'
+      or jsonb_typeof(payload->'vehicle_id') is distinct from 'string'
+      or coalesce(jsonb_typeof(payload->'assignee_id'), 'null') not in ('string', 'null')
+      or coalesce(jsonb_typeof(payload->'add_staff'), 'boolean') <> 'boolean' then
+      raise exception 'Indica cantiere, veicolo e destinatario validi.' using errcode = '22023';
+    end if;
+    site := (payload->>'site_id')::uuid;
+    vehicle := (payload->>'vehicle_id')::uuid;
+    assignee := (payload->>'assignee_id')::uuid;
+    add_staff := coalesce((payload->>'add_staff')::boolean, false);
+    period := imprelio_private.programme_asset_period(payload, chosen_day);
+    if booked.id is not null and assignee is not null and (booked.vehicle_id, booked.site_id, booked.assignee_id, booked.periods)
+      is not distinct from (vehicle, site, assignee, jsonb_build_array(period)) then
+      return to_jsonb(booked);
+    end if;
+  end if;
+
+  if booked.id is not null and (booked.site_id is null or jsonb_array_length(booked.periods) <> 1
+    or (previous_period->>'start_date')::date <> previous_day or (previous_period->>'end_date')::date <> previous_day) then
+    raise exception 'Modifica questo periodo dalla sezione Assegnazioni veicoli.' using errcode = 'PT409';
+  end if;
+  if payload->>'action' = 'vehicle_remove' then
+    return public.imprelio_vehicle_assignment_write_v3(org,
+      jsonb_build_object('action', 'remove', 'id', target, 'expected_updated_at', version));
+  end if;
+  perform imprelio_private.programme_check_site(org, site);
+  select coalesce(array_agg(a.assignee_id), '{}'::uuid[]) into roster
+  from public.site_staff_assignments a
+  join public.operation_records p on p.organization_id = org and p.id = a.assignee_id
+  where a.organization_id = org and a.site_id = site
+    and p.kind in ('employee','worker','crew') and not p.archived
+    and not imprelio_private.is_trashed(org, 'operation', p.id)
+    and exists (
+      select from jsonb_array_elements(a.periods) as slot(value)
+      where chosen_day between (slot.value->>'start_date')::date and (slot.value->>'end_date')::date
+    );
+  if assignee is null and cardinality(roster) = 1 then
+    assignee := roster[1];
+  end if;
+  if assignee is null then
+    raise exception 'Seleziona la persona o la squadra che userà il veicolo.' using errcode = 'P0002';
+  end if;
+  if booked.id is not null and (booked.vehicle_id, booked.site_id, booked.assignee_id, booked.periods)
+    is not distinct from (vehicle, site, assignee, jsonb_build_array(period)) then
+    return to_jsonb(booked);
+  end if;
+  if booked.updated_at is distinct from version then
+    raise exception 'L’assegnazione è cambiata. Ricarica i dati e riprova.' using errcode = 'PT409';
+  end if;
+  if cardinality(roster) = 0 and add_staff then
+    perform public.imprelio_programme_staff_write_v2(org, jsonb_build_object(
+      'action', 'staff_save', 'site_id', site, 'assignee_id', assignee, 'work_date', chosen_day, 'expected_updated_at', null
+    ) || (period - 'start_date' - 'end_date'));
+  elsif not assignee = any(roster) then
+    raise exception 'Seleziona una persona o una squadra prevista nel cantiere per questa data.' using errcode = 'P0002';
+  end if;
+
+  begin
+    return public.imprelio_vehicle_assignment_write_v3(org, jsonb_build_object(
+      'action', 'save', 'id', target, 'vehicle_id', vehicle, 'site_id', site, 'assignee_id', assignee,
+      'expected_updated_at', version, 'periods', jsonb_build_array(period)));
+  exception when exclusion_violation then
+    if sqlerrm ilike '%manutenzione%' then raise; end if;
+    conflict := imprelio_private.programme_vehicle_conflict(org, vehicle, target, period);
+    if conflict is null then raise; end if;
+    raise exception '%', conflict using errcode = '23P01';
+  end;
+end;
+$$;
+
+create function public.imprelio_programme_write_v2(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 65536
+    or coalesce(operation, '') not in ('staff_save', 'staff_remove', 'staff_batch', 'staff_edit',
+      'equipment_save', 'equipment_remove', 'vehicle_save', 'vehicle_remove') then
+    raise exception 'Dati del programma non validi.' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if operation in ('staff_save', 'staff_remove', 'staff_batch', 'staff_edit') then
+    return public.imprelio_programme_staff_write_v2(org, payload);
+  end if;
+  if jsonb_typeof(payload->'id') is distinct from 'string' then
+    raise exception 'Indica l’assegnazione da aggiornare.' using errcode = '22023';
+  end if;
+  target := (payload->>'id')::uuid;
+  if operation in ('equipment_save', 'equipment_remove') then
+    return imprelio_private.programme_equipment_write_v2(org, payload, target);
+  end if;
+  return imprelio_private.programme_vehicle_write_v2(org, payload, target);
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or numeric_value_out_of_range then
+    raise exception 'Identificativi, date, orari o quantità del programma non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function imprelio_private.programme_asset_period(jsonb, date),
+  imprelio_private.programme_equipment_write_v2(uuid, jsonb, uuid),
+  imprelio_private.programme_vehicle_conflict(uuid, uuid, uuid, jsonb),
+  imprelio_private.programme_vehicle_write_v2(uuid, jsonb, uuid) from public, anon, authenticated;
+revoke all on function public.imprelio_programme_week_v2(uuid, date, uuid),
+  public.imprelio_programme_write(uuid, jsonb), public.imprelio_programme_write_v2(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_programme_week_v2(uuid, date, uuid),
+  public.imprelio_programme_write(uuid, jsonb), public.imprelio_programme_write_v2(uuid, jsonb) to authenticated;
+$imprelio_m202611180051$;
+  end if;
+
+  if partenza < '202611180052' then
+    raise notice 'Applico %', '202611180052_registro_ponteggi.sql';
+    execute $imprelio_m202611180052$
+create table public.site_scaffold_records (
+  id uuid not null,
+  organization_id uuid not null,
+  site_id uuid not null,
+  label text not null check (length(btrim(label)) between 1 and 160),
+  area_hundredths integer not null check (area_hundredths between 1 and 100000000),
+  planned_mount_on date,
+  mounted_on date,
+  dismantled_on date,
+  rental_start_on date,
+  rental_end_on date,
+  monthly_rate_cents integer check (monthly_rate_cents between 0 and 1000000),
+  notes text not null default '' check (length(notes) <= 2000),
+  extensions jsonb not null default '[]'::jsonb,
+  removed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, id),
+  foreign key (organization_id, site_id) references public.sites (organization_id, id) on delete cascade,
+  constraint scaffold_dismantling_dates check (
+    dismantled_on is null or (mounted_on is not null and dismantled_on >= mounted_on)
+  ),
+  constraint scaffold_rental_dates check (
+    (rental_start_on is null and rental_end_on is null and monthly_rate_cents is null)
+    or (rental_start_on is not null and rental_end_on is not null and rental_end_on >= rental_start_on)
+  ),
+  constraint scaffold_extensions_history check (jsonb_typeof(extensions) = 'array' and jsonb_array_length(extensions) <= 100)
+);
+
+create index scaffold_records_site on public.site_scaffold_records (organization_id, site_id, id);
+
+alter table public.site_scaffold_records enable row level security;
+create policy scaffold_records_read on public.site_scaffold_records for select to authenticated using (
+  imprelio_private.has_access(organization_id) and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+);
+revoke all on public.site_scaffold_records from public, anon, authenticated;
+grant select on public.site_scaffold_records to authenticated;
+
+create function public.imprelio_scaffold_write(org uuid, site uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+  version timestamptz;
+  changed_at timestamptz;
+  today date;
+  existing public.site_scaffold_records%rowtype;
+  draft public.site_scaffold_records%rowtype;
+  new_end date;
+  extension_note text;
+  unchanged boolean;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 16000
+    or coalesce(operation, '') not in ('save', 'extend', 'remove', 'restore')
+    or jsonb_typeof(payload->'id') is distinct from 'string' or not (payload ? 'expected_updated_at')
+    or jsonb_typeof(payload->'expected_updated_at') not in ('null', 'string') then
+    raise exception 'Dati del registro non validi.' using errcode = '22023';
+  end if;
+  if payload->>'expected_updated_at' is not null and payload->>'expected_updated_at'
+    !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?([Zz]|[+-][0-9]{2}:[0-9]{2})$' then
+    raise exception 'Versione della registrazione non valida.' using errcode = '22023';
+  end if;
+  if exists (
+    select from jsonb_each(payload) item(key, value)
+    where item.key in ('planned_mount_on', 'mounted_on', 'dismantled_on', 'rental_start_on', 'rental_end_on', 'end_on')
+      and item.value <> 'null'::jsonb
+      and (jsonb_typeof(item.value) <> 'string' or (item.value #>> '{}') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+  ) then
+    raise exception 'Controlla le date della registrazione.' using errcode = '22023';
+  end if;
+  target := (payload->>'id')::uuid;
+  version := (payload->>'expected_updated_at')::timestamptz;
+
+  perform imprelio_private.lock_live_records(org);
+  if not exists (select from public.sites s where s.organization_id = org and s.id = site)
+    or imprelio_private.is_trashed(org, 'site', site) then
+    raise exception 'Cantiere non disponibile.' using errcode = 'P0002';
+  end if;
+  select * into existing from public.site_scaffold_records r where r.organization_id = org and r.id = target;
+  if (existing.id is not null and existing.site_id <> site) or (existing.id is null and operation <> 'save') then
+    raise exception 'Registrazione non disponibile in questo cantiere.' using errcode = 'P0002';
+  end if;
+  changed_at := greatest(clock_timestamp(), existing.updated_at + interval '1 microsecond');
+  today := (clock_timestamp() at time zone 'Europe/Rome')::date;
+
+  if operation = 'save' then
+    if existing.removed_at is not null then
+      raise exception 'Ripristina questa registrazione prima di modificarla.' using errcode = 'P0002';
+    end if;
+    if jsonb_typeof(payload->'label') is distinct from 'string'
+      or jsonb_typeof(payload->'area_hundredths') is distinct from 'number'
+      or (payload->>'area_hundredths') !~ '^[0-9]{1,9}$'
+      or coalesce(jsonb_typeof(payload->'notes'), 'null') not in ('null', 'string')
+      or coalesce(jsonb_typeof(payload->'monthly_rate_cents'), 'null') not in ('null', 'number')
+      or (payload->>'monthly_rate_cents') !~ '^[0-9]{1,7}$' then
+      raise exception 'Indica una zona, una superficie e una tariffa valide.' using errcode = '22023';
+    end if;
+    draft.label := btrim(payload->>'label', E' \t\n\r\f');
+    draft.area_hundredths := (payload->>'area_hundredths')::integer;
+    draft.planned_mount_on := (payload->>'planned_mount_on')::date;
+    draft.mounted_on := (payload->>'mounted_on')::date;
+    draft.dismantled_on := (payload->>'dismantled_on')::date;
+    draft.rental_start_on := (payload->>'rental_start_on')::date;
+    draft.rental_end_on := (payload->>'rental_end_on')::date;
+    draft.monthly_rate_cents := (payload->>'monthly_rate_cents')::integer;
+    draft.notes := btrim(coalesce(payload->>'notes', ''), E' \t\n\r\f');
+
+    if length(draft.label) not between 1 and 160 or draft.area_hundredths not between 1 and 100000000
+      or draft.monthly_rate_cents not between 0 and 1000000 or length(draft.notes) > 2000 then
+      raise exception 'Controlla zona, superficie, tariffa e note.' using errcode = '22023';
+    end if;
+    if draft.mounted_on > today or draft.dismantled_on > today then
+      raise exception 'Le date effettive non possono essere future.' using errcode = '22023';
+    end if;
+    if draft.dismantled_on is not null and (draft.mounted_on is null or draft.dismantled_on < draft.mounted_on) then
+      raise exception 'Lo smontaggio richiede una data di montaggio effettivo uguale o precedente.' using errcode = '22023';
+    end if;
+    if (draft.rental_start_on is null) <> (draft.rental_end_on is null) or draft.rental_end_on < draft.rental_start_on
+      or (draft.rental_start_on is null and draft.monthly_rate_cents is not null) then
+      raise exception 'Indica inizio e fine noleggio in ordine. La tariffa richiede un periodo di noleggio.' using errcode = '22023';
+    end if;
+    unchanged := (existing.label, existing.area_hundredths, existing.planned_mount_on, existing.mounted_on,
+      existing.dismantled_on, existing.rental_start_on, existing.rental_end_on, existing.monthly_rate_cents, existing.notes)
+      is not distinct from (draft.label, draft.area_hundredths, draft.planned_mount_on, draft.mounted_on,
+      draft.dismantled_on, draft.rental_start_on, draft.rental_end_on, draft.monthly_rate_cents, draft.notes);
+    if unchanged and (version is null or version = existing.updated_at) then
+      return to_jsonb(existing);
+    end if;
+    if existing.updated_at is distinct from version then
+      raise exception 'La registrazione è cambiata. Aggiorna il registro e riprova.' using errcode = 'PT409';
+    end if;
+    if jsonb_array_length(existing.extensions) > 0 and (draft.rental_start_on, draft.rental_end_on)
+      is distinct from (existing.rental_start_on, existing.rental_end_on) then
+      raise exception 'Le date di un noleggio con proroghe si aggiornano dal suo storico.' using errcode = '22023';
+    end if;
+
+    if existing.id is null then
+      insert into public.site_scaffold_records (organization_id, site_id, id, label, area_hundredths, planned_mount_on,
+        mounted_on, dismantled_on, rental_start_on, rental_end_on, monthly_rate_cents, notes, created_at, updated_at)
+      values (org, site, target, draft.label, draft.area_hundredths, draft.planned_mount_on,
+        draft.mounted_on, draft.dismantled_on, draft.rental_start_on, draft.rental_end_on, draft.monthly_rate_cents, draft.notes,
+        changed_at, changed_at) returning * into existing;
+    else
+      update public.site_scaffold_records r set label = draft.label, area_hundredths = draft.area_hundredths,
+        planned_mount_on = draft.planned_mount_on, mounted_on = draft.mounted_on, dismantled_on = draft.dismantled_on,
+        rental_start_on = draft.rental_start_on, rental_end_on = draft.rental_end_on,
+        monthly_rate_cents = draft.monthly_rate_cents, notes = draft.notes, updated_at = changed_at
+      where r.organization_id = org and r.id = target returning * into existing;
+    end if;
+    return to_jsonb(existing);
+  end if;
+
+  if existing.updated_at is distinct from version then
+    raise exception 'La registrazione è cambiata. Aggiorna il registro e riprova.' using errcode = 'PT409';
+  end if;
+  if operation = 'extend' then
+    new_end := (payload->>'end_on')::date;
+    extension_note := btrim(coalesce(payload->>'note', ''), E' \t\n\r\f');
+    if existing.removed_at is not null or existing.dismantled_on is not null or existing.rental_end_on is null then
+      raise exception 'Il noleggio non è disponibile per una proroga.' using errcode = 'P0002';
+    end if;
+    if jsonb_array_length(existing.extensions) >= 100 then
+      raise exception 'Hai raggiunto il limite di proroghe per questa registrazione.' using errcode = '22023';
+    end if;
+    if new_end is null or new_end <= existing.rental_end_on or length(extension_note) > 500
+      or coalesce(jsonb_typeof(payload->'note'), 'null') not in ('null', 'string') then
+      raise exception 'Indica una scadenza successiva a quella attuale e controlla la nota della proroga.' using errcode = '22023';
+    end if;
+    update public.site_scaffold_records r set rental_end_on = new_end, updated_at = changed_at,
+      extensions = existing.extensions || jsonb_build_array(jsonb_build_object(
+        'previous_end_on', existing.rental_end_on, 'end_on', new_end, 'note', extension_note, 'extended_at', changed_at
+      ))
+    where r.organization_id = org and r.id = target returning * into existing;
+  elsif (existing.removed_at is null) = (operation = 'remove') then
+    update public.site_scaffold_records r
+    set removed_at = case when operation = 'remove' then changed_at else null end, updated_at = changed_at
+    where r.organization_id = org and r.id = target returning * into existing;
+  end if;
+  return to_jsonb(existing);
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or numeric_value_out_of_range then
+    raise exception 'Identificativi, date o importi del registro non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_scaffold_write(uuid, uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_scaffold_write(uuid, uuid, jsonb) to authenticated;
+$imprelio_m202611180052$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180049' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180049. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180052' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180052. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -4799,6 +5641,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.pwa_push_deliveries', ''),
   ('tabella', 'public.pwa_push_settings', ''),
   ('tabella', 'public.pwa_push_subscriptions', ''),
+  ('tabella', 'public.site_scaffold_records', ''),
   ('tabella', 'public.site_staff_assignments', ''),
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
@@ -4951,7 +5794,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
   ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574'),
   ('202611180048', '202611180048_programma_settimanale.sql', 844, '492bf38a92eb441bd0151375576e9bee'),
-  ('202611180049', '202611180049_veicoli_cantiere_utilizzatore.sql', 846, '8b115e63a14aec8f092e39ecf1d9abc9')
+  ('202611180049', '202611180049_veicoli_cantiere_utilizzatore.sql', 846, '8b115e63a14aec8f092e39ecf1d9abc9'),
+  ('202611180050', '202611180050_orari_personale_programma.sql', 853, '840ae7c7cc958ab28137cee968ec5450'),
+  ('202611180051', '202611180051_orari_attrezzature_veicoli.sql', 866, '04ae75cb74a6f438819c2717185ace31'),
+  ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -4959,6 +5805,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180049' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180049' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180052' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180052' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

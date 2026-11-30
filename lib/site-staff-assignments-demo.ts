@@ -70,7 +70,8 @@ function changeAssignment(today: string, rows: SiteStaffAssignment[], input: Sit
     throw new Error('L’assegnatario precedente è archiviato o non è più disponibile.');
   if (action.action === 'save' && previous?.assignee_id === action.assignee_id &&
     previous.periods.length === action.periods.length && previous.periods.every((period, index) =>
-      period.start_date === action.periods[index].start_date && period.end_date === action.periods[index].end_date))
+      period.start_date === action.periods[index].start_date && period.end_date === action.periods[index].end_date
+      && period.start_time === action.periods[index].start_time && period.end_time === action.periods[index].end_time))
     return { rows, assignment: previous };
   if ((previous || action.action === 'save') && (previous?.updated_at ?? null) !== action.expected_updated_at)
     throw new Error('L’assegnazione è cambiata. Aggiorna la scheda prima di riprovare.');

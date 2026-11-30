@@ -25,6 +25,8 @@ async function access(request: NextRequest) {
 function assignmentFailure(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
   switch (code) {
+    case 'staff_hours_migration_missing':
+      return failure('Per questo piano del personale serve la migrazione 050.', 503, 'migration_missing');
     case '42P01':
     case '42883':
     case 'PGRST202':
@@ -41,7 +43,7 @@ function assignmentFailure(error: unknown) {
       return failure('Il cantiere, la risorsa o l’assegnazione non è più disponibile.', 404);
     case '22023':
     case '23514':
-      return failure('Controlla la risorsa e le date dell’assegnazione.', 400);
+      return failure('Controlla la risorsa, le date e gli orari dell’assegnazione.', 400);
     case '42501':
       return failure('Azienda non accessibile.', 403);
     default:

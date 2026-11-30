@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import type { Identity } from './domain.ts';
 
+export function dashboardGreeting(time: string) {
+  if (time >= '06:00' && time < '12:00') return 'Buongiorno Imprenditore';
+  if (time >= '12:00' && time < '18:00') return 'Buon Pomeriggio Imprenditore';
+  return 'Buonasera Imprenditore';
+}
+
 export const dashboardWidgetLabels = {
   calendar: 'Calendario',
   warehouse: 'Magazzino',

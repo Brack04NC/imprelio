@@ -31,6 +31,7 @@
 .period { min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: 9px; }
 .period legend { padding-inline: 4px; font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.dates + .dates { margin-top: 10px; }
 .dates label { min-width: 0; }
 .add { justify-self: start; }
 .footer { flex-wrap: wrap; }

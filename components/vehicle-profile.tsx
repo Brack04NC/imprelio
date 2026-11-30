@@ -98,6 +98,7 @@ export function VehicleProfile({ identity, today, time, vehicle, assignments, su
               <strong>{subject?.title || (deletedSubject ? `${deletedSubject} · nel cestino` : 'Assegnatario non disponibile')}</strong>
             </>}
             <span>{describeVehiclePeriod(period)}</span>
+            {assignment.booked_by && <small>Registrato da {assignment.booked_by}</small>}
           </div>
           <span className={styles.badge} data-tone={state}>{assignmentLabels[state]}</span>
         </li>;

@@ -5,7 +5,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, Building2, Calculator, CalendarDays, Che
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import { demoKey } from '@/lib/demo';
 import { formatDate, type Identity } from '@/lib/domain';
-import { dashboardStorageKey, dashboardWidgetLabels, defaultDashboardWidgets, maxDashboardWidgets,
+import { dashboardGreeting, dashboardStorageKey, dashboardWidgetLabels, defaultDashboardWidgets, maxDashboardWidgets,
   parseDashboardWidgets, widgetDataKey, widgetRequests, type DashboardWidget, type DashboardWidgetKind } from '@/lib/home-dashboard';
 import { collectOptions, type OptionPage } from '@/lib/option-pages';
 import type { Option } from '@/lib/operation-types';
@@ -16,6 +16,7 @@ import { demoTrashKey } from '@/lib/trash-storage';
 import { Drawer } from './editor';
 import { dashboardTargetLabel, dashboardTargetOptions, dashboardTargetPlaceholder, HomeDashboardWidget } from './home-dashboard-widget';
 import { Shell } from './shell';
+import { useRomeMinute } from './use-rome-minute';
 import { useRomeToday } from './use-rome-today';
 import styles from './home-dashboard.module.css';
 
@@ -35,7 +36,14 @@ async function dashboardRequest<T>(org: string, body: object, signal: AbortSigna
 
 const singleColumn = '(max-width: 780px)';
 
-export function HomeDashboard({ identity, today: serverToday, initial, previews }: { identity: Identity; today: string; initial: DashboardData; previews: boolean }) {
+function DashboardGreeting({ today, initialTime }: { today: string; initialTime: string }) {
+  const { time } = useRomeMinute(today, initialTime);
+  return <h1>{dashboardGreeting(time)}</h1>;
+}
+
+export function HomeDashboard({ identity, today: serverToday, initialTime, initial, previews }: {
+  identity: Identity; today: string; initialTime: string; initial: DashboardData; previews: boolean;
+}) {
   const key = dashboardStorageKey(identity);
   const today = useRomeToday(serverToday, identity.demo || previews);
   const [widgets, setWidgets] = useState(defaultLayout);
@@ -233,7 +241,7 @@ export function HomeDashboard({ identity, today: serverToday, initial, previews 
   return <Shell identity={identity} section="dashboard">
     <header className={styles.heading} data-performance-ready={layoutReady && (!previews || requests.length === 0 ||
       (previewValues && requests.every(widget => previewValues[widgetDataKey(widget)]))) ? 'dashboard' : undefined}>
-      <div><h1>Dashboard</h1><div className={styles.date}><CalendarDays size={16} aria-hidden="true"/>
+      <div><DashboardGreeting today={serverToday} initialTime={initialTime}/><div className={styles.date}><CalendarDays size={16} aria-hidden="true"/>
         <time dateTime={today}>{formatDate(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</time>
       </div></div>
       {selected ? <button type="button" className="button secondary" onClick={returnToGrid}><ArrowLeft size={17} aria-hidden="true"/> Torna alla dashboard</button>

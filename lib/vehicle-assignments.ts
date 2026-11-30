@@ -3,7 +3,7 @@ import { plusDays } from './domain.ts';
 import { demoSiteOptions, localOperations, operationSamples } from './operations-demo.ts';
 import type { OperationRecord, SiteOption } from './operation-types.ts';
 import { maintenanceBookingError, overlapsVehicleMaintenance, periodsOverlap } from './vehicle-maintenance.ts';
-import { maxVehiclePeriods, validateVehiclePeriod, vehiclePeriodSchema, vehiclePeriodStart, vehiclePeriodState } from './vehicle-periods.ts';
+import { describeVehiclePeriod, maxVehiclePeriods, validateVehiclePeriod, vehiclePeriodSchema, vehiclePeriodStart, vehiclePeriodState } from './vehicle-periods.ts';
 export { maxVehiclePeriods, describeVehiclePeriod, repeatVehiclePeriod, vehiclePeriodState, type VehiclePeriod } from './vehicle-periods.ts';
 
 export const vehicleAssignmentsKey = 'imprelio-vehicle-assignments-v1';
@@ -17,7 +17,7 @@ const assignmentActionSchema = z.discriminatedUnion('action', [
   assignmentSchema.extend({ action: z.literal('save'), expected_updated_at: version }).strict(),
   z.object({ action: z.literal('remove'), id: z.uuid(), expected_updated_at: version }).strict(),
 ]);
-const storedAssignmentsSchema = z.array(assignmentSchema.extend({ updated_at: z.iso.datetime({ offset: true }) })
+const storedAssignmentsSchema = z.array(assignmentSchema.extend({ updated_at: z.iso.datetime({ offset: true }), booked_by: z.string().nullish() })
   .refine(hasAssignmentTarget));
 
 function hasAssignmentTarget(target: { assignee_id: string | null; site_id: string | null }) {
@@ -81,8 +81,16 @@ export function validateVehicleAssignment(raw: unknown): VehicleAssignmentAction
 }
 
 export function hasVehicleConflict(action: Extract<VehicleAssignmentAction, { action: 'save' }>, assignments: readonly VehicleAssignment[]) {
-  return assignments.some(assignment => assignment.vehicle_id === action.vehicle_id && assignment.id !== action.id
-    && assignment.periods.some(other => action.periods.some(period => periodsOverlap(period, other))));
+  return Boolean(findVehicleConflict(action, assignments));
+}
+
+function findVehicleConflict(action: Extract<VehicleAssignmentAction, { action: 'save' }>, assignments: readonly VehicleAssignment[]) {
+  for (const assignment of assignments) {
+    if (assignment.vehicle_id !== action.vehicle_id || assignment.id === action.id) continue;
+    const period = assignment.periods.find(other => action.periods.some(requested => periodsOverlap(requested, other)));
+    if (period) return { assignment, period };
+  }
+  return null;
 }
 
 export function vehicleAssignmentState(assignment: VehicleAssignment, today: string, time = '00:00') {
@@ -122,19 +130,21 @@ export function localVehicleAssignments(today: string): VehicleAssignment[] {
   return vehicleAssignmentSamples(today);
 }
 
-export function updateLocalVehicleAssignment(today: string, action: VehicleAssignmentAction) {
+export function prepareLocalVehicleAssignment(today: string, action: VehicleAssignmentAction, actorName?: string): {
+  assignment: VehicleAssignment | null;
+  rows: VehicleAssignment[] | null;
+} {
   const rows = localVehicleAssignments(today);
   const existing = rows.find(row => row.id === action.id);
   const remaining = rows.filter(row => row.id !== action.id);
   if (action.action === 'remove') {
     if (existing && existing.updated_at !== action.expected_updated_at) throw new VehicleAssignmentConflict();
-    localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(remaining));
-    return null;
+    return { assignment: null, rows: existing ? remaining : null };
   }
   const subjects = localVehicleSubjects(today);
   const { action: _, expected_updated_at, ...data } = action;
   if (existing && existing.vehicle_id === data.vehicle_id && existing.assignee_id === data.assignee_id &&
-    existing.site_id === data.site_id && JSON.stringify(existing.periods) === JSON.stringify(data.periods)) return existing;
+    existing.site_id === data.site_id && JSON.stringify(existing.periods) === JSON.stringify(data.periods)) return { assignment: existing, rows: null };
   if ((existing?.updated_at ?? null) !== expected_updated_at) throw new VehicleAssignmentConflict();
   const vehicle = subjects.find(subject => subject.id === action.vehicle_id && isSelectableVehicle(subject));
   if (!vehicle) throw new Error('Il veicolo selezionato non è più disponibile in magazzino.');
@@ -144,10 +154,24 @@ export function updateLocalVehicleAssignment(today: string, action: VehicleAssig
   if (action.assignee_id && !subjects.some(subject => subject.id === action.assignee_id && isSelectableAssignee(subject)))
     throw new Error('La persona o la squadra selezionata non è più disponibile.');
   if (overlapsVehicleMaintenance(vehicle, action.periods)) throw new Error(maintenanceBookingError);
-  if (hasVehicleConflict(action, rows)) throw new Error('Il veicolo è già assegnato per almeno una delle date selezionate.');
+  const conflict = findVehicleConflict(action, rows);
+  if (conflict) {
+    const { assignment, period } = conflict;
+    const assignee = subjects.find(subject => subject.id === assignment.assignee_id)?.title;
+    const site = demoSiteOptions(today, true).find(option => option.id === assignment.site_id)?.name;
+    const destination = [assignee, site].filter(Boolean).join(' · ');
+    const creator = assignment.booked_by ? ` Prenotato da ${assignment.booked_by}.` : '';
+    throw new Error(`Il veicolo è già assegnato${destination ? ' a ' + destination : ''} (${describeVehiclePeriod(period)}).${creator}`);
+  }
   const timestamp = Math.max(Date.now(), existing ? Date.parse(existing.updated_at) + 1 : 0);
-  const assignment = { ...data, updated_at: new Date(timestamp).toISOString() };
-  localStorage.setItem(vehicleAssignmentsKey, JSON.stringify([assignment, ...remaining]));
+  const booked_by = existing ? existing.booked_by : actorName?.trim().slice(0, 120) || 'Utente demo';
+  const assignment = { ...data, updated_at: new Date(timestamp).toISOString(), booked_by };
+  return { assignment, rows: [assignment, ...remaining] };
+}
+
+export function updateLocalVehicleAssignment(today: string, action: VehicleAssignmentAction, actorName?: string) {
+  const { assignment, rows } = prepareLocalVehicleAssignment(today, action, actorName);
+  if (rows) localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(rows));
   return assignment;
 }
 

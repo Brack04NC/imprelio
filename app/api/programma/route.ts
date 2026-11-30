@@ -28,13 +28,11 @@ function databaseFailure(error: unknown, writing = false) {
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure('Il Programma richiede le migrazioni Supabase 048 e 049.', 503, 'migration_missing');
+      return failure('Per usare il Programma aggiornato applica le migrazioni Supabase fino alla 051.', 503, 'migration_missing');
     case 'PT409':
-      return failure('L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');
+      return failure(detail.message || 'L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');
     case '23P01':
-      return failure(/manutenzione/i.test(detail.message ?? '')
-        ? 'Il veicolo è in manutenzione nel giorno scelto.'
-        : 'Il veicolo è già prenotato in una fascia del giorno scelto.', 409, 'vehicle_conflict');
+      return failure(detail.message || 'La fascia coincide con un’assegnazione esistente.', 409, 'schedule_conflict');
     case '23505':
       return failure('Questa assegnazione esiste già. Aggiorna la settimana e modifica la riga esistente.', 409, 'duplicate_assignment');
     case '22023':
@@ -58,7 +56,7 @@ export async function GET(request: NextRequest) {
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const result = await context.db.rpc('imprelio_programme_week', {
+    const result = await context.db.rpc('imprelio_programme_week_v2', {
       org: context.org, week_start: from, site_filter: site.data,
     }).abortSignal(request.signal);
     if (result.error) return databaseFailure(result.error);
@@ -82,7 +80,7 @@ export async function POST(request: NextRequest) {
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const { error } = await context.db.rpc('imprelio_programme_write', { org: context.org, payload: action });
+    const { error } = await context.db.rpc('imprelio_programme_write_v2', { org: context.org, payload: action });
     if (error) return databaseFailure(error, true);
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
