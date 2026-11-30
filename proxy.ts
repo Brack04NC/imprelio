@@ -32,4 +32,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ['/', '/cantieri/:path*', '/agenda', '/notifiche', '/clienti', '/gestione/:path*', '/accessi/:path*', '/impostazioni', '/auth/imposta-password', '/documenti-interni/:path*', '/api/:path*'] };
+export const config = { matcher: ['/', '/cantieri/:path*', '/agenda', '/programma', '/notifiche', '/clienti', '/gestione/:path*', '/accessi/:path*', '/impostazioni', '/auth/imposta-password', '/documenti-interni/:path*', '/api/:path*'] };

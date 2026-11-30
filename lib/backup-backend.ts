@@ -18,6 +18,7 @@ const tables: Table[] = [
   { name: 'vehicle_assignments', columns: 'id,vehicle_id,assignee_id,site_id,periods,updated_at', legacy: 'id,vehicle_id,assignee_id,periods,updated_at' },
   { name: 'vehicle_log_entries', columns: 'id,vehicle_id,kind,state,title,start_date,end_date,operator_id,site_id,location,notes,operator_name,site_name,updated_at' },
   { name: 'site_staff_assignments', columns: 'id,site_id,assignee_id,periods,created_at,updated_at' },
+  { name: 'programme_equipment_assignments', columns: 'id,site_id,assignee_id,article_id,work_date,quantity,created_at,updated_at' },
   { name: 'attendance_entries', columns: 'id,person_id,work_date,kind,start_time,end_time,workplace,site_id,updated_at' },
   { name: 'worker_deadlines', columns: 'id,worker_id,category,title,completed_on,due_on,archived,updated_at' },
   { name: 'estimate_rates', columns: 'id,label,code,phrase,unit,kind,months,price' },

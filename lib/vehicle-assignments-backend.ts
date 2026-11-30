@@ -71,7 +71,13 @@ export function readVehicleAssignees(db: Database, organization: string) {
 }
 
 export async function writeVehicleAssignment(db: Database, organization: string, action: VehicleAssignmentAction) {
-  const { data, error } = await db.rpc('imprelio_vehicle_assignment_write_v2', { org: organization, payload: action });
+  const args = { org: organization, payload: action };
+  let { data, error } = await db.rpc('imprelio_vehicle_assignment_write_v3', args);
+  if (error?.code === 'PGRST202' || error?.code === '42883') {
+    if (action.action === 'save' && action.site_id && action.assignee_id)
+      throw new Error('Applica la migrazione 049 in Supabase per assegnare un mezzo a un cantiere con un utilizzatore.');
+    ({ data, error } = await db.rpc('imprelio_vehicle_assignment_write_v2', args));
+  }
   if (!error) return data ? normalizeAssignment(data as AssignmentRow) : null;
   if (isVehicleAssignmentsMigrationMissing(error) || error.code === '42883') throw new Error('Applica la migrazione 024 in Supabase per salvare i periodi dei veicoli.');
   if (error.code === 'PT409') throw new VehicleAssignmentConflict();

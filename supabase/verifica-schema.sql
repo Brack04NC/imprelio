@@ -204,6 +204,15 @@ riferimento(tipo, oggetto, firma) as (values
   ('colonna', 'public.organizations.id', 'e48f1099c1b021af365f1c86da15c968'),
   ('colonna', 'public.organizations.invoice_report_revision', '3704483ecd9e7ea1ab929f1bc05523e8'),
   ('colonna', 'public.organizations.name', '31f0cc21dbbc118582647850f0e142ce'),
+  ('colonna', 'public.programme_equipment_assignments.article_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.programme_equipment_assignments.assignee_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.programme_equipment_assignments.created_at', 'cce8019a7822b71e263af34b3605905d'),
+  ('colonna', 'public.programme_equipment_assignments.id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.programme_equipment_assignments.organization_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.programme_equipment_assignments.quantity', '79f12d7ea51bd69f3cb7ecb7e548d251'),
+  ('colonna', 'public.programme_equipment_assignments.site_id', '0043fca4c6b7c9af635b37a39179ce3f'),
+  ('colonna', 'public.programme_equipment_assignments.updated_at', 'cce8019a7822b71e263af34b3605905d'),
+  ('colonna', 'public.programme_equipment_assignments.work_date', 'd5900716ea371252dc92c749bf55b2ca'),
   ('colonna', 'public.pwa_offline_devices.browser_hash', '31f0cc21dbbc118582647850f0e142ce'),
   ('colonna', 'public.pwa_offline_devices.id', 'e48f1099c1b021af365f1c86da15c968'),
   ('colonna', 'public.pwa_offline_devices.label', '31f0cc21dbbc118582647850f0e142ce'),
@@ -304,6 +313,11 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'imprelio_private.lock_live_records(uuid)', '3173c22ca50641c544556699081d8691'),
   ('funzione', 'imprelio_private.normalized_estimate_pdf_name(text)', 'b59b9b1595abe8cd02671eacc3c8a759'),
   ('funzione', 'imprelio_private.prevent_trashed_record_insert()', '776cf3ab943c2e3b2113f02cfcb06fba'),
+  ('funzione', 'imprelio_private.programme_check_site(uuid, uuid)', '09dabaaaabc6bb11bd58525cb8a7e55b'),
+  ('funzione', 'imprelio_private.programme_check_staff_day(uuid, uuid, uuid, date)', '581dc8f13d4f176649d6b68c4da6e27d'),
+  ('funzione', 'imprelio_private.programme_date(jsonb)', '6777c7ab5495a93beae8d97f16d21941'),
+  ('funzione', 'imprelio_private.programme_staff_write(uuid, uuid, uuid, date[], timestamp with time zone, boolean)', 'b98988895d323e0de999f2ea54a1a999'),
+  ('funzione', 'imprelio_private.programme_version(jsonb)', 'b3ebb510b7a95d9fb579c04b906d1881'),
   ('funzione', 'imprelio_private.regional_code_key(text)', '9aa75d12e2c31323bf725b7c56519dd9'),
   ('funzione', 'imprelio_private.regional_pricing_enabled(uuid)', '94d55afd046b88ed79381c8e81320b39'),
   ('funzione', 'imprelio_private.report_decimal(text, integer)', '5434d61141bad646339cc5afd59c7bd3'),
@@ -320,7 +334,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'imprelio_private.validate_quote_regional_reference()', '633ef21784859ec3c410d56c449c5b3d'),
   ('funzione', 'imprelio_private.vehicle_booking_window(jsonb)', '5118572b3db17d30f940f7401fb7df31'),
   ('funzione', 'imprelio_private.vehicle_maintenance_period(jsonb)', '52c5d68069d24960f4f7b13b1abc5822'),
-  ('funzione', 'imprelio_private.write_vehicle_booking(uuid, jsonb, boolean)', '8d48be62e022dee67ebb498159e8d5ba'),
+  ('funzione', 'imprelio_private.write_vehicle_booking(uuid, jsonb, boolean)', '15860e355de5ff9cb9115233ec324375'),
+  ('funzione', 'imprelio_private.write_vehicle_booking(uuid, jsonb, boolean, boolean)', '33ae77984b9fb49844e4fb04e295673d'),
   ('funzione', 'public.claim_imprelio_invitations()', '7766dddb386c73dabda254fa0b9c44e6'),
   ('funzione', 'public.imprelio_attach_estimate_document(uuid, uuid, jsonb)', '2a58cbbc239cb2d5ee6b6765ef1d13fe'),
   ('funzione', 'public.imprelio_attendance_create_batch(uuid, jsonb)', '65e6f85086c9b1df307a70d7eccf63c5'),
@@ -365,6 +380,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_platform_company(uuid)', '34037d189eb3846787b860161016fbbf'),
   ('funzione', 'public.imprelio_prepare_document(uuid, uuid, text, text, text, integer, uuid)', '3896083220843b7913e20ada5157b251'),
   ('funzione', 'public.imprelio_prepare_estimate_pdf(uuid, uuid, uuid, text, integer)', 'e49fe215115d93cac44c54e12ebd2089'),
+  ('funzione', 'public.imprelio_programme_week(uuid, date, uuid)', '50983830f678198e851d49b783452f66'),
+  ('funzione', 'public.imprelio_programme_write(uuid, jsonb)', 'e23fcea39928a7a89c8a9313fb2b82ad'),
   ('funzione', 'public.imprelio_pwa_offline_manage(uuid, text, uuid, text, text)', '3a95c968ddc1858a76ae3166c45b9a06'),
   ('funzione', 'public.imprelio_pwa_push_exclusions(uuid)', 'a1ebac3bccb0c4b531e46cc067d250df'),
   ('funzione', 'public.imprelio_pwa_push_preferences(uuid, uuid)', 'bdaff74d9eb12e9cd32c2b6431751788'),
@@ -391,6 +408,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_unsubscribe_pwa_push(uuid, uuid)', 'c5e84f38bbe5373c25d759fca1bf0214'),
   ('funzione', 'public.imprelio_vehicle_assignment_write(uuid, jsonb)', 'ee6d879ef0d33763d73d5168d781e3d9'),
   ('funzione', 'public.imprelio_vehicle_assignment_write_v2(uuid, jsonb)', 'ff42de7900cc808b9d8a4624910fe87a'),
+  ('funzione', 'public.imprelio_vehicle_assignment_write_v3(uuid, jsonb)', 'e7433329006e64cd88b3f73e70edc8a0'),
   ('funzione', 'public.imprelio_vehicle_log_save(uuid, jsonb)', '2bd4063ffe188ed1389be40f9c10bb4e'),
   ('funzione', 'public.imprelio_warehouse_page(uuid, text, boolean, boolean, uuid, uuid, uuid, text, text, integer, date, uuid)', 'ec4b09e8c6a0e558960d61942466bcf0'),
   ('funzione', 'public.imprelio_worker_deadline_write(uuid, jsonb)', 'e6f456e2df762ad37dcc529208891f06'),
@@ -458,6 +476,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('indice', 'public.organization_branding.organization_branding_pkey', 'b67dea5f57ed4ad83915b2b6f22f99c8'),
   ('indice', 'public.organization_members.organization_members_pkey', '93271dc7dc7ee410b600019838a8d127'),
   ('indice', 'public.organizations.organizations_pkey', '0216c4dbaf19f50b3778efbfca594354'),
+  ('indice', 'public.programme_equipment_assignments.programme_equipment_assignmen_organization_id_work_date_sit_key', '74944adf982b8978970ef2d4b1cf7efa'),
+  ('indice', 'public.programme_equipment_assignments.programme_equipment_assignments_pkey', 'c46fc7a04f52f95360ef935218df4087'),
   ('indice', 'public.pwa_offline_devices.pwa_offline_devices_company_user', '01319d58b70c6ebacfe073527577d494'),
   ('indice', 'public.pwa_offline_devices.pwa_offline_devices_pkey', 'd5cfab70c736a23532570ddfd4120ce1'),
   ('indice', 'public.pwa_offline_policies.pwa_offline_policies_pkey', 'a042ef9311b8fd130f85d3ccde441e07'),
@@ -502,6 +522,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('policy', 'public.organization_branding.organization_branding_member_read', '4b6c9cf1ac9da34bddd1374010240772'),
   ('policy', 'public.organization_members.members_read', 'cc8cb7135352b9d37bff1c91a9cb11f9'),
   ('policy', 'public.organizations.organizations_read', '72e87b3a461aa18f59af1e4e04af55f7'),
+  ('policy', 'public.programme_equipment_assignments.programme_equipment_read', '3aedc1cc03a0743f3608d1bfe35dd2f6'),
   ('policy', 'public.pwa_offline_devices.pwa_offline_device_read', '92999e808f8f71fd037a1770a27317f2'),
   ('policy', 'public.pwa_offline_policies.pwa_offline_policy_read', 'c4965982742c7e17b74069e499c163e8'),
   ('policy', 'public.site_staff_assignments.site_staff_assignments_read', 'd9f16e34ac3467d6fe8935b8e521c895'),
@@ -553,6 +574,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.organization_branding', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.organization_members', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.organizations', 'e43d520cc58328f8950a1cdd37c03f0b'),
+  ('tabella', 'public.programme_equipment_assignments', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.pwa_offline_devices', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.pwa_offline_policies', 'e43d520cc58328f8950a1cdd37c03f0b'),
   ('tabella', 'public.pwa_push_deliveries', 'fb5a6c381a55babb83d96a2f63187475'),
@@ -759,6 +781,14 @@ riferimento(tipo, oggetto, firma) as (values
   ('vincolo', 'public.organization_members.organization_members_user_id_fkey', '5307c73a19bc02a4b30f0faf5ec0366e'),
   ('vincolo', 'public.organizations.organizations_name_check', '253f31742da9031645f2156b01c38051'),
   ('vincolo', 'public.organizations.organizations_pkey', 'b3ccca97531cea579a51536550a376db'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignmen_organization_id_work_date_sit_key', '504e98e714bfe02c86490aa28a3ed2c4'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignment_organization_id_assignee_id_fkey', 'd9f1ff1763feb190fdc28889b582cfd9'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_organization_id_article_id_fkey', 'b5a6bc14bc1347d2365c682144bc2ca7'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_organization_id_fkey', '27650037b4d37e1588a059bfd94be347'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_organization_id_site_id_fkey', 'b613b6bac78e7302207f730655f2a45c'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_pkey', 'e78fba33828dbf93a9e18cb45f8fa589'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_quantity_check', '848e306771cde1eae9e95b4a79b1efde'),
+  ('vincolo', 'public.programme_equipment_assignments.programme_equipment_assignments_work_date_check', '8ae9ac6d750412a29dc991f1ce296aef'),
   ('vincolo', 'public.pwa_offline_devices.pwa_offline_devices_browser_hash_check', 'bff35ee6cf4d5d19b90c1bc6729afaed'),
   ('vincolo', 'public.pwa_offline_devices.pwa_offline_devices_label_check', 'd0bb698dd5f4ef3e335c05c011b9aed2'),
   ('vincolo', 'public.pwa_offline_devices.pwa_offline_devices_organization_id_user_id_fkey', 'fdbd9ddb6161ce980e5563ba5e22db30'),
@@ -797,7 +827,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('vincolo', 'public.sites.sites_pkey', 'b3ccca97531cea579a51536550a376db'),
   ('vincolo', 'public.sites.sites_region_code_check', '1691709d180d5ff5c21eb3a55a95571e'),
   ('vincolo', 'public.sites.sites_status_check', '09dde38f8aee44e7a8900a466c45e8c5'),
-  ('vincolo', 'public.vehicle_assignments.vehicle_assignments_one_destination', 'b345ced3ca3e31def5791d8e879ca2c9'),
+  ('vincolo', 'public.vehicle_assignments.vehicle_assignments_destination', '9fc518a55614377177ba80bf72a5f0eb'),
   ('vincolo', 'public.vehicle_assignments.vehicle_assignments_organization_id_assignee_id_fkey', 'd9f1ff1763feb190fdc28889b582cfd9'),
   ('vincolo', 'public.vehicle_assignments.vehicle_assignments_organization_id_fkey', '27650037b4d37e1588a059bfd94be347'),
   ('vincolo', 'public.vehicle_assignments.vehicle_assignments_organization_id_vehicle_id_fkey', '278ccaa85e09e82adb405bc4cd63389b'),
@@ -882,8 +912,15 @@ lettura(tipo, oggetto, attributi) as (
   from tabelle t join pg_catalog.pg_constraint c on c.conrelid = t.oid and c.contype <> 'n'
   union all
   select 'indice', t.nome || '.' || c.relname,
-    jsonb_build_array(i.indisvalid, i.indisready, pg_catalog.pg_get_indexdef(i.indexrelid))
+    jsonb_build_array(i.indisvalid, i.indisready,
+      case when t.nome = 'public.interventions' and c.relname = 'interventions_push_reminder_at'
+        -- Alcune versioni PostgreSQL stampano una coppia di parentesi in più per AT TIME ZONE.
+        then replace(d.definizione,
+          '((((due_date + "time") AT TIME ZONE ''Europe/Rome''::text)))',
+          '(((due_date + "time") AT TIME ZONE ''Europe/Rome''::text))')
+        else d.definizione end)
   from tabelle t join pg_catalog.pg_index i on i.indrelid = t.oid join pg_catalog.pg_class c on c.oid = i.indexrelid
+  cross join lateral (select pg_catalog.pg_get_indexdef(i.indexrelid) as definizione) d
   union all
   select 'trigger', t.nome || '.' || g.tgname,
     jsonb_build_array(g.tgenabled, pg_catalog.pg_get_triggerdef(g.oid, false))
@@ -961,7 +998,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
   ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
   ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
-  ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574')
+  ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574'),
+  ('202611180048', '202611180048_programma_settimanale.sql', 844, '492bf38a92eb441bd0151375576e9bee'),
+  ('202611180049', '202611180049_veicoli_cantiere_utilizzatore.sql', 846, '8b115e63a14aec8f092e39ecf1d9abc9')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -979,11 +1018,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180047' then 'OK'
+  case when v.migrazione = '202611180049' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180047' as migrazione_attesa,
+  '202611180049' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)

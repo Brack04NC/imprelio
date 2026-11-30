@@ -1,4 +1,4 @@
-import { Archive, Bell, Building2, Calculator, CalendarCheck, CalendarDays, ChartNoAxesCombined, FileText, FileUp,
+import { Archive, Bell, Building2, Calculator, CalendarCheck, CalendarDays, CalendarRange, ChartNoAxesCombined, FileText, FileUp,
   HardHat, LayoutDashboard, Settings, ShieldCheck, Trash2, Users, Wallet, Warehouse } from 'lucide-react';
 import type { Identity } from './domain';
 import { areas } from './operation-types.ts';
@@ -7,6 +7,7 @@ export const workspaceNavigation = {
   dashboard: { label: 'Dashboard', href: '/', icon: LayoutDashboard },
   cantieri: { label: 'Cantieri', href: '/cantieri', icon: HardHat },
   agenda: { label: 'Agenda', href: '/agenda', icon: CalendarDays },
+  programma: { label: 'Programma', href: '/programma', icon: CalendarRange },
   notifiche: { label: 'Notifiche', href: '/notifiche', icon: Bell },
   accessi: { label: 'Gestione accessi', href: '/accessi', icon: ShieldCheck },
   clienti: { label: 'Clienti', href: '/clienti', icon: Building2 },
@@ -24,10 +25,10 @@ export const workspaceNavigation = {
 } as const;
 
 export type WorkspaceSection = keyof typeof workspaceNavigation;
-export const operationSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri', 'agenda', 'notifiche', 'accessi'];
+export const operationSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri', 'agenda', 'programma', 'notifiche', 'accessi'];
 export const managementSections: readonly WorkspaceSection[] = ['clienti', 'magazzino', 'personale', 'presenze', 'amministrazione',
   'archivio-documenti', 'computi-metrici', 'preventivi-computo', 'statistiche', 'bilanci', 'cestino', 'impostazioni'];
-export const dockSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri', 'agenda', 'clienti', 'magazzino', 'personale',
+export const dockSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri', 'agenda', 'programma', 'clienti', 'magazzino', 'personale',
   'presenze', 'computi-metrici', 'preventivi-computo', 'amministrazione', 'archivio-documenti', 'notifiche', 'statistiche', 'bilanci',
   'accessi', 'cestino', 'impostazioni'];
 

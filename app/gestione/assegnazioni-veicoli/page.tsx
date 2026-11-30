@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { z } from 'zod';
 import { Shell } from '@/components/shell';
 import { VehicleAssignments } from '@/components/vehicle-assignments';
 import { pageSession } from '@/lib/backend';
@@ -14,9 +15,10 @@ import { isVehicleAssignmentsMigrationMissing, readVehicleAssignmentList, readVe
 export const metadata: Metadata = { title: 'Assegnazioni veicoli' };
 
 export default async function VehicleAssignmentsPage({ searchParams }: {
-  searchParams: Promise<{ azienda?: string | string[]; veicolo?: string; nuovo?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; veicolo?: string; assegnazione?: string | string[]; nuovo?: string }>;
 }) {
   const query = await searchParams;
+  const requestedAssignment = z.uuid().toLowerCase().safeParse(query.assegnazione).data;
   const { identity, db, signedIn } = await pageSession(query.azienda);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const now = new Date();
@@ -29,9 +31,9 @@ export default async function VehicleAssignmentsPage({ searchParams }: {
     }) : { assignments: vehicleAssignmentSamples(today), subjects: vehicleSubjectSamples(today), sites: demoSiteOptions(today), supportsSiteAssignment: true };
   const warehousePath = '/gestione/magazzino' + (identity.orgs.length > 1 ? `?azienda=${identity.org.id}` : '');
   return <Shell identity={identity} section="magazzino" detail="Assegnazioni veicoli">
-    {result ? <VehicleAssignments key={`${identity.org.id}:${query.veicolo ?? ''}:${query.nuovo ?? ''}`} identity={identity}
+    {result ? <VehicleAssignments key={`${identity.org.id}:${query.veicolo ?? ''}:${query.nuovo ?? ''}:${requestedAssignment ?? ''}`} identity={identity}
       initial={result.assignments} subjects={result.subjects} sites={result.sites} supportsSiteAssignment={result.supportsSiteAssignment}
-      today={today} initialTime={romeTime(now)} requestedVehicle={query.veicolo} newVehicle={query.nuovo === '1'}/> :
+      today={today} initialTime={romeTime(now)} requestedVehicle={query.veicolo} requestedAssignment={requestedAssignment} newVehicle={query.nuovo === '1'}/> :
     <>
       <div className="page-header"><div><h1>Assegnazioni veicoli</h1></div></div>
       <section className="empty panel"><strong>Assegnazioni veicoli in attesa dell’aggiornamento del database</strong>

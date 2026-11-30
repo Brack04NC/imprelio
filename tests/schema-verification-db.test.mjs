@@ -41,3 +41,29 @@ test('La verifica Supabase legge le firme effettive anche senza una cronologia C
   ]);
   await db.exec('rollback');
 });
+
+test('La verifica riconosce le parentesi equivalenti dell’indice dei promemoria e rileva un fuso diverso', async t => {
+  const db = await openReferenceSchema();
+  t.after(() => db.close());
+  const sql = await readFile(new URL('../supabase/verifica-schema.sql', import.meta.url), 'utf8');
+  const indexName = 'public.interventions.interventions_push_reminder_at';
+  const deparse = 'pg_catalog.pg_get_indexdef(i.indexrelid)';
+  const remoteDefinition = `CREATE INDEX interventions_push_reminder_at ON public.interventions USING btree ((((due_date + "time") AT TIME ZONE 'Europe/Rome'::text))) WHERE ((status = 'scheduled'::text) AND ("time" IS NOT NULL))`;
+  const remoteSql = sql.replace(deparse, `(case
+    when i.indexrelid = 'public.interventions_push_reminder_at'::regclass then $definition$${remoteDefinition}$definition$
+    else ${deparse} end)`);
+  assert.notEqual(remoteSql, sql);
+  const [equivalent] = (await db.query(remoteSql)).rows;
+  assert.equal(equivalent.esito, 'OK');
+  assert.deepEqual(equivalent.differenze, []);
+
+  await db.exec(`
+    drop index public.interventions_push_reminder_at;
+    create index interventions_push_reminder_at on public.interventions
+      (((due_date + time) at time zone 'Europe/Paris'))
+      where status = 'scheduled' and time is not null;
+  `);
+  const [different] = (await db.query(sql)).rows;
+  assert.equal(different.esito, 'SCHEMA_DA_VERIFICARE');
+  assert.deepEqual(different.differenze, [{ tipo: 'indice', oggetto: indexName, stato: 'differente' }]);
+});

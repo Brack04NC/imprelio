@@ -14,6 +14,7 @@ import { readDemoTrash } from './trash-demo';
 import { localVehicleAssignments } from './vehicle-assignments';
 import { localVehicleLogs } from './vehicle-log-demo';
 import { localWorkerDeadlineEntries } from './worker-deadlines-demo';
+import { readLocalWeeklyEquipment } from './weekly-program-demo';
 
 export async function readDemoBackup(identity: Identity, signal: AbortSignal): Promise<BackupSnapshot> {
   const today = romeDate();
@@ -30,6 +31,7 @@ export async function readDemoBackup(identity: Identity, signal: AbortSignal): P
     clients, sites, interventions: jobs, operation_records: operations,
     vehicle_assignments: localVehicleAssignments(today), vehicle_log_entries: vehicleLogs,
     site_staff_assignments: sites.flatMap(site => readLocalSiteStaffAssignments(today, site.id).assignments),
+    programme_equipment_assignments: readLocalWeeklyEquipment(),
     attendance_entries: localAttendanceRange(today, '0001-01-01', '9999-12-31'),
     worker_deadlines: localWorkerDeadlineEntries(today).filter(entry => workers.has(entry.worker_id)),
     estimate_rates: prices.rates, estimate_quotes: prices.quotes, financial_accounts: finance.accounts, financial_entries: finance.entries,

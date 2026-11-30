@@ -1,5 +1,5 @@
 // Only fixed route labels and numeric values leave the browser.
-export const measuredRoutes = ['dashboard','cantieri','agenda','notifiche','accessi','clienti','magazzino',
+export const measuredRoutes = ['dashboard','cantieri','agenda','programma','notifiche','accessi','clienti','magazzino',
   'personale','presenze','amministrazione','archivio-documenti','computi-metrici','preventivi-computo',
   'statistiche','bilanci','cestino','impostazioni'] as const;
 export type MeasuredRoute = typeof measuredRoutes[number];
@@ -18,7 +18,7 @@ export type Sample = {
 };
 
 const apiRoutes: Record<string, string> = {
-  dashboard: 'dashboard', magazzino: 'magazzino', presenze: 'presenze', clienti: 'clienti',
+  dashboard: 'dashboard', programma: 'programma', magazzino: 'magazzino', presenze: 'presenze', clienti: 'clienti',
   'archivio-documenti': 'archivio-documenti', 'resoconto-fatture': 'bilanci', 'preventivi-computo': 'preventivi-computo',
   'organization-branding': 'impostazioni', backup: 'impostazioni', pwa: 'pwa',
 };

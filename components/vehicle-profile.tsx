@@ -82,18 +82,21 @@ export function VehicleProfile({ identity, today, time, vehicle, assignments, su
       {items.map(({ assignment, period, state }) => {
         const site = assignment.site_id ? siteById.get(assignment.site_id) : undefined;
         const subject = assignment.assignee_id ? subjectById.get(assignment.assignee_id) : undefined;
-        const deletedLabel = deletedByKey.get(assignment.site_id ? `site:${assignment.site_id}` : `operation:${assignment.assignee_id}`);
+        const deletedSite = deletedByKey.get(`site:${assignment.site_id}`);
+        const deletedSubject = deletedByKey.get(`operation:${assignment.assignee_id}`);
         const group = subject ? vehicleAssigneeGroup(subject) : null;
-        const targetType = assignment.site_id
-          ? 'Cantiere'
-          : assigneeGroups.find(item => item.value === group)?.singular ?? 'Persona o squadra';
         return <li key={assignment.id + vehiclePeriodStart(period)}>
           <div className={styles.rowData}>
-            <small>{targetType}</small>
-            {site
-              ? <Link className={styles.siteLink} href={orgLink(`/cantieri/${site.id}`, identity)}>{site.name}</Link>
-              : <strong>{subject?.title || deletedLabel || 'Destinatario non disponibile'}</strong>}
-            {deletedLabel && !site && !subject && <small>Nel cestino</small>}
+            {assignment.site_id && <>
+              <small>Cantiere</small>
+              {site
+                ? <Link className={styles.siteLink} href={orgLink(`/cantieri/${site.id}`, identity)}>{site.name}</Link>
+                : <strong>{deletedSite ? `${deletedSite} · nel cestino` : 'Cantiere non disponibile'}</strong>}
+            </>}
+            {assignment.assignee_id && <>
+              <small>{assigneeGroups.find(item => item.value === group)?.singular ?? 'Persona o squadra'}</small>
+              <strong>{subject?.title || (deletedSubject ? `${deletedSubject} · nel cestino` : 'Assegnatario non disponibile')}</strong>
+            </>}
             <span>{describeVehiclePeriod(period)}</span>
           </div>
           <span className={styles.badge} data-tone={state}>{assignmentLabels[state]}</span>

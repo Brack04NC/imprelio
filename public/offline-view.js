@@ -177,6 +177,10 @@ function originalLocation() {
   return embedded && context?.path ? new URL(context.path, location.origin) : location;
 }
 
+function updateProgrammeNotice() {
+  byId('programme-online').hidden = originalLocation().pathname !== '/programma';
+}
+
 function connection(text) {
   if (byId('connection').textContent !== text) byId('connection').textContent = text;
 }
@@ -728,6 +732,8 @@ async function renderRecords(record = null) {
 
 function backToApp(metadata, signIn = false) {
   const where = routeSelection();
+  const original = originalLocation();
+  if (!signIn && where.section === 'programma' && original.pathname === '/programma') return original.pathname + original.search;
   const section = Object.hasOwn(sections, where.section) ? where.section : 'dashboard';
   const operational = ['cantieri', 'agenda', 'notifiche', 'accessi', 'clienti', 'impostazioni'];
   let path = section === 'dashboard' ? '/' : operational.includes(section) ? `/${section}` : `/gestione/${section}`;
@@ -831,6 +837,7 @@ window.addEventListener('message', event => {
   if (event.data?.type === 'imprelio-offline-context') {
     const path = typeof event.data.path === 'string' && /^\/(?![\\/])/.test(event.data.path) ? event.data.path : undefined;
     context = { orgId: event.data.orgId, accountId: event.data.accountId, sharedHealth: event.data.sharedHealth === true, path };
+    updateProgrammeNotice();
     if (unlocked && !permittedVault(unlocked.metadata)) lock();
     void readChoices().then(refreshWhenVisible).catch(showUnavailable);
   }
@@ -916,5 +923,6 @@ function startChecks() {
 }
 
 startChecks();
+updateProgrammeNotice();
 if (embedded) notifyParent('imprelio-offline-ready');
 else void readChoices().then(refreshWhenVisible).catch(showUnavailable);

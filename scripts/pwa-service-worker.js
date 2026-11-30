@@ -4,7 +4,7 @@ const cacheName = cachePrefix + '__IMPRELIO_PWA_VERSION__';
 const publicAssets = new Set(/* __IMPRELIO_PWA_ASSETS__ */ []);
 const offlineUrl = new URL('/offline.html', scope);
 
-const workspacePages = new Set(['/', '/agenda', '/clienti', '/notifiche', '/impostazioni', '/accessi', '/accessi/aziende']);
+const workspacePages = new Set(['/', '/agenda', '/programma', '/clienti', '/notifiche', '/impostazioni', '/accessi', '/accessi/aziende']);
 const workspaceAreas = new Set([
   'amministrazione', 'archivio-documenti', 'assegnazioni-veicoli', 'bilanci', 'cestino',
   'computi-metrici', 'magazzino', 'personale', 'presenze', 'preventivi-computo', 'statistiche',

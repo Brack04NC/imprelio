@@ -21,7 +21,7 @@ const storedAssignmentsSchema = z.array(assignmentSchema.extend({ updated_at: z.
   .refine(hasAssignmentTarget));
 
 function hasAssignmentTarget(target: { assignee_id: string | null; site_id: string | null }) {
-  return Boolean(target.assignee_id) !== Boolean(target.site_id);
+  return Boolean(target.assignee_id || target.site_id);
 }
 
 export type VehicleAssignment = z.infer<typeof storedAssignmentsSchema>[number];
@@ -72,7 +72,7 @@ export function validateVehicleAssignment(raw: unknown): VehicleAssignmentAction
     throw new Error('Richiesta non valida.');
   }
   if (result.data.action === 'remove') return result.data;
-  if (!hasAssignmentTarget(result.data)) throw new Error('Seleziona un solo destinatario tra cantiere, persona o squadra.');
+  if (!hasAssignmentTarget(result.data)) throw new Error('Seleziona un cantiere, una persona o una squadra.');
   const { periods } = result.data;
   const sorted = periods.map(validateVehiclePeriod).sort((a, b) => vehiclePeriodStart(a).localeCompare(vehiclePeriodStart(b)));
   if (sorted.some((period, index) => index > 0 && periodsOverlap(sorted[index - 1], period)))
@@ -138,7 +138,7 @@ export function updateLocalVehicleAssignment(today: string, action: VehicleAssig
   if ((existing?.updated_at ?? null) !== expected_updated_at) throw new VehicleAssignmentConflict();
   const vehicle = subjects.find(subject => subject.id === action.vehicle_id && isSelectableVehicle(subject));
   if (!vehicle) throw new Error('Il veicolo selezionato non è più disponibile in magazzino.');
-  if (!hasAssignmentTarget(action)) throw new Error('Seleziona un solo destinatario tra cantiere, persona o squadra.');
+  if (!hasAssignmentTarget(action)) throw new Error('Seleziona un cantiere, una persona o una squadra.');
   if (action.site_id && !demoSiteOptions(today, true).some(site => site.id === action.site_id))
     throw new Error('Il cantiere selezionato non è più disponibile.');
   if (action.assignee_id && !subjects.some(subject => subject.id === action.assignee_id && isSelectableAssignee(subject)))

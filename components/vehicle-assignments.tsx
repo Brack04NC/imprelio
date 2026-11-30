@@ -35,7 +35,7 @@ type PeriodDraft = VehiclePeriod & { key: string; mode: 'day' | 'continuous' | '
 const weekdays = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
 type VehicleDraft = { id: string; name: string; plate: string; serial_number: string };
 type AssignmentDraft = {
-  id: string; expected_updated_at: string | null; vehicle_id: string; destination: string; periods: PeriodDraft[];
+  id: string; expected_updated_at: string | null; vehicle_id: string; site_id: string; assignee_id: string; periods: PeriodDraft[];
   createVehicle: boolean; vehicleDraft: VehicleDraft | null;
 };
 
@@ -46,6 +46,19 @@ function createVehicleDraft(): VehicleDraft {
 function createPeriod(start = '', end = '', times?: VehiclePeriod): PeriodDraft {
   return { key: crypto.randomUUID(), start_date: start, end_date: end, weekdays: [1, 2, 3, 4, 5],
     mode: times?.start_time ? 'continuous' : 'day', start_time: times?.start_time ?? '08:00', end_time: times?.end_time ?? '17:00' };
+}
+
+function draftAssignment(assignment: VehicleAssignment | undefined, subjects: VehicleSubject[], sites: SiteOption[], today: string): AssignmentDraft {
+  const vehicles = subjects.filter(isSelectableVehicle);
+  return {
+    id: assignment?.id ?? crypto.randomUUID(), expected_updated_at: assignment?.updated_at ?? null,
+    vehicle_id: assignment && vehicles.some(vehicle => vehicle.id === assignment.vehicle_id) ? assignment.vehicle_id : '',
+    site_id: assignment?.site_id && sites.some(site => site.id === assignment.site_id) ? assignment.site_id : '',
+    assignee_id: assignment?.assignee_id && subjects.some(subject => subject.id === assignment.assignee_id && isSelectableAssignee(subject))
+      ? assignment.assignee_id : '',
+    periods: assignment ? assignment.periods.map(period => createPeriod(period.start_date, period.end_date, period)) : [createPeriod(today, today)],
+    createVehicle: vehicles.length === 0, vehicleDraft: null,
+  };
 }
 
 function expandPeriod(draft: PeriodDraft): VehiclePeriod[] {
@@ -76,10 +89,10 @@ async function submitJson(path: string, organization: string, payload: unknown):
   return result;
 }
 
-export function VehicleAssignments({ identity, initial, subjects, sites, today: initialToday, initialTime, requestedVehicle, newVehicle,
+export function VehicleAssignments({ identity, initial, subjects, sites, today: initialToday, initialTime, requestedVehicle, requestedAssignment, newVehicle,
   supportsSiteAssignment = true }: {
   identity: Identity; initial: VehicleAssignment[]; subjects: VehicleSubject[]; sites: SiteOption[]; today: string;
-  initialTime: string; requestedVehicle?: string; newVehicle?: boolean; supportsSiteAssignment?: boolean;
+  initialTime: string; requestedVehicle?: string; requestedAssignment?: string; newVehicle?: boolean; supportsSiteAssignment?: boolean;
 }) {
   const { today, time } = useRomeMinute(initialToday, initialTime);
   const router = useRouter();
@@ -94,6 +107,7 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; conflict?: boolean } | null>(null);
   const [notice, setNotice] = useState('');
+  const [linkError, setLinkError] = useState('');
   const inFlight = useRef(false);
   const fromLink = useRef(false);
   const backFocus = useRef<HTMLElement | null>(null);
@@ -126,16 +140,27 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
   }, [identity.demo, today]);
 
   useEffect(() => {
-    if (fromLink.current || (!requestedVehicle && !newVehicle)) return;
+    if (fromLink.current || (!requestedAssignment && !requestedVehicle && !newVehicle)) return;
     fromLink.current = true;
-    const choices = (identity.demo ? localVehicleSubjects(today) : subjects).filter(isSelectableVehicle);
+    const options = identity.demo ? localVehicleSubjects(today) : subjects;
+    if (requestedAssignment) {
+      const current = (identity.demo ? localVehicleAssignments(today) : initial).find(item => item.id === requestedAssignment);
+      if (!current) {
+        setLinkError('L’assegnazione collegata non è più disponibile.');
+        return;
+      }
+      const workSites = identity.demo ? demoSiteOptions(today, true) : sites;
+      setDraft(draftAssignment(current, options, supportsSiteAssignment ? workSites : [], today));
+      return;
+    }
+    const choices = options.filter(isSelectableVehicle);
     const vehicle = choices.find(subject => subject.id === requestedVehicle);
-    setDraft({ id: crypto.randomUUID(), expected_updated_at: null, vehicle_id: vehicle?.id ?? '', destination: '', periods: [createPeriod(today, today)],
+    setDraft({ ...draftAssignment(undefined, options, [], today), vehicle_id: vehicle?.id ?? '',
       createVehicle: Boolean(newVehicle) || choices.length === 0, vehicleDraft: null });
     if (requestedVehicle && !vehicle) setError({ text: choices.length
       ? 'Il veicolo collegato non è disponibile. Seleziona un altro veicolo.'
       : 'Il veicolo collegato non è disponibile. Crea un nuovo veicolo per proseguire.' });
-  }, [identity.demo, newVehicle, requestedVehicle, subjects, today]);
+  }, [identity.demo, initial, newVehicle, requestedAssignment, requestedVehicle, sites, subjects, supportsSiteAssignment, today]);
 
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (confirmRemove) cancelRemove.current?.focus(); }, [confirmRemove]);
@@ -155,7 +180,8 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
   const groupedAssignees = assigneeGroups.map(group => ({ ...group, members: assignees.filter(subject => vehicleAssigneeGroup(subject) === group.value) }));
   const editing = draft ? assignments.find(item => item.id === draft.id) : undefined;
   const missingSubject = editing && (!vehicles.some(vehicle => vehicle.id === editing.vehicle_id) ||
-    (editing.site_id ? !siteMap.has(editing.site_id) : !assignees.some(person => person.id === editing.assignee_id)));
+    (editing.site_id !== null && !siteMap.has(editing.site_id)) ||
+    (editing.assignee_id !== null && !assignees.some(person => person.id === editing.assignee_id)));
   const maintenances = useMemo(() => availableSubjects.flatMap(vehicle => {
     const period = vehicle.archived ? null : vehicleMaintenance(vehicle);
     return period ? [{ vehicle, period, state: vehicleMaintenanceState(period, today) }] : [];
@@ -192,16 +218,8 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
 
   function open(assignment?: VehicleAssignment) {
     backFocus.current = document.activeElement as HTMLElement | null;
-    setError(null); setConfirmRemove(false);
-    const siteId = assignment?.site_id;
-    const assigneeId = assignment?.assignee_id;
-    setDraft({
-      id: assignment?.id ?? crypto.randomUUID(), expected_updated_at: assignment?.updated_at ?? null,
-      vehicle_id: vehicles.some(vehicle => vehicle.id === assignment?.vehicle_id) ? assignment!.vehicle_id : '',
-      destination: siteId && siteMap.has(siteId) ? `site:${siteId}` : assigneeId && assignees.some(person => person.id === assigneeId) ? assigneeId : '',
-      periods: assignment ? assignment.periods.map(period => createPeriod(period.start_date, period.end_date, period)) : [createPeriod(today, today)],
-      createVehicle: vehicles.length === 0, vehicleDraft: null,
-    });
+    setError(null); setConfirmRemove(false); setLinkError('');
+    setDraft(draftAssignment(assignment, availableSubjects, siteOptions, today));
   }
 
   function close() {
@@ -268,10 +286,9 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
         return;
       }
       const creating = draft.createVehicle ? draft.vehicleDraft : null;
-      const siteId = draft.destination.startsWith('site:') ? draft.destination.slice(5) : null;
       const action = validateVehicleAssignment({ action: 'save', id: draft.id, expected_updated_at: draft.expected_updated_at,
         vehicle_id: creating?.id ?? draft.vehicle_id,
-        assignee_id: siteId ? null : draft.destination, site_id: siteId,
+        assignee_id: draft.assignee_id || null, site_id: draft.site_id || null,
         periods: draft.periods.flatMap(expandPeriod) });
       if (action.action !== 'save') return;
       if (selectedVehicle && overlapsVehicleMaintenance(selectedVehicle, action.periods)) throw new Error(maintenanceBookingError);
@@ -303,13 +320,14 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
   return <>
     <Link href={orgLink('/gestione/magazzino', identity)} className="button text-button back-link"><ArrowLeft size={16}/> Magazzino</Link>
     <div className="page-header"><div><h1>Assegnazioni veicoli</h1>
-      <p>{supportsSiteAssignment ? 'Prenota un veicolo per una persona, una squadra o un cantiere.' :
+      <p>{supportsSiteAssignment ? 'Prenota un veicolo e indica il cantiere, la persona o la squadra che lo userà.' :
         'Prenota un veicolo per una persona o una squadra.'}</p></div>
       <div className={styles.headerActions}>
         <a href="#manutenzioni-veicoli" className="button secondary"><Wrench size={16}/> Manutenzioni</a>
         <button ref={newButton} type="button" className="button primary" onClick={() => open()}><Plus size={18}/> Nuova assegnazione</button>
       </div>
     </div>
+    {linkError && <p className="form-error" role="alert">{linkError}</p>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
     <section className={`panel ${styles.listPanel}`} aria-label="Elenco assegnazioni">
       <div className={styles.toolbar}>
@@ -331,10 +349,10 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
           <span className={styles.recordIcon}><Truck size={20}/></span>
           <div className={styles.details}>
             <strong>{vehicle ? describeVehicle(vehicle) : 'Veicolo non disponibile'}</strong>
-            <p>{assignment.site_id ? site
+            {assignment.site_id && <p>{site
               ? <>Cantiere · <Link className={styles.siteLink} href={orgLink(`/cantieri/${site.id}`, identity)}>{describeSite(site)}</Link></>
-              : 'Cantiere non disponibile'
-              : [assignee?.title ?? 'Assegnatario non disponibile', group?.singular].filter(Boolean).join(' · ')}</p>
+              : 'Cantiere non disponibile'}</p>}
+            {assignment.assignee_id && <p>{[assignee?.title ?? 'Assegnatario non disponibile', group?.singular].filter(Boolean).join(' · ')}</p>}
             <ul className={styles.periodTags} aria-label="Periodi assegnati">
               {assignment.periods.map(period => <li key={vehiclePeriodStart(period)}><CalendarDays size={14}/>{describeVehiclePeriod(period)}</li>)}
             </ul>
@@ -396,15 +414,25 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
             </select></label>}
             {(vehicles.length > 0 || !draft.createVehicle) && <button type="button" className={`button text-button ${styles.alignStart}`} onClick={toggleVehicleCreation}>
               {draft.createVehicle ? 'Scegli un veicolo dal magazzino' : <><Plus size={16}/> Crea un veicolo</>}</button>}
-            {hasDestinations ? <label>Assegna a<select required value={draft.destination} onChange={event => setDraft({ ...draft, destination: event.target.value })}>
-              <option value="">Seleziona la destinazione</option>
-              {siteOptions.length > 0 && <optgroup label="Cantiere">
-                {siteOptions.map(site => <option key={site.id} value={`site:${site.id}`}>{describeSite(site)}</option>)}
-              </optgroup>}
-              {groupedAssignees.filter(group => group.members.length).map(group => <optgroup key={group.value} label={group.label}>
-                {group.members.map(member => <option key={member.id} value={member.id}>{member.title}</option>)}
-              </optgroup>)}
-            </select></label> : <div className={styles.prerequisite}>
+            {hasDestinations ? <>
+              {siteOptions.length > 0 && <label>Cantiere<select required={!draft.assignee_id} value={draft.site_id}
+                aria-describedby={assignees.length ? 'vehicle-destination-hint' : undefined}
+                onChange={event => setDraft({ ...draft, site_id: event.target.value })}>
+                <option value="">Seleziona un cantiere</option>
+                {siteOptions.map(site => <option key={site.id} value={site.id}>{describeSite(site)}</option>)}
+              </select></label>}
+              {assignees.length > 0 && <label>Persona o squadra<select required={!draft.site_id} value={draft.assignee_id}
+                aria-describedby={siteOptions.length ? 'vehicle-destination-hint' : undefined}
+                onChange={event => setDraft({ ...draft, assignee_id: event.target.value })}>
+                <option value="">Seleziona chi userà il veicolo</option>
+                {groupedAssignees.filter(group => group.members.length).map(group => <optgroup key={group.value} label={group.label}>
+                  {group.members.map(member => <option key={member.id} value={member.id}>{member.title}</option>)}
+                </optgroup>)}
+              </select></label>}
+              {!!(siteOptions.length && assignees.length) && <p id="vehicle-destination-hint" className={styles.hint}>
+                Indica almeno un cantiere, una persona o una squadra. Puoi compilare entrambi i campi.
+              </p>}
+            </> : <div className={styles.prerequisite}>
               <p className={styles.hint}>{supportsSiteAssignment ? 'Aggiungi un cantiere, una persona o una squadra per programmare l’assegnazione.' :
                 'Aggiungi una persona o una squadra per programmare l’assegnazione.'}</p>
               <div className={styles.headerActions}>

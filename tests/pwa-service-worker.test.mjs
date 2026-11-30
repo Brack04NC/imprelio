@@ -49,10 +49,10 @@ test('precache includes only explicit public resources and sends no credentials'
 test('offline fallback is limited to workspace pages and the public shell', async () => {
   const worker = serviceWorker();
   const id = 'fa2a518b-00d0-49d3-a03a-f6755cd1502f';
-  for (const path of ['/', '/agenda?data=2026-10-03', `/cantieri/${id}`, '/gestione/bilanci', '/offline.html']) {
+  for (const path of ['/', '/agenda?data=2026-10-03', '/programma?data=2026-10-03', `/cantieri/${id}`, '/gestione/bilanci', '/offline.html']) {
     assert.match(await (await worker.trigger('fetch', request(path))).text(), /Offline/);
   }
-  for (const path of ['/login', '/api/presenze', '/auth/conferma', '/documenti-interni/file', `/condivisi/${id}`, 'https://altro.test/offline.html']) {
+  for (const path of ['/login', '/api/presenze', '/api/programma', '/auth/conferma', '/documenti-interni/file', `/condivisi/${id}`, 'https://altro.test/offline.html']) {
     assert.equal(worker.trigger('fetch', request(path)), undefined);
   }
   assert.equal(worker.trigger('fetch', request('/agenda?_rsc=r', { mode: 'cors', destination: '' })), undefined);
