@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import webPush from 'web-push';
 import { z } from 'zod';
 import { romeDate } from './domain';
+import { romeTime } from './vehicle-periods';
 import { readUrgentNotificationItems } from './notifications-backend';
 import { isSupportedPushEndpoint, pwaPushCategories, pwaPushDestination, urgentPushCandidates } from './pwa-push';
 
@@ -46,9 +47,10 @@ const subscriptionsSchema = z.array(z.object({
 }));
 type Subscription = z.infer<typeof subscriptionsSchema>[number];
 
-export async function dispatchPwaPush(credentials: NonNullable<ReturnType<typeof pwaPushCredentials>>) {
-  const until = Date.now() + 45_000;
-  const db = createClient(credentials.url, credentials.serviceKey, {
+type PushCredentials = NonNullable<ReturnType<typeof pwaPushCredentials>>;
+
+function pushDatabase(credentials: PushCredentials) {
+  return createClient(credentials.url, credentials.serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: {
       fetch: (input, init) => {
@@ -57,7 +59,13 @@ export async function dispatchPwaPush(credentials: NonNullable<ReturnType<typeof
       },
     },
   });
-  const today = romeDate();
+}
+
+export async function dispatchPwaPush(credentials: PushCredentials) {
+  const until = Date.now() + 45_000;
+  const db = pushDatabase(credentials);
+  const now = new Date();
+  const today = romeDate(now);
   const perOrganization = new Map<string, ReturnType<typeof readUrgentNotificationItems>>();
   const batchSize = 8;
   const maxBatches = 15;
@@ -81,7 +89,7 @@ export async function dispatchPwaPush(credentials: NonNullable<ReturnType<typeof
     let items = perOrganization.get(org);
     if (!items) {
       // Today both application roles have the same read access to these sources.
-      items = readUrgentNotificationItems(db, org, today);
+      items = readUrgentNotificationItems(db, org, today, romeTime(now));
       perOrganization.set(org, items);
     }
     const candidates = urgentPushCandidates(await items, categories);
@@ -131,6 +139,64 @@ export async function dispatchPwaPush(credentials: NonNullable<ReturnType<typeof
     const results = await Promise.allSettled(subscriptions.map(handle));
     totals.failed += results.filter(result => result.status === 'rejected').length;
     if (subscriptions.length < batchSize) break;
+  }
+  return totals;
+}
+
+const reminderSchema = z.array(subscriptionsSchema.element.omit({ id: true, categories: true }).extend({
+  subscription_id: z.uuid(),
+  occurrence: z.string(),
+  due_date: z.iso.date(),
+  starts_at: z.iso.datetime({ offset: true }),
+}));
+
+export async function dispatchAgendaReminders(credentials: PushCredentials) {
+  const db = pushDatabase(credentials);
+  const until = Date.now() + 43_000;
+  const totals = { checked: 0, sent: 0, expired: 0, failed: 0 };
+
+  for (let batch = 0; batch < 15 && Date.now() < until; batch++) {
+    const lease = randomUUID();
+    const batchSize = 16;
+    const { data, error } = await db.rpc('imprelio_claim_agenda_push_reminders', {
+      dispatch_lease: lease, maximum: batchSize,
+    });
+    if (error) throw error;
+    const reminders = reminderSchema.parse(data);
+    totals.checked += reminders.length;
+    const deliveries = await Promise.allSettled(reminders.map(async reminder => {
+      const { subscription_id, organization_id, endpoint, p256dh, auth_secret, revision, occurrence, due_date, starts_at } = reminder;
+      const starts = new Date(starts_at);
+      const ttl = Math.floor((starts.getTime() - Date.now()) / 1000);
+      let outcome: 'sent' | 'expired' | 'permanent' | 'retry' = 'permanent';
+
+      if (!isSupportedPushEndpoint(endpoint)) {
+        outcome = 'expired';
+      } else if (ttl > 0) {
+        const url = pwaPushDestination('/agenda?periodo=data&data=' + due_date, organization_id);
+        const topic = createHash('sha256').update(subscription_id + occurrence).digest('base64url').slice(0, 32);
+        try {
+          await webPush.sendNotification({ endpoint, keys: { p256dh, auth: auth_secret } },
+            JSON.stringify({ url, reminderTime: romeTime(starts), reminderTag: topic }), {
+              vapidDetails: credentials.vapidDetails, TTL: ttl, urgency: 'high', timeout: 5_000, topic,
+            });
+          outcome = 'sent';
+          totals.sent++;
+        } catch (pushError) {
+          const status = (pushError as { statusCode?: number } | null)?.statusCode;
+          outcome = status === 404 || status === 410 ? 'expired' : status === 400 || status === 413 ? 'permanent' : 'retry';
+          if (outcome !== 'expired') totals.failed++;
+        }
+      }
+
+      const { error: finishError } = await db.rpc('imprelio_finish_agenda_push_reminder', {
+        subscription: subscription_id, expected_revision: revision, dispatch_lease: lease, notice: occurrence, outcome,
+      });
+      if (finishError) throw finishError;
+      if (outcome === 'expired') totals.expired++;
+    }));
+    totals.failed += deliveries.filter(result => result.status === 'rejected').length;
+    if (reminders.length < batchSize) break;
   }
   return totals;
 }

@@ -53,7 +53,7 @@ async function readWorkerReminders(db: Database, org: string, until?: string) {
   }
 }
 
-export async function readUrgentNotificationItems(db: Database, org: string, today: string) {
+export async function readUrgentNotificationItems(db: Database, org: string, today: string, clock: string) {
   const [agenda, documents, workers, vehicles, excluded] = await Promise.all([
     readAgenda(db, org, { to: today, openOnly: true }),
     readNotificationOperations(db, org, 'documents', '', false),
@@ -64,7 +64,8 @@ export async function readUrgentNotificationItems(db: Database, org: string, tod
   // The scheduled dispatcher reads with service privileges. Apply the same trash
   // visibility rules used by the notification sources' authenticated read policies.
   return buildNotifications({
-    agenda: agenda.filter(item => !excluded.has('site:' + item.site.id)),
+    agenda: agenda.filter(item => !excluded.has('site:' + item.site.id)
+      && !(item.status === 'scheduled' && item.due_date === today && item.time && item.time.slice(0, 5) >= clock)),
     operations: [...documents, ...vehicles].filter(item => !excluded.has('operation:' + item.id)),
     workerDeadlines: workers.filter(item => !excluded.has('operation:' + item.worker_id) && !excluded.has('worker_deadline:' + item.id)),
     quotes: [], pendingPdfs: [],

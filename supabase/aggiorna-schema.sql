@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180046.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180047.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180046. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180047. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -186,7 +186,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180043', '202611180043_backup_temporanei.sql', 800, '25a3c0863290d69e3dd8c4c0f673bfa8'),
   ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
   ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
-  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262')
+  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
+  ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -206,7 +207,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180046' then
+  if partenza = '202611180047' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -4090,9 +4091,96 @@ grant execute on function public.imprelio_invoice_report_snapshot(uuid,date,date
 $imprelio_m202611180046$;
   end if;
 
+  if partenza < '202611180047' then
+    raise notice 'Applico %', '202611180047_promemoria_agenda_push.sql';
+    execute $imprelio_m202611180047$
+create index interventions_push_reminder_at on public.interventions
+  (((due_date + time) at time zone 'Europe/Rome'))
+  where status = 'scheduled' and time is not null;
+
+create function public.imprelio_claim_agenda_push_reminders(dispatch_lease uuid, maximum integer)
+returns table (
+  subscription_id uuid, organization_id uuid, endpoint text, p256dh text, auth_secret text,
+  revision uuid, occurrence text, due_date date, starts_at timestamptz
+)
+language sql security definer set search_path = '' as $$
+  with jobs as (
+    select job.organization_id, job.due_date,
+      (job.due_date + job.time) at time zone 'Europe/Rome' as starts_at,
+      'agenda-reminder:' || job.id::text || '|' ||
+        extract(epoch from (job.due_date + job.time) at time zone 'Europe/Rome')::text as occurrence
+    from public.interventions job
+    where job.status = 'scheduled' and job.time is not null
+      and (job.due_date + job.time) at time zone 'Europe/Rome' > statement_timestamp()
+      and (job.due_date + job.time) at time zone 'Europe/Rome' <= statement_timestamp() + interval '5 minutes'
+      and not exists (
+        select 1 from imprelio_private.trashed_records trash
+        where trash.organization_id = job.organization_id and trash.entity = 'site' and trash.id = job.site_id
+      )
+  ), candidates as (
+    select sub.id, sub.organization_id, sub.endpoint, sub.p256dh, sub.auth_secret, sub.revision,
+      jobs.occurrence, jobs.due_date, jobs.starts_at
+    from jobs
+    join public.pwa_push_settings settings using (organization_id)
+    join public.pwa_push_subscriptions sub using (organization_id)
+    join public.organization_members member using (organization_id, user_id)
+    left join public.pwa_push_deliveries delivery on delivery.subscription_id = sub.id and delivery.occurrence = jobs.occurrence
+    where settings.enabled and member.active and member.role in ('admin', 'coordinator')
+      and sub.categories @> array['agenda']
+      and (delivery.subscription_id is null or
+        (delivery.sent_at is null and delivery.attempts < 3 and delivery.available_at <= now()))
+    order by jobs.starts_at, sub.id, jobs.occurrence
+    limit greatest(1, least(maximum, 16))
+    for update of sub skip locked
+  ), claims as (
+    insert into public.pwa_push_deliveries as delivery (subscription_id, occurrence, lease, available_at)
+    select candidates.id, candidates.occurrence, dispatch_lease, now() + interval '75 seconds'
+    from candidates
+    on conflict on constraint pwa_push_deliveries_pkey do update
+      set lease = excluded.lease, available_at = excluded.available_at,
+        attempts = delivery.attempts + 1, last_attempt_at = now()
+    where delivery.sent_at is null and delivery.attempts < 3 and delivery.available_at <= now()
+    returning delivery.subscription_id, delivery.occurrence
+  )
+  select c.id, c.organization_id, c.endpoint, c.p256dh, c.auth_secret, c.revision,
+    c.occurrence, c.due_date, c.starts_at
+  from candidates c join claims on claims.subscription_id = c.id and claims.occurrence = c.occurrence;
+$$;
+
+create function public.imprelio_finish_agenda_push_reminder(
+  subscription uuid, expected_revision uuid, dispatch_lease uuid, notice text, outcome text
+)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if notice not like 'agenda-reminder:%' or outcome not in ('sent', 'retry', 'permanent', 'expired') then
+    raise exception 'Esito del promemoria non valido' using errcode = '22023';
+  end if;
+  if outcome = 'expired' then
+    delete from public.pwa_push_subscriptions sub
+    where sub.id = subscription and sub.revision = expected_revision
+      and exists (select 1 from public.pwa_push_deliveries delivery
+        where delivery.subscription_id = subscription and delivery.occurrence = notice and delivery.lease = dispatch_lease);
+    return;
+  end if;
+  update public.pwa_push_deliveries
+    set sent_at = case when outcome = 'sent' then now() else null end,
+      attempts = case when outcome = 'permanent' then 3 else attempts end,
+      available_at = now() + interval '30 seconds'
+    where subscription_id = subscription and occurrence = notice and lease = dispatch_lease
+      and sent_at is null;
+end;
+$$;
+
+revoke all on function public.imprelio_claim_agenda_push_reminders(uuid, integer),
+  public.imprelio_finish_agenda_push_reminder(uuid, uuid, uuid, text, text) from public, anon, authenticated;
+grant execute on function public.imprelio_claim_agenda_push_reminders(uuid, integer),
+  public.imprelio_finish_agenda_push_reminder(uuid, uuid, uuid, text, text) to service_role;
+$imprelio_m202611180047$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180046' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180046. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180047' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180047. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -4274,7 +4362,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180043', '202611180043_backup_temporanei.sql', 800, '25a3c0863290d69e3dd8c4c0f673bfa8'),
   ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
   ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
-  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262')
+  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
+  ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -4282,6 +4371,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180046' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180046' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180047' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180047' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

@@ -78,11 +78,15 @@ function pushTarget(value) {
 }
 
 self.addEventListener('push', event => {
-  let url;
-  try { url = event.data?.json()?.url; } catch { /* Use the notification center for malformed payloads. */ }
-  const target = pushTarget(url);
-  event.waitUntil(self.registration.showNotification('Imprelio', {
-    body: 'Hai un avviso urgente da consultare.',
+  let message;
+  try { message = event.data?.json(); } catch { /* Use the notification center for malformed payloads. */ }
+  const target = pushTarget(message?.url);
+  const time = message?.reminderTime;
+  const tag = message?.reminderTag;
+  const reminder = target.pathname === '/agenda' && typeof time === 'string' && /^\d{2}:\d{2}$/.test(time);
+  event.waitUntil(self.registration.showNotification(reminder ? 'Promemoria intervento · Imprelio' : 'Imprelio', {
+    body: reminder ? 'Hai un intervento programmato alle ' + time + '.' : 'Hai un avviso urgente da consultare.',
+    ...(reminder && typeof tag === 'string' && /^[a-zA-Z0-9_-]{32}$/.test(tag) ? { tag } : {}),
     icon: '/brand/imprelio-pwa-192.png',
     data: { url: target.pathname + target.search + target.hash },
   }));

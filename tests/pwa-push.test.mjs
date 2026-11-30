@@ -94,3 +94,57 @@ test('Il database isola sottoscrizioni, esclude utenze revocate e deduplica ogni
   assert.deepEqual((await db.query('select organization_id from public.pwa_push_subscriptions')).rows,
     [{ organization_id: otherOrg }]);
 });
+
+test('I promemoria Agenda si prenotano nella finestra dei cinque minuti, una volta per orario e dispositivo', async t => {
+  const db = await openReferenceSchema('202611180047');
+  t.after(() => db.close());
+  const [org, user, site, hiddenSite, scheduled, late, future, done, progress, untimed, hiddenJob, lease, nextLease] =
+    Array.from({ length: 13 }, randomUUID);
+  await db.query("insert into public.organizations values ($1,'Impresa')", [org]);
+  await db.query('insert into auth.users (id) values ($1)', [user]);
+  await db.query(`insert into public.organization_members (organization_id,user_id,role,email)
+    values ($1,$2,'admin','admin@example.test')`, [org, user]);
+  const client = randomUUID();
+  await db.query("insert into public.clients (id,organization_id,name) values ($1,$2,'Cliente')", [client, org]);
+  await db.query(`insert into public.sites (id,organization_id,name,city,status,client_id)
+    values ($1,$3,'Cantiere','Roma','active',$4),($2,$3,'Nascosto','Roma','active',$4)`, [site, hiddenSite, org, client]);
+  await db.query("insert into imprelio_private.trashed_records (organization_id,entity,id,snapshot) values ($1,'site',$2,'{}')", [org, hiddenSite]);
+  await db.query('insert into public.pwa_push_settings values ($1,true)', [org]);
+  for (const category of ['agenda', 'vehicles']) {
+    await db.query(`insert into public.pwa_push_subscriptions
+      (organization_id,user_id,device_id,endpoint,p256dh,auth_secret,categories,scan_after)
+      values ($1,$2,$3,$4,$5,$6,$7,now()+interval '1 hour')`,
+    [org, user, randomUUID(), 'https://fcm.googleapis.com/fcm/send/' + category, 'B' + 'A'.repeat(86), 'A'.repeat(22), [category]]);
+  }
+  for (const [id, target, status, minutes] of [
+    [scheduled, site, 'scheduled', 4], [late, site, 'scheduled', -1], [future, site, 'scheduled', 6],
+    [done, site, 'done', 4], [progress, site, 'progress', 4], [untimed, site, 'scheduled', null],
+    [hiddenJob, hiddenSite, 'scheduled', 4],
+  ]) {
+    await db.query(`insert into public.interventions (id,organization_id,site_id,kind,status,due_date,time)
+      select $1,$2,$3,'survey',$4,coalesce(local_start::date,current_date),local_start::time
+      from (select (now()+make_interval(mins => $5)) at time zone 'Europe/Rome' as local_start) schedule`,
+    [id, org, target, status, minutes]);
+  }
+  const claim = token => db.query('select * from public.imprelio_claim_agenda_push_reminders($1,16)', [token]);
+  await db.exec('set role authenticated');
+  await assert.rejects(claim(lease), { code: '42501' });
+  await db.exec('reset role; set role service_role');
+  const { rows: [row, ...others] } = await claim(lease);
+  assert.deepEqual(others, []);
+  assert.equal(row.endpoint, 'https://fcm.googleapis.com/fcm/send/agenda');
+  assert.ok(row.occurrence.startsWith('agenda-reminder:' + scheduled + '|'));
+  assert.deepEqual((await claim(nextLease)).rows, []);
+  await db.query("select public.imprelio_finish_agenda_push_reminder($1,$2,$3,$4,'sent')",
+    [row.subscription_id, row.revision, lease, row.occurrence]);
+  assert.deepEqual((await claim(nextLease)).rows, []);
+  await db.exec('reset role');
+  await db.query(`update public.interventions set (due_date,time) = (
+    select local_start::date,local_start::time from
+      (select (now()+interval '3 minutes') at time zone 'Europe/Rome' as local_start) schedule)
+    where id = $1`, [scheduled]);
+  await db.exec('set role service_role');
+  const { rows: [rescheduled] } = await claim(nextLease);
+  assert.ok(rescheduled.occurrence.startsWith('agenda-reminder:' + scheduled + '|'));
+  assert.notEqual(rescheduled.occurrence, row.occurrence);
+});

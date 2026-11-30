@@ -327,6 +327,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_attendance_month_counts(uuid, date, date)', '898ee3f828f865439697245e2088951e'),
   ('funzione', 'public.imprelio_attendance_write(uuid, jsonb)', '132c0dc2c8099ba9de18ba0c3f21e87f'),
   ('funzione', 'public.imprelio_backup_regional_rows(uuid, text)', 'c3c53209c52edb167780fccbeb19088b'),
+  ('funzione', 'public.imprelio_claim_agenda_push_reminders(uuid, integer)', 'ffafbc1e8d033696d359be058b7008dd'),
   ('funzione', 'public.imprelio_claim_pwa_push(uuid, uuid, uuid, text[])', '335968e6dc95d7bec93c9c1680297f2c'),
   ('funzione', 'public.imprelio_clear_pwa_push(uuid)', '665f4ef7f316aa49edaba2d8dfead8d1'),
   ('funzione', 'public.imprelio_client_directory(uuid)', '04ed736ef571fa085e6ae62d1029af04'),
@@ -341,6 +342,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_dashboard_operations(uuid, text, uuid, integer)', '21bcf7b3eb85b148bbdab4a2e582e4ea'),
   ('funzione', 'public.imprelio_document_page(uuid, text, text, integer)', '60aece8b79bec27678db8c91e812c28b'),
   ('funzione', 'public.imprelio_finance_write(uuid, jsonb)', '86b2915c772ad2723777a06503c4315d'),
+  ('funzione', 'public.imprelio_finish_agenda_push_reminder(uuid, uuid, uuid, text, text)', '589c6bc1cf007eeb9fcef8cf3d5c948d'),
   ('funzione', 'public.imprelio_finish_document(uuid, uuid, jsonb)', '79edc82d3c2d6d8d81918fb774118b51'),
   ('funzione', 'public.imprelio_finish_estimate_pdf(uuid, uuid)', '633500136e0f7353f7ee1a8ee015c96b'),
   ('funzione', 'public.imprelio_finish_pwa_push(uuid, uuid, uuid, text)', '4ed7e511a10dc538d4aa9033de5ccdfa'),
@@ -441,6 +443,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('indice', 'public.financial_entries.financial_entries_site', '2922d7677370b4ccb9cabd61651abf65'),
   ('indice', 'public.interventions.interventions_agenda', 'e5cf29138263eb5a8705ca9034eaa0f2'),
   ('indice', 'public.interventions.interventions_pkey', '70954bc1016b6febca05a7a69ee11270'),
+  ('indice', 'public.interventions.interventions_push_reminder_at', '96d14659678b28f5a1a5d2827f2be19a'),
   ('indice', 'public.interventions.interventions_site', '1ad80241109170429b8c3812cade3ee1'),
   ('indice', 'public.invitations.invitations_pkey', '74cc9a0a35d27418ce3042338040adae'),
   ('indice', 'public.notification_history.notification_history_pkey', 'fb25d61ee40f0ab6dc5b6f7121d8abf0'),
@@ -957,7 +960,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180043', '202611180043_backup_temporanei.sql', 800, '25a3c0863290d69e3dd8c4c0f673bfa8'),
   ('202611180044', '202611180044_branding_summary.sql', 801, 'c7c6f7282153fc4a7885590ac02df6eb'),
   ('202611180045', '202611180045_versione_schede_operative.sql', 804, 'eaf5e5e3791259ea347e0c03124faeae'),
-  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262')
+  ('202611180046', '202611180046_revisione_resoconto_fatture.sql', 813, '73f099ca1cd5311fae7050bc261a0262'),
+  ('202611180047', '202611180047_promemoria_agenda_push.sql', 816, 'd2a12a00591499227f1cb3585e6eb574')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -975,11 +979,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180046' then 'OK'
+  case when v.migrazione = '202611180047' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180046' as migrazione_attesa,
+  '202611180047' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)
