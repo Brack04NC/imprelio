@@ -123,7 +123,7 @@ export function SiteStaffAssignments({ identity, siteId, today }: { identity: Id
               <Users size={19} className={styles.icon} aria-hidden="true"/>
               <div className={styles.details}><strong>{name}</strong>
                 <p>{[group, person?.detail, person?.archived && 'Archiviata · Sola lettura'].filter(Boolean).join(' · ')}</p>
-                <ul className={styles.periods} aria-label={`Periodi di ${name}`}>{row.periods.map(period => <li key={period.start_date}>
+                <ul className={styles.periods} aria-label={`Periodi di ${name}`}>{row.periods.map(period => <li key={period.start_date + (period.start_time ?? '')}>
                   <CalendarDays size={14} aria-hidden="true"/><span><time dateTime={period.start_date}>{dateLabel(period.start_date)}</time>
                   {period.end_date !== period.start_date && <> – <time dateTime={period.end_date}>{dateLabel(period.end_date)}</time></>}
                   {period.start_time && <> · <time>{period.start_time}</time>–<time>{period.end_time}</time></>}</span>

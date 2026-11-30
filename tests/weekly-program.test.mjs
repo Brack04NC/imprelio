@@ -191,3 +191,72 @@ test('Il veicolo e il personale aggiunto insieme rispettano le fasce e gli error
   assert.equal(moved.booked_by, 'Anna');
   assert.equal(moved.periods[0].start_date, dayThree);
 });
+
+test('Più fasce si salvano e si modificano insieme per personale, attrezzature e veicoli', async t => {
+  localStorageForTest(t);
+  const initial = readLocalWeeklyProgram(today, today);
+  const [site] = initial.sites;
+  const [worker] = initial.assignees;
+  const slots = [{ start_time: '08:00', end_time: '12:00' }, { start_time: '13:00', end_time: '17:00' }];
+  const target = { site_id: site.id, assignee_id: worker.id, work_date: dayTwo };
+  await writeLocalWeeklyProgram(today, { action: 'staff_save', ...target, expected_updated_at: null, time_slots: slots });
+  let person = readLocalSiteStaffAssignments(today, site.id).assignments[0];
+  assert.deepEqual(person.periods, slots.map(slot => ({ start_date: dayTwo, end_date: dayTwo, ...slot })));
+  await writeLocalWeeklyProgram(today, { action: 'staff_save', ...target, work_date: dayThree, expected_updated_at: person.updated_at });
+  person = readLocalSiteStaffAssignments(today, site.id).assignments[0];
+  await writeLocalWeeklyProgram(today, {
+    action: 'staff_edit', ...target, previous_site_id: site.id, previous_assignee_id: worker.id, previous_work_date: dayTwo,
+    expected_updated_at: person.updated_at, time_slots: [{ start_time: '09:00', end_time: '12:00' }, slots[1]],
+  });
+  person = readLocalSiteStaffAssignments(today, site.id).assignments[0];
+  assert.equal(person.periods.length, 3);
+  assert.equal(person.periods[0].start_time, '09:00');
+  assert.deepEqual(person.periods[2], { start_date: dayThree, end_date: dayThree });
+  const [vehicle] = initial.vehicles;
+  const vehicleId = randomUUID();
+  await writeLocalWeeklyProgram(today, { action: 'vehicle_save', ...target, id: vehicleId, vehicle_id: vehicle.id,
+    time_slots: slots, expected_updated_at: null }, 'Collega');
+  const vehicleBooking = localVehicleAssignments(today).find(row => row.id === vehicleId);
+  assert.deepEqual(vehicleBooking.periods, slots.map(slot => ({ start_date: dayTwo, end_date: dayTwo, ...slot })));
+  assert.equal(vehicleBooking.booked_by, 'Collega');
+  await writeLocalWeeklyProgram(today, { action: 'vehicle_save', ...target, id: vehicleId, vehicle_id: vehicle.id,
+    time_slots: [slots[0]], expected_updated_at: vehicleBooking.updated_at });
+  assert.equal(localVehicleAssignments(today).find(row => row.id === vehicleId).periods.length, 1);
+  const articleId = randomUUID();
+  updateLocalOperation(today, { action: 'save', id: articleId, kind: 'article', title: 'Martello', status: 'active', site_id: null,
+    record_date: null, fields: { category: 'equipment', unit: 'pz' }, lines: [], expected_updated_at: null });
+  await writeLocalWeeklyProgram(today, { action: 'equipment_save', ...target, id: randomUUID(), article_id: articleId,
+    quantity: '2', time_slots: slots, expected_updated_at: null });
+  const [booking] = readLocalWeeklyEquipment();
+  assert.deepEqual(booking.time_slots, slots);
+  assert.equal(booking.start_time, slots[0].start_time);
+  const article = { id: articleId, quantity: '3.000' };
+  assert.equal(weeklyEquipmentAvailable(article, [booking], dayTwo, undefined, { start_time: '12:00', end_time: '13:00' }), 3000n);
+  assert.equal(weeklyEquipmentAvailable(article, [booking], dayTwo, undefined, { time_slots: slots }), 1000n);
+  const lunch = { ...booking, id: randomUUID(), quantity: '3', start_time: '12:00', end_time: '13:00', time_slots: null };
+  assert.equal(weeklyEquipmentAvailable(article, [lunch], dayTwo, undefined, { time_slots: slots }), 3000n);
+  assert.throws(() => validateWeeklyProgramAction({ action: 'staff_save', ...target, expected_updated_at: null,
+    time_slots: [slots[0], { start_time: '11:00', end_time: '14:00' }] }), /sovrapporsi/);
+  assert.throws(() => validateWeeklyProgramAction({ action: 'staff_save', ...target, expected_updated_at: null,
+    time_slots: slots, start_time: '08:00', end_time: '12:00' }), /sostituiscono/);
+});
+
+
+test('Le fasce del Programma rispettano il cambio dell’ora italiano per tutte le risorse', () => {
+  const target = { site_id: randomUUID(), assignee_id: randomUUID(), expected_updated_at: null };
+  const staff = { action: 'staff_save', ...target };
+  const equipment = { action: 'equipment_save', ...target, id: randomUUID(), article_id: randomUUID(), quantity: '1' };
+  const vehicle = { action: 'vehicle_save', ...target, id: randomUUID(), vehicle_id: randomUUID() };
+  for (const action of [staff, equipment, vehicle]) {
+    for (const work_date of ['2027-03-28', '2027-10-31']) {
+      assert.throws(() => validateWeeklyProgramAction({ ...action, work_date,
+        time_slots: [{ start_time: '02:15', end_time: '03:30' }] }), /cambio dell’ora/);
+      assert.throws(() => validateWeeklyProgramAction({ ...action, work_date,
+        start_time: '02:15', end_time: '03:30' }), /cambio dell’ora/);
+    }
+    assert.doesNotThrow(() => validateWeeklyProgramAction({ ...action, work_date: '2027-03-28',
+      time_slots: [{ start_time: '03:15', end_time: '04:30' }] }));
+  }
+  assert.throws(() => validateWeeklyProgramAction({ action: 'staff_batch', entries: [{ ...staff,
+    work_date: '2027-03-28', time_slots: [{ start_time: '01:15', end_time: '02:15' }] }] }), /cambio dell’ora/);
+});

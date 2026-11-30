@@ -131,12 +131,19 @@ button.resource:hover:not(:disabled), a.resource:hover { border-color: var(--bra
 .drawerContext { color: var(--muted); line-height: 1.45; }
 .times {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
   gap: 8px;
   min-width: 0;
   border: 0;
 }
+.timeRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.timeRow label, .timeRow input { min-width: 0; }
+.timeRow :global(.icon-button) { margin-bottom: 1px; color: var(--muted); }
+.addTime { justify-self: start; }
 .times legend { padding: 0 0 6px; font-weight: 650; }
 .times p { grid-column: 1 / -1; }
 .vehicleConflicts {

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Truck, Users, Wrench } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Truck, Users, Wrench, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { shiftCalendar } from '@/lib/calendar';
 import { demoKey } from '@/lib/demo';
@@ -15,8 +15,9 @@ import { assigneeGroups, describeVehiclePeriod, isSelectableVehicle, vehicleAssi
 import { overlapsVehicleMaintenance } from '@/lib/vehicle-maintenance';
 import { periodsOverlap, type VehiclePeriod } from '@/lib/vehicle-periods';
 import {
-  isWeeklyVehicleDay, maxWeeklyStaffEntries, validateWeeklyProgramAction, weeklyDayPeriod, weeklyEquipmentAvailable, weeklyProgramSelection,
-  weeklyStaffCovers, weeklyVehicleIncludes, type WeeklyProgramAction, type WeeklyProgramData,
+  isWeeklyVehicleDay, maxWeeklyStaffEntries, maxWeeklyTimeSlots, validateWeeklyProgramAction, weeklyDayPeriods, weeklyEquipmentAvailable, weeklyProgramSelection,
+  weeklyStaffCovers, weeklyStaffPeriods, weeklyTimeSlots, weeklyVehicleIncludes, type WeeklyProgramAction, type WeeklyProgramData,
+  type WeeklyProgramHours, type WeeklyProgramTimeSlot,
 } from '@/lib/weekly-program';
 import { readLocalWeeklyProgram, weeklyEquipmentKey, writeLocalWeeklyProgram } from '@/lib/weekly-program-demo';
 import { Drawer, focusOnDialogOpen } from './editor';
@@ -27,7 +28,9 @@ import styles from './weekly-program.module.css';
 type Staff = WeeklyProgramData['staff'][number];
 type Equipment = WeeklyProgramData['equipment'][number];
 type ScheduledVehicle = WeeklyProgramData['vehicleAssignments'][number];
-type DayTimes = { start_time?: string | null; end_time?: string | null };
+type TimeSlot = WeeklyProgramTimeSlot;
+type DayTimes = WeeklyProgramHours;
+type TimeDraft = TimeSlot & { key: string };
 type AssignmentType = 'staff' | 'equipment' | 'vehicle';
 type EditorState = { day: string; siteId: string } & (
   { mode: 'add' } | { mode: 'staff'; row: Staff } | { mode: 'equipment'; row: Equipment } | { mode: 'vehicle'; row: ScheduledVehicle }
@@ -55,18 +58,17 @@ function vehicleCovers(row: VehicleAssignment, day: string) {
   return row.periods.some(period => weeklyVehicleIncludes(period, day));
 }
 
-function otherSites(rows: Staff[], sites: WeeklyProgramData['sites'], person: string, site: string, slot: VehiclePeriod) {
+function otherSites(rows: Staff[], sites: WeeklyProgramData['sites'], person: string, site: string, slots: readonly VehiclePeriod[]) {
   const overlaps = rows.filter(row => {
     if (row.site_id === site || row.assignee_id !== person) return false;
-    const period = staffPeriod(row, slot.start_date);
-    return period && periodsOverlap(weeklyDayPeriod(slot.start_date, period), slot);
+    return row.periods.some(period => slots.some(slot => periodsOverlap(period, slot)));
   });
   return sites.filter(item => overlaps.some(row => row.site_id === item.id))
     .map(item => item.name).join(', ');
 }
 
-function staffPeriod(row: Staff, day: string) {
-  return row.periods.find(period => period.start_date <= day && period.end_date >= day);
+function timeLines(periods: readonly DayTimes[]) {
+  return periods.map((period, index) => <small key={period.start_time ?? index}>{timeLabel(period)}</small>);
 }
 
 function timeLabel(period: DayTimes | undefined) {
@@ -285,10 +287,10 @@ function ProgramDay({ day, today, selected, data, identity, siteId, canAdd, canE
     const name = vehicle?.title || 'Veicolo non disponibile';
     const label = row.assignee_id ? byPerson.get(row.assignee_id)?.title || 'Risorsa non disponibile' : 'Assegnato al cantiere';
     const canEditDay = isWeeklyVehicleDay(row.periods, day) && vehicle && isSelectableVehicle(vehicle);
-    const period = row.periods.filter(period => weeklyVehicleIncludes(period, day))
-      .map(period => isWeeklyVehicleDay(row.periods, day) ? timeLabel(period) : describeVehiclePeriod(period)).join(' · ');
+    const periods = row.periods.filter(period => weeklyVehicleIncludes(period, day));
     const content = <><Truck size={15} aria-hidden="true"/><span><strong>{name}</strong><small>{label}</small>
-      <small>{period}</small>
+      {isWeeklyVehicleDay(row.periods, day) ? timeLines(periods)
+        : periods.map((period, index) => <small key={index}>{describeVehiclePeriod(period)}</small>)}
       {row.site_id && row.assignee_id && !roster.has(row.assignee_id) && <span className={styles.conflict}>Da riassegnare</span>}
     </span></>;
     return <li key={row.id}>{canEditDay && row.site_id
@@ -317,9 +319,10 @@ function ProgramDay({ day, today, selected, data, identity, siteId, canAdd, canE
               {siteStaff.map(row => {
                 const person = byPerson.get(row.assignee_id);
                 const name = person?.title || 'Risorsa non disponibile';
-                const period = staffPeriod(row, day);
-                const conflicts = otherSites(staff, data.sites, row.assignee_id, site.id, weeklyDayPeriod(day, period));
-                const content = <><Users size={15} aria-hidden="true"/><span><strong>{name}</strong><small>{roleLabel(person)}</small><small>{timeLabel(period)}</small>
+                const periods = weeklyStaffPeriods(row, day);
+                const conflicts = otherSites(staff, data.sites, row.assignee_id, site.id,
+                  periods.map(period => ({ ...period, start_date: day, end_date: day })));
+                const content = <><Users size={15} aria-hidden="true"/><span><strong>{name}</strong><small>{roleLabel(person)}</small>{timeLines(periods)}
                   {conflicts && <span className={styles.conflict}>Anche in {conflicts}</span>}
                   {person?.archived && <small>Archiviata</small>}
                 </span></>;
@@ -337,7 +340,7 @@ function ProgramDay({ day, today, selected, data, identity, siteId, canAdd, canE
                   onClick={event => onEdit({ mode: 'equipment', row, day, siteId: site.id }, event.currentTarget)}>
                   <Wrench size={15} aria-hidden="true"/><span><strong>{name}</strong>
                     <small>{quantity === null ? row.quantity : formatStockQuantity(quantity)} {article?.unit} · {byPerson.get(row.assignee_id)?.title || 'Risorsa non disponibile'}</small>
-                    <small>{timeLabel(row)}</small>
+                    {timeLines(weeklyTimeSlots(row).length ? weeklyTimeSlots(row) : [row])}
                     {!roster.has(row.assignee_id) && <span className={styles.conflict}>Da riassegnare</span>}
                     {article?.available === false && <small>Attrezzatura non disponibile</small>}
                     {available < 0n && <span className={styles.conflict}>Mancano {formatStockQuantity(-available)} {article?.unit}</span>}
@@ -377,13 +380,17 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   editor: EditorState; identity: Identity; today: string; data: WeeklyProgramData; onSave: (action: WeeklyProgramAction) => Promise<void>;
   onClose: () => void; onRefresh: () => void;
 }) {
-  const initialPeriod = editor.mode === 'staff' ? staffPeriod(editor.row, editor.day)
-    : editor.mode === 'equipment' ? editor.row : editor.mode === 'vehicle' ? editor.row.periods[0] : undefined;
+  const initialSlots = editor.mode === 'staff' ? weeklyStaffPeriods(editor.row, editor.day)
+    : editor.mode === 'equipment' ? weeklyTimeSlots(editor.row) : editor.mode === 'vehicle' ? editor.row.periods : [];
   const [type, setType] = useState<AssignmentType>(editor.mode === 'add' ? 'staff' : editor.mode);
   const [site, setSite] = useState(editor.siteId);
   const [day, setDay] = useState(editor.day);
-  const [startTime, setStartTime] = useState(initialPeriod?.start_time ?? '');
-  const [endTime, setEndTime] = useState(initialPeriod?.end_time ?? '');
+  const [timeRows, setTimeRows] = useState<TimeDraft[]>(() => {
+    const slots: DayTimes[] = initialSlots.length ? initialSlots : [{}];
+    return slots.map((slot, index) => ({ key: String(index), start_time: slot.start_time ?? '', end_time: slot.end_time ?? '' }));
+  });
+  const nextTimeKey = useRef(timeRows.length);
+  const timeToFocus = useRef<string | null>(null);
   const [people, setPeople] = useState<string[]>([]);
   const [person, setPerson] = useState(editor.mode === 'add' ? '' : editor.row.assignee_id ?? '');
   const [articleId, setArticleId] = useState(editor.mode === 'equipment' ? editor.row.article_id : '');
@@ -434,9 +441,15 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
 
   const sites = current?.sites ?? data.sites;
   const canSaveAtSite = sites.some(item => item.id === site);
-  const validHours = (!startTime && !endTime) || Boolean(startTime && endTime && startTime < endTime);
-  const times = { start_time: startTime || null, end_time: endTime || null };
-  const slot = weeklyDayPeriod(day, times);
+  const enteredTimes = timeRows.filter(row => row.start_time || row.end_time);
+  const sortedTimes = [...enteredTimes].sort((a, b) => a.start_time.localeCompare(b.start_time));
+  const validPairs = enteredTimes.every(row => row.start_time && row.end_time && row.start_time < row.end_time);
+  const overlappingTimes = validPairs && sortedTimes.some((row, index) => index > 0 && sortedTimes[index - 1].end_time > row.start_time);
+  const validHours = validPairs && !overlappingTimes;
+  const times = { start_time: null, end_time: null, time_slots: sortedTimes.map(({ start_time, end_time }) => ({ start_time, end_time })) };
+  const slots = validHours ? weeklyDayPeriods(day, times) : [];
+  const lastTime = timeRows[timeRows.length - 1];
+  const canAddTime = timeRows.length < maxWeeklyTimeSlots && validHours && Boolean(lastTime.start_time && lastTime.end_time);
   const dayStaff = current?.staff.filter(row => weeklyStaffCovers(row, day)) ?? [];
   const staffAtSite = new Set(dayStaff.filter(row => row.site_id === site).map(row => row.assignee_id));
   const assignees = current?.assignees.filter(item => !item.archived) ?? [];
@@ -456,10 +469,10 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const vehicleOptions = type === 'vehicle' && current ? current.vehicles.filter(isSelectableVehicle).map(item => {
     const conflicts = validHours ? current.vehicleAssignments.flatMap(row => {
       if (row.vehicle_id !== item.id || row.id === stableId.current) return [];
-      const periods = row.periods.filter(period => periodsOverlap(period, slot));
+      const periods = row.periods.filter(period => slots.some(slot => periodsOverlap(period, slot)));
       return periods.length ? [vehicleConflictDescription(row, periods, current)] : [];
     }) : [];
-    const inMaintenance = validHours && overlapsVehicleMaintenance(item, [slot]);
+    const inMaintenance = validHours && overlapsVehicleMaintenance(item, slots);
     return { item, conflicts, inMaintenance, unavailable: inMaintenance || conflicts.length > 0 };
   }) : [];
   const blockedVehicles = vehicleOptions.filter(option => option.unavailable);
@@ -480,6 +493,30 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const ready = Boolean(current && !lookupError && validDay && validHours && canSaveAtSite && (
     type === 'staff' ? staffPicked : type === 'equipment' ? personAtSite && article && amount && amount > 0n : vehiclePicked));
   const title = confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
+
+  useEffect(() => {
+    if (timeToFocus.current) document.getElementById(timeToFocus.current)?.focus();
+    timeToFocus.current = null;
+  }, [timeRows]);
+
+  function updateTime(key: string, field: keyof TimeSlot, value: string) {
+    setTimeRows(rows => rows.map(row => row.key === key ? { ...row, [field]: value } : row));
+    setError('');
+  }
+
+  function addTime() {
+    const key = String(nextTimeKey.current++);
+    timeToFocus.current = hoursHintId + '-start-' + key;
+    setTimeRows(rows => [...rows, { key, start_time: '', end_time: '' }]);
+  }
+
+  function removeTime(key: string) {
+    const position = timeRows.findIndex(row => row.key === key);
+    const rows = timeRows.filter(row => row.key !== key);
+    timeToFocus.current = hoursHintId + '-start-' + rows[Math.min(position, rows.length - 1)].key;
+    setTimeRows(rows);
+    setError('');
+  }
 
   function changeSite(value: string) {
     setSite(value);
@@ -560,7 +597,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       staffFields = staffOptions.length ? <fieldset className={styles.staffOptions}>
         <legend>Persone e squadre</legend>
         {staffOptions.map(item => {
-          const otherNames = otherSites(dayStaff, sites, item.id, site, slot);
+          const otherNames = otherSites(dayStaff, sites, item.id, site, slots);
           return <label key={item.id}><input type="checkbox" checked={people.includes(item.id)} disabled={people.length >= maxWeeklyStaffEntries && !people.includes(item.id)}
             onChange={event => setPeople(previous => event.target.checked ? [...previous, item.id] : previous.filter(id => id !== item.id))}/>
             <span>{item.title}<small>{roleLabel(item)}</small>{otherNames && <small>Già in {otherNames}</small>}</span>
@@ -594,11 +631,23 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
           </label>}
           <label>Data <input type="date" min="0001-01-01" max="9999-12-31" required value={day} onChange={event => changeDay(event.target.value)}/></label>
           <fieldset className={styles.times} aria-describedby={hoursHintId}>
-            <legend>Orario</legend>
-            <label>Ora inizio <input type="time" value={startTime} onChange={event => { setStartTime(event.target.value); setError(''); }} required={Boolean(endTime)}/></label>
-            <label>Ora fine <input type="time" value={endTime} onChange={event => { setEndTime(event.target.value); setError(''); }} required={Boolean(startTime)}/></label>
+            <legend>Orari</legend>
+            {timeRows.map((row, index) => <div key={row.key} className={styles.timeRow}>
+              <label>Ora inizio{timeRows.length > 1 ? ` ${index + 1}` : ''}<input id={hoursHintId + '-start-' + row.key} type="time" value={row.start_time}
+                onChange={event => updateTime(row.key, 'start_time', event.target.value)} required={Boolean(row.end_time)}/></label>
+              <label>Ora fine{timeRows.length > 1 ? ` ${index + 1}` : ''}<input type="time" value={row.end_time}
+                onChange={event => updateTime(row.key, 'end_time', event.target.value)} required={Boolean(row.start_time)}/></label>
+              {timeRows.length > 1 && <button type="button" className="icon-button" aria-label={`Rimuovi orario ${index + 1}`}
+                onClick={() => removeTime(row.key)}><X size={18} aria-hidden="true"/></button>}
+            </div>)}
+            {canAddTime && <button type="button" className={`button secondary ${styles.addTime}`} onClick={addTime}>
+              <Plus size={16} aria-hidden="true"/> Aggiungi orario
+            </button>}
             <p className={!validHours ? styles.conflict : styles.fieldHint} id={hoursHintId} aria-live="polite">
-              {validHours ? 'Lascia entrambi gli orari vuoti per assegnare l’intera giornata.' : 'Inserisci entrambi gli orari. L’ora di fine deve seguire quella di inizio.'}
+              {overlappingTimes ? 'Le fasce orarie si sovrappongono.' : !validPairs
+                ? 'Inserisci entrambi gli orari di ogni fascia. L’ora di fine deve seguire quella di inizio.'
+                : enteredTimes.length ? 'Puoi aggiungere un altro orario dopo aver completato la fascia precedente.'
+                  : 'Lascia gli orari vuoti per assegnare l’intera giornata.'}
             </p>
           </fieldset>
           {lookingUp && <p className={styles.fieldHint} role="status">Verifica delle assegnazioni per il giorno scelto…</p>}
@@ -624,7 +673,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={quantity} inputMode="decimal" maxLength={13} required
               onChange={event => setQuantity(event.target.value)} aria-describedby={available === null ? undefined : descriptionId}/></label>
             {available !== null && <p className={shortage > 0n ? styles.conflict : styles.fieldHint} id={descriptionId} aria-live="polite">
-              {startTime ? 'Disponibilità nella fascia' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
+              {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
               {shortage > 0n && ` Mancano ${formatStockQuantity(shortage)} ${article?.unit}.`}
             </p>}
             {articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}

@@ -44,7 +44,14 @@ export async function readSiteStaffAssignments(db: Database, org: string, site: 
 
 export async function writeSiteStaffAssignment(db: Database, org: string, action: SiteStaffAssignmentAction) {
   const parameters = { org, payload: action };
-  let { data, error } = await db.rpc('imprelio_site_staff_assignment_write_v2', parameters);
+  let { data, error } = await db.rpc('imprelio_site_staff_assignment_write_v3', parameters);
+  if (error?.code === 'PGRST202' || error?.code === '42883') {
+    if (action.action === 'save' && action.periods.some((period, index, periods) =>
+      index > 0 && periods[index - 1].end_date >= period.start_date)) {
+      throw Object.assign(new Error('Per salvare più fasce nello stesso giorno serve la migrazione 053.'), { code: 'staff_slots_migration_missing' });
+    }
+    ({ data, error } = await db.rpc('imprelio_site_staff_assignment_write_v2', parameters));
+  }
   if (error?.code === 'PGRST202' || error?.code === '42883') {
     if (action.action === 'save' && (action.periods.length > 50 || action.periods.some(period => period.start_time)))
       throw Object.assign(new Error('Per questo piano del personale serve la migrazione 050.'), { code: 'staff_hours_migration_missing' });

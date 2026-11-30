@@ -28,7 +28,7 @@ function databaseFailure(error: unknown, writing = false) {
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure('Per usare il Programma aggiornato applica le migrazioni Supabase fino alla 051.', 503, 'migration_missing');
+      return failure('Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
     case 'PT409':
       return failure(detail.message || 'L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');
     case '23P01':
@@ -56,7 +56,7 @@ export async function GET(request: NextRequest) {
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const result = await context.db.rpc('imprelio_programme_week_v2', {
+    const result = await context.db.rpc('imprelio_programme_week_v3', {
       org: context.org, week_start: from, site_filter: site.data,
     }).abortSignal(request.signal);
     if (result.error) return databaseFailure(result.error);
@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const { error } = await context.db.rpc('imprelio_programme_write_v2', { org: context.org, payload: action });
+    const { error } = await context.db.rpc('imprelio_programme_write_v3', { org: context.org, payload: action });
     if (error) return databaseFailure(error, true);
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {

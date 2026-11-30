@@ -25,6 +25,8 @@ async function access(request: NextRequest) {
 function assignmentFailure(error: unknown) {
   const code = (error as { code?: string } | null)?.code;
   switch (code) {
+    case 'staff_slots_migration_missing':
+      return failure('Per salvare più fasce nello stesso giorno serve la migrazione 053.', 503, 'migration_missing');
     case 'staff_hours_migration_missing':
       return failure('Per questo piano del personale serve la migrazione 050.', 503, 'migration_missing');
     case '42P01':
@@ -37,7 +39,7 @@ function assignmentFailure(error: unknown) {
     case 'PT409':
       return failure('L’assegnazione è cambiata nel frattempo. Ricarica la scheda per vedere i periodi aggiornati.', 409, 'stale_assignment');
     case '23P01':
-      return failure('I periodi inseriti si sovrappongono. Anche il giorno di fine è incluso.', 409);
+      return failure('Le date o le fasce orarie inserite si sovrappongono.', 409);
     case 'P0002':
     case '23503':
       return failure('Il cantiere, la risorsa o l’assegnazione non è più disponibile.', 404);

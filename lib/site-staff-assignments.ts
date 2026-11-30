@@ -21,9 +21,9 @@ function staffHoursError(slot: SiteStaffPeriod) {
 }
 
 const periods = z.array(period).min(1).max(maxSiteStaffPeriods)
-  .transform(items => items.sort((first, second) => first.start_date.localeCompare(second.start_date)))
-  .refine(items => items.every((item, index) => !index || items[index - 1].end_date < item.start_date), {
-    message: 'I periodi inseriti si sovrappongono. Anche il giorno di fine è incluso.',
+  .transform(items => items.sort((first, second) => first.start_date.localeCompare(second.start_date) || (first.start_time ?? '').localeCompare(second.start_time ?? '')))
+  .refine(items => items.every((item, index) => !index || items[index - 1].end_date < item.start_date || (items[index - 1].end_date === item.start_date && Boolean(items[index - 1].end_time && item.start_time && items[index - 1].end_time! <= item.start_time))), {
+    message: 'I periodi inseriti si sovrappongono. Controlla le date e le fasce orarie.',
   });
 const assignment = { id, site_id: id, assignee_id: id, periods };
 const timestamp = z.iso.datetime({ offset: true });

@@ -4,13 +4,19 @@ import { siteStates } from './domain.ts';
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 import { parseStockQuantity } from './operation-resources.ts';
 import { siteStaffAssignmentSchema, type SiteStaffPeriod } from './site-staff-assignments.ts';
-import { vehiclePeriodSchema, periodsOverlap, type VehiclePeriod } from './vehicle-periods.ts';
+import { validateVehiclePeriod, vehiclePeriodSchema, periodsOverlap, type VehiclePeriod } from './vehicle-periods.ts';
 
 const id = z.uuid().toLowerCase();
 const date = z.iso.date().refine(value => value >= '0001-01-01');
 const version = z.iso.datetime({ offset: true });
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullish();
-const hours = { start_time: time, end_time: time };
+export const maxWeeklyTimeSlots = 50;
+const timeSlotSchema = z.strictObject({
+  start_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+  end_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+});
+export type WeeklyProgramTimeSlot = z.infer<typeof timeSlotSchema>;
+const hours = { start_time: time, end_time: time, time_slots: z.array(timeSlotSchema).max(maxWeeklyTimeSlots).nullish() };
 const quantity = z.string().trim().transform(value => value.replace(',', '.')).refine(value => (parseStockQuantity(value) ?? 0n) > 0n);
 const dayTarget = { work_date: date, site_id: id, assignee_id: id };
 const equipment = z.object({ id, ...dayTarget, ...hours, article_id: id, quantity, updated_at: version }).refine(validWeeklyHours);
@@ -31,7 +37,7 @@ const weeklyProgramActions = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('vehicle_remove'), id, work_date: date, ...expected }),
 ]);
 export type WeeklyProgramAction = z.infer<typeof weeklyProgramActions>;
-export type WeeklyProgramHours = { start_time?: string | null; end_time?: string | null };
+export type WeeklyProgramHours = { start_time?: string | null; end_time?: string | null; time_slots?: readonly WeeklyProgramTimeSlot[] | null };
 
 const stock = z.string().regex(/^-?\d+(?:\.\d{1,3})?$/);
 const article = z.object({ id, title: z.string(), unit: z.string(), quantity: stock, available: z.boolean().optional() });
@@ -65,9 +71,20 @@ export type WeeklyProgramData = z.infer<typeof weekData>;
 export type WeeklyProgramEquipment = z.infer<typeof equipment>;
 export type WeeklyProgramArticle = z.infer<typeof article>;
 
-function validWeeklyHours({ start_time, end_time }: WeeklyProgramHours) {
-  if (!start_time && !end_time) return true;
-  return Boolean(start_time && end_time && start_time < end_time);
+export function weeklyTimeSlots(hours: WeeklyProgramHours = {}): WeeklyProgramTimeSlot[] {
+  const slots = hours.time_slots?.length ? [...hours.time_slots] :
+    hours.start_time || hours.end_time ? [{ start_time: hours.start_time ?? '', end_time: hours.end_time ?? '' }] : [];
+  if (slots.length > maxWeeklyTimeSlots) throw new Error(`Puoi inserire fino a ${maxWeeklyTimeSlots} fasce orarie.`);
+  const sorted = slots.map(slot => timeSlotSchema.parse(slot)).sort((a, b) => a.start_time.localeCompare(b.start_time));
+  if (sorted.some((slot, index) => slot.start_time >= slot.end_time ||
+    (index > 0 && sorted[index - 1].end_time > slot.start_time))) {
+    throw new Error('Controlla le fasce orarie. La fine deve seguire l’inizio e le fasce devono essere distinte.');
+  }
+  return sorted;
+}
+
+function validWeeklyHours(hours: WeeklyProgramHours) {
+  try { weeklyTimeSlots(hours); return true; } catch { return false; }
 }
 
 export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
@@ -77,14 +94,20 @@ export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
     const timed = action.action === 'staff_batch' ? action.entries : (
       action.action === 'staff_save' || action.action === 'staff_edit' || action.action === 'equipment_save' || action.action === 'vehicle_save'
         ? [action] : []);
-    if (timed.some(entry => !validWeeklyHours(entry))) throw new Error('Inserisci ora di inizio e fine. La fine deve essere successiva all’inizio.');
+    for (const entry of timed) {
+      if (entry.time_slots?.length && (entry.start_time || entry.end_time))
+        throw new Error('Le fasce multiple sostituiscono la coppia di orari singola.');
+      try { weeklyTimeSlots(entry); }
+      catch { throw new Error('Inserisci ora di inizio e fine. La fine deve essere successiva all’inizio e le fasce non possono sovrapporsi.'); }
+      for (const period of weeklyDayPeriods(entry.work_date, entry)) validateVehiclePeriod(period);
+    }
     if (action.action === 'vehicle_save' && action.add_staff && !action.assignee_id)
       throw new Error('Seleziona la persona o squadra da aggiungere al cantiere.');
     return action;
   }
   const issue = validated.error.issues[0]?.path.at(-1);
   if (issue === 'work_date' || issue === 'previous_work_date') throw new Error('Seleziona un giorno valido.');
-  if (issue === 'start_time' || issue === 'end_time') throw new Error('Inserisci orari validi.');
+  if (issue === 'start_time' || issue === 'end_time' || validated.error.issues[0]?.path.includes('time_slots')) throw new Error('Inserisci orari validi.');
   if (issue === 'quantity') throw new Error('Inserisci una quantità positiva con al massimo tre decimali.');
   if (issue === 'entries') throw new Error(`Seleziona da 1 a ${maxWeeklyStaffEntries} assegnazioni di personale.`);
   throw new Error('Controlla i dati dell’assegnazione prima di salvare.');
@@ -108,6 +131,10 @@ export function weeklyProgramData(raw: unknown, weekStart: string): WeeklyProgra
   return data;
 }
 
+export function weeklyStaffPeriods(row: { periods: readonly SiteStaffPeriod[] }, day: string) {
+  return row.periods.filter(period => period.start_date <= day && period.end_date >= day);
+}
+
 export function weeklyStaffCovers(row: { periods: readonly SiteStaffPeriod[] }, day: string) {
   return row.periods.some(period => period.start_date <= day && period.end_date >= day);
 }
@@ -116,14 +143,18 @@ export function weeklyVehicleIncludes(period: VehiclePeriod, workDate: string) {
   return periodsOverlap(period, weeklyDayPeriod(workDate));
 }
 
-export function weeklyDayPeriod(day: string, times?: WeeklyProgramHours): VehiclePeriod {
+export function weeklyDayPeriods(day: string, times?: WeeklyProgramHours): VehiclePeriod[] {
   const date = { start_date: day, end_date: day };
-  if (!times?.start_time || !times.end_time) return date;
-  return { ...date, start_time: times.start_time, end_time: times.end_time };
+  const slots = weeklyTimeSlots(times);
+  return slots.length ? slots.map(slot => ({ ...date, ...slot })) : [date];
+}
+
+export function weeklyDayPeriod(day: string, times?: WeeklyProgramHours): VehiclePeriod {
+  return weeklyDayPeriods(day, times)[0];
 }
 
 export function isWeeklyVehicleDay(periods: readonly VehiclePeriod[], workDate: string) {
-  return periods.length === 1 && periods[0].start_date === workDate && periods[0].end_date === workDate;
+  return periods.length > 0 && periods.every(period => period.start_date === workDate && period.end_date === workDate);
 }
 
 export function weeklyEquipmentAvailable(article: WeeklyProgramArticle, bookings: readonly WeeklyProgramEquipment[],
@@ -131,25 +162,28 @@ export function weeklyEquipmentAvailable(article: WeeklyProgramArticle, bookings
   const [whole, fraction = ''] = article.quantity.replace(/^-/, '').split('.');
   const balance = BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0'));
   const available = article.quantity.startsWith('-') ? -balance : balance;
-  const startsAt = times?.start_time ?? '00:00';
-  const endsAt = times?.end_time ?? '24:00';
-  const changes = new Map<string, bigint>();
-  for (const booking of bookings) {
-    if (booking.id === excludeId || booking.article_id !== article.id || booking.work_date !== workDate) continue;
-    const bookingStart = booking.start_time ?? '00:00';
-    const bookingEnd = booking.end_time ?? '24:00';
-    const from = bookingStart < startsAt ? startsAt : bookingStart;
-    const to = bookingEnd > endsAt ? endsAt : bookingEnd;
-    if (from >= to) continue;
-    const quantity = parseStockQuantity(booking.quantity) ?? 0n;
-    changes.set(from, (changes.get(from) ?? 0n) + quantity);
-    changes.set(to, (changes.get(to) ?? 0n) - quantity);
-  }
-  let committed = 0n;
+  const requested = weeklyTimeSlots(times);
+  const windows = requested.length ? requested : [{ start_time: '00:00', end_time: '24:00' }];
   let peak = 0n;
-  for (const date of [...changes.keys()].sort()) {
-    committed += changes.get(date)!;
-    if (committed > peak) peak = committed;
+  for (const window of windows) {
+    const changes = new Map<string, bigint>();
+    for (const booking of bookings) {
+      if (booking.id === excludeId || booking.article_id !== article.id || booking.work_date !== workDate) continue;
+      const slots = weeklyTimeSlots(booking);
+      for (const slot of slots.length ? slots : [{ start_time: '00:00', end_time: '24:00' }]) {
+        const from = slot.start_time < window.start_time ? window.start_time : slot.start_time;
+        const to = slot.end_time > window.end_time ? window.end_time : slot.end_time;
+        if (from >= to) continue;
+        const quantity = parseStockQuantity(booking.quantity) ?? 0n;
+        changes.set(from, (changes.get(from) ?? 0n) + quantity);
+        changes.set(to, (changes.get(to) ?? 0n) - quantity);
+      }
+    }
+    let committed = 0n;
+    for (const time of [...changes.keys()].sort()) {
+      committed += changes.get(time)!;
+      if (committed > peak) peak = committed;
+    }
   }
   return available - peak;
 }
