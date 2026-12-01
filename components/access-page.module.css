@@ -4,6 +4,13 @@
   gap: 8px;
 }
 
+.platformLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 8px;
+}
+
 .preview {
   display: flex;
   align-items: center;

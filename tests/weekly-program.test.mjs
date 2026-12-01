@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { updateLocalOperation } from '../lib/operations-demo.ts';
-import { readLocalSiteStaffAssignments } from '../lib/site-staff-assignments-demo.ts';
+import { readLocalSiteStaffAssignments, siteStaffAssignmentsKey } from '../lib/site-staff-assignments-demo.ts';
 import { putSiteStaffDay, removeSiteStaffDay } from '../lib/site-staff-assignments.ts';
 import { localVehicleAssignments, vehicleAssignmentsKey } from '../lib/vehicle-assignments.ts';
 import { readLocalWeeklyEquipment, readLocalWeeklyProgram, writeLocalWeeklyProgram } from '../lib/weekly-program-demo.ts';
@@ -13,7 +13,7 @@ const dayTwo = '2026-12-01';
 const dayThree = '2026-12-02';
 const dayFour = '2026-12-03';
 
-function localStorageForTest(t) {
+function localStorageForTest(t, { withLocks = true, quota } = {}) {
   const values = new Map();
   const unwritable = new Set();
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -23,13 +23,17 @@ function localStorageForTest(t) {
       getItem: key => values.get(key) ?? null,
       setItem: (key, value) => {
         if (unwritable.has(key)) throw new Error('Spazio di prova esaurito');
+        if (quota) {
+          const used = [...values].reduce((size, [otherKey, stored]) => otherKey === key ? size : size + otherKey.length + stored.length, 0);
+          if (used + key.length + value.length > quota.units) throw new DOMException('Spazio di prova esaurito', 'QuotaExceededError');
+        }
         values.set(key, value);
       },
       removeItem: key => values.delete(key),
     },
   });
   Object.defineProperty(globalThis, 'navigator', {
-    configurable: true, value: { locks: { request: async (_key, callback) => callback() } },
+    configurable: true, value: withLocks ? { locks: { request: async (_key, callback) => callback() } } : {},
   });
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
@@ -39,6 +43,29 @@ function localStorageForTest(t) {
   });
   return unwritable;
 }
+
+test('Le risorse abbinate accettano solo destinatari con lo stesso cantiere, giorno e orari', () => {
+  const entry = {
+    action: 'staff_save', site_id: randomUUID(), assignee_id: randomUUID(), work_date: dayTwo,
+    expected_updated_at: null, start_time: '08:00', end_time: '12:00',
+  };
+  const second = {
+    ...entry, assignee_id: randomUUID(), start_time: null, end_time: null,
+    time_slots: [{ start_time: '08:00', end_time: '12:00' }],
+  };
+  const action = {
+    action: 'staff_with_resources', entries: [entry, second],
+    equipment: { id: randomUUID(), assignee_id: entry.assignee_id, article_id: randomUUID(), quantity: '2,5' },
+    vehicle: { id: randomUUID(), assignee_id: second.assignee_id, vehicle_id: randomUUID() },
+  };
+  assert.equal(validateWeeklyProgramAction(action).equipment.quantity, '2.5');
+  assert.throws(() => validateWeeklyProgramAction({ ...action, equipment: undefined, vehicle: undefined }), /da abbinare/);
+  assert.throws(() => validateWeeklyProgramAction({ ...action, entries: [entry, entry] }), /una sola volta/);
+  assert.throws(() => validateWeeklyProgramAction({ ...action, vehicle: { ...action.vehicle, assignee_id: randomUUID() } }), /risorsa/);
+  for (const mismatch of [{ site_id: randomUUID() }, { work_date: dayThree }, { time_slots: [{ start_time: '13:00', end_time: '17:00' }] }]) {
+    assert.throws(() => validateWeeklyProgramAction({ ...action, entries: [entry, { ...second, ...mismatch }] }), /stesso cantiere/);
+  }
+});
 
 test('Il Programma usa una settimana lunedì–domenica anche a cavallo di due anni', () => {
   const selected = weeklyProgramSelection('2027-01-01', today);
@@ -241,6 +268,91 @@ test('Più fasce si salvano e si modificano insieme per personale, attrezzature 
     time_slots: slots, start_time: '08:00', end_time: '12:00' }), /sostituiscono/);
 });
 
+test('Il personale della demo salva insieme le risorse facoltative e ripristina i dati dopo un errore', async t => {
+  const unwritable = localStorageForTest(t);
+  const initial = readLocalWeeklyProgram(today, today);
+  const [site, otherSite] = initial.sites;
+  const worker = initial.assignees.find(row => row.kind === 'worker');
+  const crew = initial.assignees.find(row => row.kind === 'crew');
+  const [vehicle] = initial.vehicles;
+  const articleId = randomUUID();
+  updateLocalOperation(today, { action: 'save', id: articleId, kind: 'article', title: 'Martello', status: 'active', site_id: null,
+    record_date: null, fields: { category: 'equipment', unit: 'pz' }, lines: [], expected_updated_at: null });
+  const existingBooking = {
+    action: 'vehicle_save', id: randomUUID(), site_id: otherSite.id, assignee_id: worker.id, vehicle_id: vehicle.id,
+    work_date: dayTwo, start_time: '09:00', end_time: '11:00', expected_updated_at: null, add_staff: true,
+  };
+  await writeLocalWeeklyProgram(today, existingBooking, 'Marco');
+  const slots = [{ start_time: '08:00', end_time: '12:00' }, { start_time: '14:00', end_time: '16:00' }];
+  const entries = [worker, crew].map(person => ({ action: 'staff_save', site_id: site.id, assignee_id: person.id,
+    work_date: dayTwo, time_slots: slots, expected_updated_at: null }));
+  const bundle = {
+    action: 'staff_with_resources', entries,
+    equipment: { id: randomUUID(), assignee_id: crew.id, article_id: articleId, quantity: '2' },
+    vehicle: { id: randomUUID(), assignee_id: worker.id, vehicle_id: vehicle.id },
+  };
+  const before = readLocalWeeklyProgram(today, today);
+  await assert.rejects(writeLocalWeeklyProgram(today, bundle, 'Anna'), /già assegnato.*Prenotato da Marco/);
+  assert.deepEqual(readLocalWeeklyProgram(today, today), before);
+
+  const existing = before.vehicleAssignments.find(row => row.id === existingBooking.id);
+  await writeLocalWeeklyProgram(today, { action: 'vehicle_remove', id: existing.id, work_date: dayTwo,
+    expected_updated_at: existing.updated_at });
+  const available = readLocalWeeklyProgram(today, today);
+  unwritable.add(vehicleAssignmentsKey);
+  await assert.rejects(writeLocalWeeklyProgram(today, bundle, 'Anna'), /Spazio di prova esaurito/);
+  assert.deepEqual(readLocalWeeklyProgram(today, today), available);
+  unwritable.delete(vehicleAssignmentsKey);
+
+  await writeLocalWeeklyProgram(today, bundle, 'Anna');
+  const saved = readLocalWeeklyProgram(today, today);
+  const staff = readLocalSiteStaffAssignments(today, site.id).assignments;
+  const expectedPeriods = slots.map(slot => ({ start_date: dayTwo, end_date: dayTwo, ...slot }));
+  assert.equal(staff.length, 2);
+  for (const assignment of staff) assert.deepEqual(assignment.periods, expectedPeriods);
+  const [equipment] = saved.equipment;
+  assert.equal(equipment.assignee_id, crew.id);
+  assert.deepEqual(equipment.time_slots, slots);
+  assert.equal(saved.articles.find(row => row.id === articleId).quantity, '0.000');
+  const [booking] = saved.vehicleAssignments;
+  assert.equal(booking.assignee_id, worker.id);
+  assert.equal(booking.booked_by, 'Anna');
+  assert.deepEqual(booking.periods, expectedPeriods);
+  await writeLocalWeeklyProgram(today, bundle, 'Anna');
+  assert.deepEqual(readLocalWeeklyProgram(today, today), saved);
+});
+
+test('Un’assegnazione composta non salva il veicolo quando le fasce del personale sono cambiate', async t => {
+  localStorageForTest(t);
+  const { sites: [site], assignees: [worker, coworker], vehicles: [vehicle] } = readLocalWeeklyProgram(today, today);
+  const staff = { action: 'staff_save', work_date: dayTwo, site_id: site.id, assignee_id: worker.id, expected_updated_at: null };
+  await writeLocalWeeklyProgram(today, { ...staff, start_time: '08:00', end_time: '12:00' });
+  const before = readLocalWeeklyProgram(today, today);
+  await assert.rejects(writeLocalWeeklyProgram(today, { action: 'staff_with_resources', entries: [staff, { ...staff, assignee_id: coworker.id }],
+    vehicle: { id: randomUUID(), assignee_id: worker.id, vehicle_id: vehicle.id } }), /cambiato/);
+  assert.deepEqual(readLocalWeeklyProgram(today, today), before);
+});
+
+test('La demo senza Web Locks ripristina i periodi precedenti quando esaurisce lo spazio', async t => {
+  const quota = { units: Infinity };
+  localStorageForTest(t, { withLocks: false, quota });
+  const { sites: [site], assignees: [person], vehicles: [vehicle] } = readLocalWeeklyProgram(today, today);
+  const staff = { action: 'staff_save', site_id: site.id, assignee_id: person.id, expected_updated_at: null };
+  await writeLocalWeeklyProgram(today, { action: 'staff_batch', entries: [{ ...staff, work_date: today }, { ...staff, work_date: dayThree }] });
+  const previous = localStorage.getItem(siteStaffAssignmentsKey);
+  quota.units = siteStaffAssignmentsKey.length + previous.length;
+  const input = {
+    action: 'staff_with_resources', entries: [{ ...staff, work_date: dayTwo }],
+    vehicle: { id: randomUUID(), assignee_id: person.id, vehicle_id: vehicle.id },
+  };
+  await assert.rejects(writeLocalWeeklyProgram(today, input), { name: 'QuotaExceededError' });
+  assert.equal(localStorage.getItem(siteStaffAssignmentsKey), previous);
+  assert.equal(localStorage.getItem(vehicleAssignmentsKey), null);
+  quota.units = Infinity;
+  await writeLocalWeeklyProgram(today, input);
+  assert.ok(localStorage.getItem(siteStaffAssignmentsKey).length < previous.length);
+  assert.equal(localVehicleAssignments(today).find(row => row.id === input.vehicle.id).site_id, site.id);
+});
 
 test('Le fasce del Programma rispettano il cambio dell’ora italiano per tutte le risorse', () => {
   const target = { site_id: randomUUID(), assignee_id: randomUUID(), expected_updated_at: null };

@@ -415,8 +415,10 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_operation_write_checked(uuid, jsonb)', 'e677e545ccdc0e6f3012586f98fb4603'),
   ('funzione', 'public.imprelio_pending_estimate_pdfs(uuid)', '86b34628345d3fcd4c170fa672ea0c0f'),
   ('funzione', 'public.imprelio_platform_access()', 'e326f057bad7a7614b745a7148a38c21'),
+  ('funzione', 'public.imprelio_platform_accounts(text, integer, boolean)', '400b8d2e3d18b09ac26032436d73cd83'),
   ('funzione', 'public.imprelio_platform_companies(text, integer)', '1ee935f5f6177d08953305640e01252e'),
   ('funzione', 'public.imprelio_platform_company(uuid)', '34037d189eb3846787b860161016fbbf'),
+  ('funzione', 'public.imprelio_platform_company_v2(uuid)', 'fab9701a83f9799f692da702f49508c9'),
   ('funzione', 'public.imprelio_prepare_document(uuid, uuid, text, text, text, integer, uuid)', '3896083220843b7913e20ada5157b251'),
   ('funzione', 'public.imprelio_prepare_estimate_pdf(uuid, uuid, uuid, text, integer)', 'e49fe215115d93cac44c54e12ebd2089'),
   ('funzione', 'public.imprelio_programme_staff_write_v2(uuid, jsonb)', 'ce120a1c1be2480a76c498a155a33c02'),
@@ -427,6 +429,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_programme_write(uuid, jsonb)', '3f7cbe05d2b18254e755ef5eaffbdbe5'),
   ('funzione', 'public.imprelio_programme_write_v2(uuid, jsonb)', '9461bf5db39beb69674a3eeb409bf722'),
   ('funzione', 'public.imprelio_programme_write_v3(uuid, jsonb)', 'cff0a6436050d9ef2e8aa6a3182c5313'),
+  ('funzione', 'public.imprelio_programme_write_v4(uuid, jsonb)', '655ca849bf8d8a9ce009e9ed42ba2606'),
   ('funzione', 'public.imprelio_pwa_offline_manage(uuid, text, uuid, text, text)', '3a95c968ddc1858a76ae3166c45b9a06'),
   ('funzione', 'public.imprelio_pwa_push_exclusions(uuid)', 'a1ebac3bccb0c4b531e46cc067d250df'),
   ('funzione', 'public.imprelio_pwa_push_preferences(uuid, uuid)', 'bdaff74d9eb12e9cd32c2b6431751788'),
@@ -1068,7 +1071,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180050', '202611180050_orari_personale_programma.sql', 853, '840ae7c7cc958ab28137cee968ec5450'),
   ('202611180051', '202611180051_orari_attrezzature_veicoli.sql', 866, '04ae75cb74a6f438819c2717185ace31'),
   ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e'),
-  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23')
+  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23'),
+  ('202611180054', '202611180054_risorse_con_personale_programma.sql', 911, 'c009eec7050b5fb3fe82b505aafcd49f'),
+  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -1086,11 +1091,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180053' then 'OK'
+  case when v.migrazione = '202611180055' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180053' as migrazione_attesa,
+  '202611180055' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)

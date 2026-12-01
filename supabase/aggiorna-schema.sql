@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180053.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180055.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180053. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180055. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -202,7 +202,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180050', '202611180050_orari_personale_programma.sql', 853, '840ae7c7cc958ab28137cee968ec5450'),
   ('202611180051', '202611180051_orari_attrezzature_veicoli.sql', 866, '04ae75cb74a6f438819c2717185ace31'),
   ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e'),
-  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23')
+  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23'),
+  ('202611180054', '202611180054_risorse_con_personale_programma.sql', 911, 'c009eec7050b5fb3fe82b505aafcd49f'),
+  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -222,7 +224,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180053' then
+  if partenza = '202611180055' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -6167,9 +6169,220 @@ grant execute on function public.imprelio_programme_week_v3(uuid,date,uuid),publ
 $imprelio_m202611180053$;
   end if;
 
+  if partenza < '202611180054' then
+    raise notice 'Applico %', '202611180054_risorse_con_personale_programma.sql';
+    execute $imprelio_m202611180054$
+create function public.imprelio_programme_write_v4(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  entries jsonb := payload->'entries';
+  equipment jsonb := payload->'equipment';
+  vehicle jsonb := payload->'vehicle';
+  entry jsonb;
+  entry_site uuid;
+  entry_day date;
+  entry_periods jsonb;
+  assignee uuid;
+  recipients uuid[] := '{}';
+  chosen_site uuid;
+  chosen_day date;
+  periods jsonb;
+  slots jsonb;
+  schedule jsonb;
+  saved_equipment jsonb;
+  saved_vehicle jsonb;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 1048576
+    or payload->>'action' is distinct from 'staff_with_resources'
+    or jsonb_typeof(entries) is distinct from 'array' or num_nonnulls(equipment, vehicle) = 0 then
+    raise exception 'Seleziona il personale e almeno un’attrezzatura o un veicolo.' using errcode = '22023';
+  end if;
+  if payload - array['action', 'entries', 'equipment', 'vehicle'] <> '{}'::jsonb
+    or jsonb_array_length(entries) not between 1 and 100 then
+    raise exception 'Inserisci da 1 a 100 assegnazioni di personale con dati validi.' using errcode = '22023';
+  end if;
+
+  for entry in select value from jsonb_array_elements(entries)
+  loop
+    if jsonb_typeof(entry) is distinct from 'object' or entry->>'action' is distinct from 'staff_save'
+      or jsonb_typeof(entry->'site_id') is distinct from 'string'
+      or jsonb_typeof(entry->'assignee_id') is distinct from 'string' then
+      raise exception 'Seleziona cantiere, data e persona o squadra.' using errcode = '22023';
+    end if;
+    entry_site := (entry->>'site_id')::uuid;
+    assignee := (entry->>'assignee_id')::uuid;
+    entry_day := imprelio_private.programme_date(entry);
+    entry_periods := imprelio_private.programme_day_periods(entry, entry_day);
+    if chosen_day is null then
+      chosen_site := entry_site;
+      chosen_day := entry_day;
+      periods := entry_periods;
+    elsif (entry_site, entry_day, entry_periods) is distinct from (chosen_site, chosen_day, periods) then
+      raise exception 'Personale e risorse devono avere lo stesso cantiere, giorno e orari.' using errcode = '22023';
+    end if;
+    if assignee = any(recipients) then
+      raise exception 'Seleziona ogni persona o squadra una sola volta.' using errcode = '22023';
+    end if;
+    recipients := array_append(recipients, assignee);
+  end loop;
+
+  if equipment is not null then
+    if jsonb_typeof(equipment) is distinct from 'object' then
+      raise exception 'Controlla i dati dell’attrezzatura.' using errcode = '22023';
+    end if;
+    if equipment - array['id', 'assignee_id', 'article_id', 'quantity'] <> '{}'::jsonb
+      or jsonb_typeof(equipment->'assignee_id') is distinct from 'string'
+      or not ((equipment->>'assignee_id')::uuid = any(recipients)) then
+      raise exception 'Assegna l’attrezzatura a una persona o squadra selezionata.' using errcode = '22023';
+    end if;
+  end if;
+  if vehicle is not null then
+    if jsonb_typeof(vehicle) is distinct from 'object' then
+      raise exception 'Controlla i dati del veicolo.' using errcode = '22023';
+    end if;
+    if vehicle - array['id', 'assignee_id', 'vehicle_id'] <> '{}'::jsonb
+      or jsonb_typeof(vehicle->'assignee_id') is distinct from 'string'
+      or not ((vehicle->>'assignee_id')::uuid = any(recipients)) then
+      raise exception 'Assegna il veicolo a una persona o squadra selezionata.' using errcode = '22023';
+    end if;
+  end if;
+
+  select jsonb_agg(p.value - 'start_date' - 'end_date' order by p.ordinality) into slots
+    from jsonb_array_elements(periods) with ordinality p(value, ordinality);
+  perform imprelio_private.lock_live_records(org);
+  perform public.imprelio_programme_staff_write_v3(org, jsonb_build_object('action', 'staff_batch', 'entries', entries));
+
+  -- An all-day addition may have become a no-op, or merged with adjacent days.
+  -- Compare the hours for this day independently of the stored date range.
+  if exists (
+    select from unnest(recipients) recipient(id)
+    left join public.site_staff_assignments a
+      on a.organization_id = org and a.site_id = chosen_site and a.assignee_id = recipient.id
+    where slots is distinct from (
+      select jsonb_agg(jsonb_strip_nulls(p.value - 'start_date' - 'end_date') order by p.value->>'start_time')
+      from jsonb_array_elements(a.periods) p(value)
+      where chosen_day between (p.value->>'start_date')::date and (p.value->>'end_date')::date
+    )
+  ) then
+    raise exception 'Gli orari del personale sono cambiati. Ricarica il programma e riprova.' using errcode = 'PT409';
+  end if;
+
+  schedule := jsonb_build_object('site_id', chosen_site, 'work_date', chosen_day,
+    'time_slots', case when slots = '[{}]'::jsonb then null else slots end, 'expected_updated_at', null);
+  if equipment is not null then
+    saved_equipment := public.imprelio_programme_write_v3(org,
+      equipment || schedule || jsonb_build_object('action', 'equipment_save'));
+  end if;
+  if vehicle is not null then
+    saved_vehicle := public.imprelio_programme_write_v3(org,
+      vehicle || schedule || jsonb_build_object('action', 'vehicle_save'));
+  end if;
+  return jsonb_build_object('equipment', saved_equipment, 'vehicle', saved_vehicle);
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or numeric_value_out_of_range then
+    raise exception 'Identificativi, date, orari o quantità del programma non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_programme_write_v4(uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_programme_write_v4(uuid,jsonb) to authenticated;
+$imprelio_m202611180054$;
+  end if;
+
+  if partenza < '202611180055' then
+    raise notice 'Applico %', '202611180055_supervisione_account_demo.sql';
+    execute $imprelio_m202611180055$
+create function public.imprelio_platform_accounts(needle text, requested_page integer, demo_only boolean)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  page_size constant integer := 12;
+  term text := lower(btrim(left(coalesce(needle, ''), 120)));
+begin
+  if not public.imprelio_platform_access() then
+    raise exception 'Accesso riservato alla supervisione.' using errcode = '42501';
+  end if;
+
+  return (
+    with accounts as (
+      select member.user_id, account.email, company.id as company_id, company.name as company_name, member.role,
+        coalesce(account.raw_app_meta_data->'imprelio_demo' = 'true'::jsonb, false)
+          or (lower(btrim(company.name)), lower(btrim(account.email))) in (
+            ('ponteggi srls', 'ponteggisrls@imprelio.it'),
+            ('ponteggi tubolari', 'ponteggitubolari@imprelio.it')
+          ) as demo
+      from public.organization_members member
+      join auth.users account on account.id = member.user_id
+      join public.organizations company on company.id = member.organization_id
+      where member.active and account.email_confirmed_at is not null
+        and (account.banned_until is null or account.banned_until <= now())
+        and nullif(btrim(account.email), '') is not null
+        and (strpos(lower(account.email), term) > 0 or strpos(lower(company.name), term) > 0)
+    ), matches as (
+      select * from accounts where not coalesce(demo_only, false) or demo
+    ), paging as (
+      select count(*) as total, least(greatest(coalesce(requested_page, 1), 1),
+        greatest((count(*) + page_size - 1) / page_size, 1)) as page from matches
+    ), selected as (
+      select * from matches order by lower(company_name), company_id, lower(email), user_id
+        limit page_size offset (select (page - 1) * page_size from paging)
+    )
+    select jsonb_build_object('total', total, 'page', page, 'page_size', page_size,
+      'accounts', coalesce((select jsonb_agg(to_jsonb(item) order by lower(item.company_name),
+        item.company_id, lower(item.email), item.user_id) from selected item), '[]'::jsonb))
+    from paging
+  );
+end;
+$$;
+
+create function public.imprelio_platform_company_v2(org uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  summary jsonb;
+  more_counts jsonb;
+begin
+  if not public.imprelio_platform_access() then
+    raise exception 'Accesso riservato alla supervisione.' using errcode = '42501';
+  end if;
+  summary := public.imprelio_platform_company(org);
+  if summary is null then
+    return null;
+  end if;
+
+  -- Platform supervisors can inspect counts without being members of the company.
+  with trash as (
+    select entity, id from imprelio_private.trashed_records where organization_id = org
+  )
+  select jsonb_build_object(
+    'programme_equipment', (select count(*) from public.programme_equipment_assignments allocation
+      where allocation.organization_id = org
+        and not exists (select from trash t where
+          (t.entity = 'site' and t.id = allocation.site_id)
+          or (t.entity = 'operation' and t.id in (allocation.assignee_id, allocation.article_id)))),
+    'scaffold_records', count(*),
+    'scaffold_rentals', count(*) filter (where scaffold.rental_start_on is not null and scaffold.rental_end_on is not null),
+    'scaffold_extensions', coalesce(sum(jsonb_array_length(scaffold.extensions)), 0)
+  ) into more_counts
+  from public.site_scaffold_records scaffold
+  where scaffold.organization_id = org and scaffold.removed_at is null
+    and not exists (select from trash t where t.entity = 'site' and t.id = scaffold.site_id);
+
+  return jsonb_set(summary, '{counts}', (summary->'counts') || more_counts);
+end;
+$$;
+
+revoke all on function public.imprelio_platform_accounts(text, integer, boolean),
+  public.imprelio_platform_company_v2(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_platform_accounts(text, integer, boolean),
+  public.imprelio_platform_company_v2(uuid) to authenticated;
+$imprelio_m202611180055$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180053' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180053. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180055' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180055. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -6367,7 +6580,9 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180050', '202611180050_orari_personale_programma.sql', 853, '840ae7c7cc958ab28137cee968ec5450'),
   ('202611180051', '202611180051_orari_attrezzature_veicoli.sql', 866, '04ae75cb74a6f438819c2717185ace31'),
   ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e'),
-  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23')
+  ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23'),
+  ('202611180054', '202611180054_risorse_con_personale_programma.sql', 911, 'c009eec7050b5fb3fe82b505aafcd49f'),
+  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -6375,6 +6590,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180053' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180053' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180055' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180055' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

@@ -6,31 +6,36 @@ import { signOut } from '@/app/login/actions';
 import { PlatformOverview } from '@/components/platform-overview';
 import { Shell } from '@/components/shell';
 import { pageSession } from '@/lib/backend';
-import { hasPlatformAccess, readPlatformCompany, readPlatformDirectory } from '@/lib/platform-overview-backend';
+import { hasPlatformAccess, readPlatformAccounts, readPlatformCompanyOverview, readPlatformDirectory } from '@/lib/platform-overview-backend';
+import type { PlatformDirectoryView } from '@/lib/platform-overview';
 
 export const metadata: Metadata = { title: 'Aziende e utenti' };
 
 export default async function Aziende({ searchParams }: {
-  searchParams: Promise<{ azienda?: string | string[]; azienda_riepilogo?: string; q?: string; pagina?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; azienda_riepilogo?: string; q?: string; pagina?: string; vista?: string }>;
 }) {
   const params = await searchParams;
   const { db, identity, signedIn } = await pageSession(params.azienda);
   if (!signedIn) redirect('/login');
-  if (!db || !await hasPlatformAccess(db)) notFound();
+  if (!db) notFound();
 
   const query = typeof params.q === 'string' ? params.q.trim().slice(0, 120) : '';
   const page = typeof params.pagina === 'string' && /^\d{1,9}$/.test(params.pagina) ? Math.max(1, Number(params.pagina)) : 1;
+  const view: PlatformDirectoryView = params.vista === 'account' || params.vista === 'demo' ? params.vista : 'aziende';
   const selected = z.uuid().safeParse(params.azienda_riepilogo);
-  const data = await Promise.all([
-    readPlatformDirectory(db, query, page),
-    selected.success ? readPlatformCompany(db, selected.data) : Promise.resolve(null),
-  ]).catch(error => {
+  let overview;
+  try {
+    if (!await hasPlatformAccess(db)) notFound();
+    const company = selected.success ? await readPlatformCompanyOverview(db, selected.data) : null;
+    const directory = !company && view === 'aziende' ? await readPlatformDirectory(db, query, page) : null;
+    const accounts = !company && view !== 'aziende' ? await readPlatformAccounts(db, query, page, view === 'demo') : null;
+    const accountsAvailable = Boolean(company || view === 'aziende' || accounts);
+    overview = <PlatformOverview directory={directory} accounts={accounts} company={company} query={query} view={view}
+      page={page} accountsAvailable={accountsAvailable} workspaceId={identity?.org.id} canManageAccess={identity?.org.role === 'admin'}/>;
+  } catch (error) {
     if ((error as { code?: string } | null)?.code === '42501') notFound();
     throw error;
-  });
-  const [directory, company] = data;
-  const overview = <PlatformOverview directory={directory} company={company} query={query}
-    workspaceId={identity?.org.id} canManageAccess={identity?.org.role === 'admin'}/>;
+  }
 
   return identity ? <Shell identity={identity} section="accessi">{overview}</Shell> :
     <main className="content">

@@ -71,6 +71,7 @@ export function readLocalWeeklyProgram(today: string, weekStart: string): Weekly
 
 type StaffAction = Extract<WeeklyProgramAction, { action: 'staff_save' | 'staff_remove' }>;
 type StaffEdit = Extract<WeeklyProgramAction, { action: 'staff_edit' }>;
+type StaffWithResources = Extract<WeeklyProgramAction, { action: 'staff_with_resources' }>;
 type EquipmentAction = Extract<WeeklyProgramAction, { action: 'equipment_save' | 'equipment_remove' }>;
 type VehicleAction = Extract<WeeklyProgramAction, { action: 'vehicle_save' | 'vehicle_remove' }>;
 
@@ -229,6 +230,39 @@ function writeWeeklyVehicle(today: string, input: VehicleAction, actorName?: str
   if (prepared.rows) localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(prepared.rows));
 }
 
+function writeWeeklyStaffWithResources(today: string, { entries, equipment, vehicle }: StaffWithResources, actorName?: string) {
+  const { site_id, work_date } = entries[0];
+  const time_slots = weeklyTimeSlots(entries[0]);
+  const target = { site_id, work_date, time_slots, expected_updated_at: null };
+  const saved: { key: string; before: string | null; after: string | null }[] = [];
+  function write(key: string, update: () => void) {
+    const before = localStorage.getItem(key);
+    update();
+    const after = localStorage.getItem(key);
+    if (after !== before) saved.push({ key, before, after });
+  }
+  try {
+    write(siteStaffAssignmentsKey, () => writeWeeklyStaff(today, entries));
+    const { assignments } = readLocalCompanySiteStaffAssignments(today);
+    const expectedSlots = JSON.stringify(time_slots);
+    for (const { assignee_id } of entries) {
+      const current = assignments.find(row => row.site_id === site_id && row.assignee_id === assignee_id);
+      const scheduled = current ? weeklyStaffPeriods(current, work_date) : [];
+      if (!scheduled.length || JSON.stringify(scheduled.flatMap(weeklyTimeSlots)) !== expectedSlots) throw stale();
+    }
+    if (equipment) write(weeklyEquipmentKey, () => writeWeeklyEquipment(today, { action: 'equipment_save', ...target, ...equipment }));
+    if (vehicle) write(vehicleAssignmentsKey, () => writeWeeklyVehicle(today, { action: 'vehicle_save', ...target, ...vehicle }, actorName));
+  } catch (error) {
+    for (const { key, before, after } of saved.reverse()) {
+      // Without Web Locks a different tab can replace a value before we roll back.
+      if (localStorage.getItem(key) !== after) continue;
+      if (before === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, before);
+    }
+    throw error;
+  }
+}
+
 export async function writeLocalWeeklyProgram(today: string, input: unknown, actorName?: string): Promise<void> {
   const action = validateWeeklyProgramAction(input);
   let storageKey;
@@ -239,6 +273,11 @@ export async function writeLocalWeeklyProgram(today: string, input: unknown, act
     case 'staff_batch': {
       storageKey = siteStaffAssignmentsKey;
       write = () => writeWeeklyStaff(today, action.action === 'staff_batch' ? action.entries : [action]);
+      break;
+    }
+    case 'staff_with_resources': {
+      storageKey = siteStaffAssignmentsKey;
+      write = () => writeWeeklyStaffWithResources(today, action, actorName);
       break;
     }
     case 'staff_edit': {
@@ -261,7 +300,10 @@ export async function writeLocalWeeklyProgram(today: string, input: unknown, act
     write();
     return;
   }
-  if (action.action === 'vehicle_save' || action.action === 'equipment_save') {
+  if (action.action === 'staff_with_resources') {
+    await navigator.locks.request(siteStaffAssignmentsKey, () => navigator.locks.request(weeklyEquipmentKey,
+      () => navigator.locks.request(vehicleAssignmentsKey, write)));
+  } else if (action.action === 'vehicle_save' || action.action === 'equipment_save') {
     await navigator.locks.request(siteStaffAssignmentsKey, () => navigator.locks.request(storageKey, write));
   } else {
     await navigator.locks.request(storageKey, write);

@@ -118,12 +118,17 @@ export function AccessPage({ identity, initial, today, platformAccess }: {
     <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita i coordinatori e gestisci gli accessi all’azienda.</p></div><button className="button primary" aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; setError(''); setInvite(true); }}><Plus size={19}/> Invita coordinatore</button></section>
     {platformAccess && <section className="panel access-panel" aria-labelledby="platform-access-title">
       <header className="panel-header">
-        <div><h2 id="platform-access-title">Aziende e utenti</h2><p>Consulta tutte le aziende, i loro accessi e i riepiloghi dei dati inseriti.</p></div>
+        <div><h2 id="platform-access-title">Aziende e utenti</h2><p>Consulta gli account e i riepiloghi delle aziende, incluse le demo.</p></div>
         <span className="agenda-heading-icon"><Building2 size={20} aria-hidden="true"/></span>
       </header>
-      <Link className="button text-button" href={`/accessi/aziende?azienda=${identity.org.id}`} prefetch={false}>
-        Apri panoramica <ArrowUpRight size={16} aria-hidden="true"/>
-      </Link>
+      <div className={styles.platformLinks}>
+        <Link className="button text-button" href={`/accessi/aziende?azienda=${identity.org.id}`} prefetch={false}>
+          Apri panoramica <ArrowUpRight size={16} aria-hidden="true"/>
+        </Link>
+        <Link className="button text-button" href={`/accessi/aziende?azienda=${identity.org.id}&vista=demo`} prefetch={false}>
+          Account demo <ArrowUpRight size={16} aria-hidden="true"/>
+        </Link>
+      </div>
     </section>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
     {error && !invite && !profile && <p role="alert" className="form-error">{error}</p>}

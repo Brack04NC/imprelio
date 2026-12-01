@@ -38,6 +38,7 @@ type EditorState = { day: string; siteId: string } & (
 
 const typeLabels: Record<AssignmentType, string> = { staff: 'Personale e squadre', equipment: 'Attrezzatura', vehicle: 'Veicolo' };
 const demoKeys = [null, demoKey, operationsKey, siteStaffAssignmentsKey, weeklyEquipmentKey, demoTrashKey, vehicleAssignmentsKey];
+const emptyStaffResources = { articleId: '', quantity: '1', equipmentAssignee: '', vehicleId: '', vehicleAssignee: '' };
 
 class ProgramRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -185,7 +186,8 @@ export function WeeklyProgram({ identity, today, date, siteId = null }: {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
     });
     const removed = action.action.endsWith('_remove');
-    const target = action.action === 'staff_batch' ? action.entries[0] : 'work_date' in action ? action : null;
+    const target = action.action === 'staff_batch' || action.action === 'staff_with_resources'
+      ? action.entries[0] : 'work_date' in action ? action : null;
     let focusDay = removed ? editor?.day : undefined;
     if (!removed && target && 'site_id' in target) {
       const differentDay = target.work_date !== editor?.day;
@@ -392,6 +394,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const nextTimeKey = useRef(timeRows.length);
   const timeToFocus = useRef<string | null>(null);
   const [people, setPeople] = useState<string[]>([]);
+  const [staffResources, setStaffResources] = useState(emptyStaffResources);
+  const staffResourceIds = useRef({ equipment: '', vehicle: '' });
   const [person, setPerson] = useState(editor.mode === 'add' ? '' : editor.row.assignee_id ?? '');
   const [articleId, setArticleId] = useState(editor.mode === 'equipment' ? editor.row.article_id : '');
   const [vehicleId, setVehicleId] = useState(editor.mode === 'vehicle' ? editor.row.vehicle_id : '');
@@ -456,17 +460,28 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const eligible = assignees.filter(item => staffAtSite.has(item.id));
   const staffOptions = assignees.filter(item => !staffAtSite.has(item.id) || (
     editor.mode === 'staff' && editor.day === day && editor.siteId === site && editor.row.assignee_id === item.id));
+  const addingStaff = editor.mode === 'add' && type === 'staff';
+  const staffRecipients = addingStaff ? staffOptions.filter(item => people.includes(item.id)) : [];
+  const staffPicked = editor.mode === 'staff' ? staffOptions.some(item => item.id === person)
+    : people.length > 0 && staffRecipients.length === people.length;
+  const showStaffResources = addingStaff && staffPicked && Boolean(site && current && validDay);
+  const onlyStaffRecipient = staffRecipients.length === 1 ? staffRecipients[0] : null;
+  const equipmentAssignee = onlyStaffRecipient?.id ?? staffResources.equipmentAssignee;
+  const vehicleAssignee = onlyStaffRecipient?.id ?? staffResources.vehicleAssignee;
+  const selectedArticleId = addingStaff ? staffResources.articleId : articleId;
+  const selectedVehicleId = addingStaff ? staffResources.vehicleId : vehicleId;
+  const selectedQuantity = addingStaff ? staffResources.quantity : quantity;
   const addVehicleStaff = eligible.length === 0;
   const vehiclePeople = addVehicleStaff ? assignees : eligible;
   const vehiclePerson = eligible.length === 1 ? eligible[0].id : person;
   const articles = current?.articles.filter(item => item.available !== false) ?? [];
-  const article = articles.find(item => item.id === articleId);
+  const article = articles.find(item => item.id === selectedArticleId);
   const available = current && article && validHours
     ? weeklyEquipmentAvailable(article, current.equipment, day, editor.mode === 'equipment' ? editor.row.id : undefined, times)
     : null;
-  const amount = parseStockQuantity(quantity);
+  const amount = parseStockQuantity(selectedQuantity);
   const shortage = available !== null && amount !== null ? amount - available : 0n;
-  const vehicleOptions = type === 'vehicle' && current ? current.vehicles.filter(isSelectableVehicle).map(item => {
+  const vehicleOptions = (type === 'vehicle' || showStaffResources) && current ? current.vehicles.filter(isSelectableVehicle).map(item => {
     const conflicts = validHours ? current.vehicleAssignments.flatMap(row => {
       if (row.vehicle_id !== item.id || row.id === stableId.current) return [];
       const periods = row.periods.filter(period => slots.some(slot => periodsOverlap(period, slot)));
@@ -476,7 +491,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     return { item, conflicts, inMaintenance, unavailable: inMaintenance || conflicts.length > 0 };
   }) : [];
   const blockedVehicles = vehicleOptions.filter(option => option.unavailable);
-  const selectedVehicle = vehicleOptions.find(option => option.item.id === vehicleId);
+  const selectedVehicle = vehicleOptions.find(option => option.item.id === selectedVehicleId);
   const vehicleWarnings = validHours && blockedVehicles.length > 0 && <ul className={styles.vehicleConflicts}
     aria-label="Veicoli non disponibili" aria-live="polite">
     {blockedVehicles.map(({ item, conflicts, inMaintenance }) => <li key={item.id}>
@@ -486,12 +501,12 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     </li>)}
   </ul>;
   const personAtSite = eligible.some(item => item.id === person);
-  const staffPicked = editor.mode === 'staff'
-    ? staffOptions.some(item => item.id === person)
-    : people.length > 0 && people.every(id => staffOptions.some(item => item.id === id));
+  const validQuantity = amount !== null && amount > 0n;
+  const staffResourcesReady = (!staffResources.articleId || (article && validQuantity && staffRecipients.some(item => item.id === equipmentAssignee))) &&
+    (!staffResources.vehicleId || (selectedVehicle && !selectedVehicle.unavailable && staffRecipients.some(item => item.id === vehicleAssignee)));
   const vehiclePicked = Boolean(selectedVehicle && !selectedVehicle.unavailable && vehiclePeople.some(item => item.id === vehiclePerson));
   const ready = Boolean(current && !lookupError && validDay && validHours && canSaveAtSite && (
-    type === 'staff' ? staffPicked : type === 'equipment' ? personAtSite && article && amount && amount > 0n : vehiclePicked));
+    type === 'staff' ? staffPicked && staffResourcesReady : type === 'equipment' ? personAtSite && article && validQuantity : vehiclePicked));
   const title = confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
 
   useEffect(() => {
@@ -518,10 +533,35 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     setError('');
   }
 
+  function clearStaffSelection() {
+    setPeople([]);
+    setStaffResources(emptyStaffResources);
+    staffResourceIds.current = { equipment: '', vehicle: '' };
+  }
+
+  function changeStaffSelection(id: string, checked: boolean) {
+    const next = checked ? [...people, id] : people.filter(item => item !== id);
+    if (!next.length) clearStaffSelection();
+    else {
+      setPeople(next);
+      if (!checked) setStaffResources(previous => ({
+        ...previous,
+        equipmentAssignee: previous.equipmentAssignee === id ? '' : previous.equipmentAssignee,
+        vehicleAssignee: previous.vehicleAssignee === id ? '' : previous.vehicleAssignee,
+      }));
+    }
+    setError('');
+  }
+
+  function updateStaffResources(update: Partial<typeof emptyStaffResources>) {
+    setStaffResources(previous => ({ ...previous, ...update }));
+    setError('');
+  }
+
   function changeSite(value: string) {
     setSite(value);
     if (editor.mode !== 'staff') setPerson('');
-    setPeople([]);
+    clearStaffSelection();
     setError('');
   }
 
@@ -531,7 +571,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       setWeekFailure(null);
     }
     setDay(value);
-    setPeople([]);
+    clearStaffSelection();
     setError('');
   }
 
@@ -559,10 +599,18 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             previous_site_id: editor.siteId, previous_assignee_id: editor.row.assignee_id, previous_work_date: editor.day,
             expected_updated_at: editor.row.updated_at };
         } else if (type === 'staff') {
-          action = { action: 'staff_batch', entries: people.map(assignee_id => ({
-            action: 'staff_save', ...schedule, assignee_id,
+          const entries = people.map(assignee_id => ({
+            action: 'staff_save' as const, ...schedule, assignee_id,
             expected_updated_at: current.staff.find(row => row.site_id === site && row.assignee_id === assignee_id)?.updated_at ?? null,
-          })) };
+          }));
+          const equipment = staffResources.articleId ? {
+            id: staffResourceIds.current.equipment ||= crypto.randomUUID(), assignee_id: equipmentAssignee,
+            article_id: staffResources.articleId, quantity: staffResources.quantity,
+          } : undefined;
+          const vehicle = staffResources.vehicleId ? {
+            id: staffResourceIds.current.vehicle ||= crypto.randomUUID(), assignee_id: vehicleAssignee, vehicle_id: staffResources.vehicleId,
+          } : undefined;
+          action = equipment || vehicle ? { action: 'staff_with_resources', entries, equipment, vehicle } : { action: 'staff_batch', entries };
         } else {
           stableId.current ||= crypto.randomUUID();
           const id = stableId.current;
@@ -599,7 +647,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
         {staffOptions.map(item => {
           const otherNames = otherSites(dayStaff, sites, item.id, site, slots);
           return <label key={item.id}><input type="checkbox" checked={people.includes(item.id)} disabled={people.length >= maxWeeklyStaffEntries && !people.includes(item.id)}
-            onChange={event => setPeople(previous => event.target.checked ? [...previous, item.id] : previous.filter(id => id !== item.id))}/>
+            onChange={event => changeStaffSelection(item.id, event.target.checked)}/>
             <span>{item.title}<small>{roleLabel(item)}</small>{otherNames && <small>Già in {otherNames}</small>}</span>
           </label>;
         })}
@@ -607,6 +655,55 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
         ? 'Tutte le risorse attive sono già inserite per questo giorno in questo cantiere.'
         : <>Aggiungi prima una risorsa in <Link href={orgLink('/gestione/personale', identity)}>Personale e squadre</Link>.</>}</p>;
     }
+  }
+
+  const equipmentFields = <>
+    <label>Attrezzatura <select value={selectedArticleId} required={!addingStaff} onChange={event => {
+      if (addingStaff) updateStaffResources({ articleId: event.target.value });
+      else setArticleId(event.target.value);
+    }}>
+      <option value="">{addingStaff ? 'Nessuna attrezzatura' : 'Seleziona attrezzatura'}</option>
+      {selectedArticleId && !article && <option value={selectedArticleId} disabled>Attrezzatura non disponibile</option>}
+      {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+    </select></label>
+    {(!addingStaff || selectedArticleId) && <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={selectedQuantity}
+      inputMode="decimal" maxLength={13} required onChange={event => {
+        if (addingStaff) updateStaffResources({ quantity: event.target.value });
+        else setQuantity(event.target.value);
+      }} aria-describedby={available === null ? undefined : descriptionId}/></label>}
+    {available !== null && <p className={shortage > 0n ? styles.conflict : styles.fieldHint} id={descriptionId} aria-live="polite">
+      {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
+      {shortage > 0n && ` Mancano ${formatStockQuantity(shortage)} ${article?.unit}.`}
+    </p>}
+    {addingStaff && selectedArticleId && !validQuantity && <p className={styles.conflict} role="status">Inserisci una quantità positiva con al massimo tre decimali.</p>}
+    {!addingStaff && articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}
+  </>;
+
+  const vehicleFields = <>
+    <label>Veicolo <select value={selectedVehicleId} required={!addingStaff} disabled={!validHours} onChange={event => {
+      if (addingStaff) updateStaffResources({ vehicleId: event.target.value });
+      else setVehicleId(event.target.value);
+    }}>
+      <option value="">{addingStaff ? 'Nessun veicolo' : 'Seleziona veicolo'}</option>
+      {selectedVehicleId && !selectedVehicle && <option value={selectedVehicleId} disabled>Veicolo non disponibile</option>}
+      {vehicleOptions.map(({ item, unavailable, inMaintenance }) => <option value={item.id} key={item.id} disabled={unavailable}>
+        {item.title}{unavailable && ' · ' + (inMaintenance ? 'In manutenzione' : 'Già assegnato')}
+      </option>)}
+    </select></label>
+    {!addingStaff && vehicleOptions.length === 0 && <p className={styles.fieldHint}>Aggiungi o riattiva un veicolo in Magazzino per assegnarlo.</p>}
+    {vehicleWarnings && (addingStaff || blockedVehicles.length > 4
+      ? <details className={styles.vehicleConflictPanel} open={selectedVehicle?.unavailable || undefined}>
+          <summary>{blockedVehicles.length === 1 ? '1 veicolo non disponibile' : `${blockedVehicles.length} veicoli non disponibili`}</summary>
+          {vehicleWarnings}
+        </details>
+      : vehicleWarnings)}
+  </>;
+
+  function staffRecipientField(label: string, value: string, field: 'equipmentAssignee' | 'vehicleAssignee') {
+    return <label>{label} <select value={value} onChange={event => updateStaffResources({ [field]: event.target.value })} required>
+      <option value="">Seleziona persona o squadra</option>
+      {staffRecipients.map(item => <option key={item.id} value={item.id}>{item.title} · {roleLabel(item)}</option>)}
+    </select></label>;
   }
 
   return <Drawer title={title} onClose={onClose} busy={busy}>
@@ -658,6 +755,17 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             }}>Riprova il caricamento</button>
           </div>}
           {staffFields}
+          {showStaffResources && <fieldset className={styles.staffResources}>
+            <legend>Attrezzatura e veicolo (facoltativi)</legend>
+            <p className={styles.fieldHint}>Le dotazioni seguono gli orari dell’assegnazione.</p>
+            {equipmentFields}
+            {selectedArticleId && !onlyStaffRecipient && staffRecipientField('Destinatario attrezzatura', equipmentAssignee, 'equipmentAssignee')}
+            {vehicleFields}
+            {selectedVehicleId && !onlyStaffRecipient && staffRecipientField('Destinatario veicolo', vehicleAssignee, 'vehicleAssignee')}
+            {onlyStaffRecipient && (selectedArticleId || selectedVehicleId) && <p className={styles.recipientNotice} role="status">
+              Dotazioni per <strong>{onlyStaffRecipient.title}</strong>
+            </p>}
+          </fieldset>}
           {site && current && validDay && type === 'equipment' && <>
             <label>Persona o squadra <select value={person} required onChange={event => setPerson(event.target.value)}>
               <option value="">Seleziona persona o squadra</option>
@@ -665,34 +773,10 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
               {eligible.map(item => <option key={item.id} value={item.id}>{item.title} · {roleLabel(item)}</option>)}
             </select></label>
             {eligible.length === 0 && <p className={styles.fieldHint}>Aggiungi una persona o squadra al cantiere per questo giorno prima di assegnare un’attrezzatura.</p>}
-            <label>Attrezzatura <select value={articleId} onChange={event => setArticleId(event.target.value)} required>
-              <option value="">Seleziona attrezzatura</option>
-              {articleId && !article && <option value={articleId} disabled>Attrezzatura non disponibile</option>}
-              {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
-            </select></label>
-            <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={quantity} inputMode="decimal" maxLength={13} required
-              onChange={event => setQuantity(event.target.value)} aria-describedby={available === null ? undefined : descriptionId}/></label>
-            {available !== null && <p className={shortage > 0n ? styles.conflict : styles.fieldHint} id={descriptionId} aria-live="polite">
-              {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
-              {shortage > 0n && ` Mancano ${formatStockQuantity(shortage)} ${article?.unit}.`}
-            </p>}
-            {articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}
+            {equipmentFields}
           </>}
           {site && current && validDay && type === 'vehicle' && <>
-            <label>Veicolo <select value={vehicleId} onChange={event => setVehicleId(event.target.value)} required disabled={!validHours}>
-              <option value="">Seleziona veicolo</option>
-              {vehicleId && !selectedVehicle && <option value={vehicleId} disabled>Veicolo non disponibile</option>}
-              {vehicleOptions.map(({ item, unavailable, inMaintenance }) => <option value={item.id} key={item.id} disabled={unavailable}>
-                {item.title}{unavailable && ' · ' + (inMaintenance ? 'In manutenzione' : 'Già assegnato')}
-              </option>)}
-            </select></label>
-            {vehicleOptions.length === 0 && <p className={styles.fieldHint}>Aggiungi o riattiva un veicolo in Magazzino per assegnarlo.</p>}
-            {vehicleWarnings && (blockedVehicles.length > 4
-              ? <details className={styles.vehicleConflictPanel} open={selectedVehicle?.unavailable || undefined}>
-                  <summary>{blockedVehicles.length} veicoli non disponibili</summary>
-                  {vehicleWarnings}
-                </details>
-              : vehicleWarnings)}
+            {vehicleFields}
             {eligible.length === 1
               ? <p className={styles.recipientNotice} role="status">Assegnato automaticamente a <strong>{eligible[0].title}</strong></p>
               : <>

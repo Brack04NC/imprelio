@@ -24,12 +24,18 @@ const expected = { expected_updated_at: version.nullable() };
 
 const staffSave = z.strictObject({ action: z.literal('staff_save'), ...dayTarget, ...hours, ...expected });
 export const maxWeeklyStaffEntries = 100;
+const staffEntries = z.array(staffSave).min(1).max(maxWeeklyStaffEntries);
 const weeklyProgramActions = z.discriminatedUnion('action', [
   staffSave,
   z.strictObject({ action: z.literal('staff_remove'), ...dayTarget, ...expected }),
   z.strictObject({ action: z.literal('staff_edit'), ...dayTarget, ...hours, ...expected,
     previous_site_id: id, previous_assignee_id: id, previous_work_date: date }),
-  z.strictObject({ action: z.literal('staff_batch'), entries: z.array(staffSave).min(1).max(maxWeeklyStaffEntries) }),
+  z.strictObject({ action: z.literal('staff_batch'), entries: staffEntries }),
+  z.strictObject({
+    action: z.literal('staff_with_resources'), entries: staffEntries,
+    equipment: z.strictObject({ id, assignee_id: id, article_id: id, quantity }).optional(),
+    vehicle: z.strictObject({ id, assignee_id: id, vehicle_id: id }).optional(),
+  }),
   z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, ...hours, article_id: id, quantity, ...expected }),
   z.strictObject({ action: z.literal('equipment_remove'), id, ...expected }),
   z.strictObject({ action: z.literal('vehicle_save'), id, work_date: date, site_id: id, assignee_id: id.nullable(), vehicle_id: id,
@@ -91,7 +97,7 @@ export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
   const validated = weeklyProgramActions.safeParse(raw);
   if (validated.success) {
     const action = validated.data;
-    const timed = action.action === 'staff_batch' ? action.entries : (
+    const timed = action.action === 'staff_batch' || action.action === 'staff_with_resources' ? action.entries : (
       action.action === 'staff_save' || action.action === 'staff_edit' || action.action === 'equipment_save' || action.action === 'vehicle_save'
         ? [action] : []);
     for (const entry of timed) {
@@ -103,6 +109,19 @@ export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
     }
     if (action.action === 'vehicle_save' && action.add_staff && !action.assignee_id)
       throw new Error('Seleziona la persona o squadra da aggiungere al cantiere.');
+    if (action.action === 'staff_with_resources') {
+      const { entries, equipment, vehicle } = action;
+      const assignees = new Set(entries.map(entry => entry.assignee_id));
+      if (!equipment && !vehicle) throw new Error('Seleziona almeno un’attrezzatura o un veicolo da abbinare.');
+      if (assignees.size !== entries.length) throw new Error('Seleziona ogni persona o squadra una sola volta.');
+      if ((equipment && !assignees.has(equipment.assignee_id)) || (vehicle && !assignees.has(vehicle.assignee_id)))
+        throw new Error('Abbina ogni risorsa a una delle persone o squadre selezionate.');
+      const first = entries[0];
+      const slots = JSON.stringify(weeklyTimeSlots(first));
+      if (entries.some(entry => entry.site_id !== first.site_id || entry.work_date !== first.work_date ||
+        JSON.stringify(weeklyTimeSlots(entry)) !== slots))
+        throw new Error('Le assegnazioni abbinate devono avere lo stesso cantiere, giorno e orari.');
+    }
     return action;
   }
   const issue = validated.error.issues[0]?.path.at(-1);

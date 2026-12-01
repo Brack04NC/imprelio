@@ -21,14 +21,16 @@ async function access(request: NextRequest) {
   return { db, org };
 }
 
-function databaseFailure(error: unknown, writing = false) {
+function databaseFailure(error: unknown, writing = false, addingResources = false) {
   const detail = error as { code?: string; message?: string } | null;
   switch (detail?.code) {
     case 'PGRST202':
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure('Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
+      return failure(addingResources
+        ? 'Per salvare personale e risorse insieme applica le migrazioni Supabase fino alla 054.'
+        : 'Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
     case 'PT409':
       return failure(detail.message || 'L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');
     case '23P01':
@@ -77,13 +79,15 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return failure(error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'Controlla i dati dell’assegnazione.', 400);
   }
+  const addingResources = action.action === 'staff_with_resources';
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const { error } = await context.db.rpc('imprelio_programme_write_v3', { org: context.org, payload: action });
-    if (error) return databaseFailure(error, true);
+    const write = addingResources ? 'imprelio_programme_write_v4' : 'imprelio_programme_write_v3';
+    const { error } = await context.db.rpc(write, { org: context.org, payload: action });
+    if (error) return databaseFailure(error, true, addingResources);
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
-    return databaseFailure(error, true);
+    return databaseFailure(error, true, addingResources);
   }
 }
