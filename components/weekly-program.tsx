@@ -611,7 +611,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
 
   return <Drawer title={title} onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
-      <fieldset disabled={busy} className="form-grid drawer-fields">
+      <fieldset disabled={busy} className={`form-grid drawer-fields ${styles.drawerFields}`}>
         {confirm ? <>
           <p className={styles.drawerContext}>{fullDay(editor.day)} · {data.sites.find(item => item.id === editor.siteId)?.name}</p>
           <p>{editor.mode === 'staff'

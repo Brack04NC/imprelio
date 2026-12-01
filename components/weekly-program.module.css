@@ -115,6 +115,7 @@ button.resource:hover:not(:disabled), a.resource:hover { border-color: var(--bra
 .refreshing { margin: 0 0 8px; color: var(--muted); font-size: .8125rem; }
 .message p { line-height: 1.5; }
 .message :global(.button) { margin-top: 8px; }
+.drawerFields { grid-auto-rows: max-content; }
 .staffOptions {
   display: grid;
   gap: 2px;
