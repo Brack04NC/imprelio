@@ -4,7 +4,8 @@ import { italianRegionOptions } from '@/lib/italian-regions';
 
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
-import { actionSchema, jobKinds, jobLabels, jobStates, kindLabels, siteLabels, siteStates, type Action, type Client, type Job, type Site } from '@/lib/domain';
+import { actionSchema, jobKinds, jobLabels, jobStates, kindLabels, siteLabels, siteStates, type Action, type Client, type Identity, type Job, type Site } from '@/lib/domain';
+import { InterventionStaff } from './intervention-staff';
 
 function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -47,9 +48,10 @@ type EditorProps = {
     | { type: 'job'; site: Pick<Site, 'id' | 'name'>; job?: Job }
     | { type: 'job'; sites: Pick<Site, 'id' | 'name' | 'city'>[] };
   clients: Client[]; today: string; defaultTime?: string; onClose: () => void; onDelete?: () => void;
+  identity: Identity;
   save: (action: Action) => Promise<void>;
 };
-export function Editor({ editor, clients, today, defaultTime, onClose, onDelete, save }: EditorProps) {
+export function Editor({ editor, clients, today, defaultTime, onClose, onDelete, identity, save }: EditorProps) {
   const job = editor.type === 'job' && 'site' in editor ? editor.job : undefined;
   const site = editor.type === 'site' ? editor.site : undefined;
   const prefill = editor.type === 'site' ? editor.prefill : undefined;
@@ -59,6 +61,9 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
   const [newClient, setNewClient] = useState(!clients.length || Boolean(prefill && !preferredClientId && !clientMatch && clientName));
   const [newClientName, setNewClientName] = useState(clientName);
   const [selectedClient, setSelectedClient] = useState(site?.client_id ?? preferredClientId ?? clientMatch?.id ?? '');
+  const [selectedSite, setSelectedSite] = useState(editor.type === 'job'
+    ? 'site' in editor ? editor.site.id : editor.sites.length === 1 ? editor.sites[0].id : '' : '');
+  const [selectedStaff, setSelectedStaff] = useState(job?.assignee_ids ?? []);
   const stableId = useRef<string>(job?.id ?? site?.id ?? '');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -73,9 +78,13 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
     const raw = editor.type === 'site'
       ? { ...form, action: 'site', id: stableId.current, client_id: newClient ? null : form.client_id || null,
         new_client: form.new_client || '', region_code: form.region_code || (site?.region_code ? null : undefined) }
-      : { ...form, action: 'job', id: stableId.current, site_id: 'site' in editor ? editor.site.id : form.site_id, time: form.time || null };
+      : { ...form, action: 'job', id: stableId.current, site_id: selectedSite, time: form.time || null,
+        end_time: form.end_time || null, assignee_ids: selectedStaff };
     const result = actionSchema.safeParse(raw);
-    if (!result.success) { setError('Controlla i dati inseriti e riprova.'); return; }
+    if (!result.success) {
+      setError(result.error.issues.find(issue => issue.path[0] === 'end_time')?.message ?? 'Controlla i dati inseriti e riprova.');
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setError('');
@@ -104,17 +113,19 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
           </div>
         </> : <>
           {'site' in editor ? <p className="editor-context">{editor.site.name}</p> : <label>Cantiere
-            <select ref={focusOnDialogOpen} name="site_id" required defaultValue={editor.sites.length === 1 ? editor.sites[0].id : ''}>
+            <select ref={focusOnDialogOpen} name="site_id" required value={selectedSite} onChange={event => setSelectedSite(event.target.value)}>
               <option value="">Seleziona cantiere</option>
               {editor.sites.map(item => <option key={item.id} value={item.id}>{item.name} · {item.city}</option>)}
             </select>
           </label>}
           <label>Tipo di intervento <select ref={'site' in editor ? focusOnDialogOpen : undefined} name="kind" defaultValue={job?.kind ?? 'assembly'}>{jobKinds.map(value => <option key={value} value={value}>{kindLabels[value]}</option>)}</select></label>
           <label>Zona <input name="zone" maxLength={120} defaultValue={job?.zone} placeholder="Es. Facciata nord"/></label>
+          <label>Data prevista <input name="due_date" type="date" required defaultValue={job?.due_date ?? today}/></label>
           <div className="form-pair">
-            <label>Data prevista <input name="due_date" type="date" required defaultValue={job?.due_date ?? today}/></label>
-            <label>Ora <input name="time" type="time" defaultValue={job?.time?.slice(0, 5) ?? defaultTime ?? ''}/></label>
+            <label>Ora di inizio <input name="time" type="time" defaultValue={job?.time?.slice(0, 5) ?? defaultTime ?? ''}/></label>
+            <label>Ora di fine <input name="end_time" type="time" defaultValue={job?.end_time?.slice(0, 5) ?? ''}/></label>
           </div>
+          <InterventionStaff site={selectedSite} identity={identity} today={today} selected={selectedStaff} onChange={setSelectedStaff}/>
           <label>Stato <select name="status" defaultValue={job?.status ?? 'scheduled'}>{jobStates.map(value => <option key={value} value={value}>{jobLabels[value]}</option>)}</select></label>
           <label>Note <textarea name="notes" rows={4} maxLength={2000} defaultValue={job?.notes} placeholder="Indicazioni per l’intervento"/></label>
         </>}

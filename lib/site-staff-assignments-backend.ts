@@ -17,7 +17,19 @@ async function readAssignments(db: Database, org: string, site: string) {
   }
 }
 
-async function readAssignees(db: Database, org: string) {
+async function readAssignees(db: Database, org: string, site: string) {
+  const page = await db.rpc('imprelio_assignment_subjects', { org, site }).order('title').order('id').range(0, pageSize - 1);
+  if (!page.error) {
+    type Row = Parameters<typeof siteStaffAssignee>[0];
+    const records = (page.data as Row[]).map(siteStaffAssignee).filter((row): row is SiteStaffAssignee => row !== null);
+    for (let offset = pageSize; records.length === offset; offset += pageSize) {
+      const next = await db.rpc('imprelio_assignment_subjects', { org, site }).order('title').order('id').range(offset, offset + pageSize - 1);
+      if (next.error) throw next.error;
+      records.push(...(next.data as Row[]).map(siteStaffAssignee).filter((row): row is SiteStaffAssignee => row !== null));
+    }
+    return records;
+  }
+  if (!['PGRST202', '42883'].includes(page.error.code)) throw page.error;
   const assignees: SiteStaffAssignee[] = [];
   const columns = 'id,title,kind,archived,role:fields->>role,qualification:fields->>qualification,specialty:fields->>specialty,team_type:fields->>team_type';
   for (let offset = 0; ; offset += pageSize) {
@@ -38,7 +50,7 @@ export async function readSiteStaffAssignments(db: Database, org: string, site: 
   const { data, error } = await db.from('sites').select('id').eq('organization_id', org).eq('id', site).maybeSingle();
   if (error) throw error;
   if (!data) throw Object.assign(new Error('Cantiere non disponibile.'), { code: 'P0002' });
-  const [assignments, assignees] = await Promise.all([readAssignments(db, org, site), readAssignees(db, org)]);
+  const [assignments, assignees] = await Promise.all([readAssignments(db, org, site), readAssignees(db, org, site)]);
   return { assignments, assignees };
 }
 

@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180055.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180064.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180055. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180064. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -14,18 +14,24 @@ declare
 with
 riferimento(tipo, oggetto, firma) as (values
 -- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.attendance_changes', ''),
+  ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.person_hourly_costs', ''),
   ('tabella', 'imprelio_private.platform_admins', ''),
   ('tabella', 'imprelio_private.regional_catalog_entries', ''),
   ('tabella', 'imprelio_private.regional_catalog_sources', ''),
   ('tabella', 'imprelio_private.regional_catalogs', ''),
   ('tabella', 'imprelio_private.regional_pricing_beta', ''),
+  ('tabella', 'imprelio_private.site_cost_changes', ''),
+  ('tabella', 'imprelio_private.site_period_budgets', ''),
   ('tabella', 'imprelio_private.trashed_records', ''),
   ('tabella', 'public.attendance_entries', ''),
   ('tabella', 'public.backup_jobs', ''),
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
+  ('tabella', 'public.crew_memberships', ''),
   ('tabella', 'public.document_imports', ''),
   ('tabella', 'public.estimate_pdf_files', ''),
   ('tabella', 'public.estimate_quotes', ''),
@@ -50,7 +56,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
   ('tabella', 'public.vehicle_log_entries', ''),
-  ('tabella', 'public.worker_deadlines', '')
+  ('tabella', 'public.worker_deadlines', ''),
+  ('tabella', 'public.workspace_change_events', '')
 -- FINE FIRME GENERATE
 ),
 contesto as materialized (select pg_catalog.set_config('search_path', 'pg_catalog', true)),
@@ -204,7 +211,16 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e'),
   ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23'),
   ('202611180054', '202611180054_risorse_con_personale_programma.sql', 911, 'c009eec7050b5fb3fe82b505aafcd49f'),
-  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6')
+  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6'),
+  ('202611180056', '202611180056_interventi_presenze.sql', 921, 'b983e25fefecb334fe7b14657a80d6c2'),
+  ('202611180057', '202611180057_componenti_squadre.sql', 944, '4efd387561cd800cde00d913a45a347f'),
+  ('202611180058', '202611180058_permessi_operativi.sql', 976, 'ee4fe9a23224908a1a1b34333bb125e9'),
+  ('202611180059', '202611180059_disponibilita_personale.sql', 979, '929e317767cfdecd8eeae9877d046296'),
+  ('202611180060', '202611180060_proposte_presenze.sql', 1016, 'a9d6d9dc3653bbae6b7f94b4697f0c0a'),
+  ('202611180061', '202611180061_consuntivo_cantieri.sql', 1057, 'b26819877ec18ef38a486a6587ca3220'),
+  ('202611180062', '202611180062_backup_ripristino.sql', 1058, 'ae710bdbd5e48bbd5edf56578aef60bb'),
+  ('202611180063', '202611180063_cronologia_modifiche.sql', 1095, 'c4af5a9194a368b924cc5aa35dc18378'),
+  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -224,7 +240,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180055' then
+  if partenza = '202611180064' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -6380,9 +6396,1962 @@ grant execute on function public.imprelio_platform_accounts(text, integer, boole
 $imprelio_m202611180055$;
   end if;
 
+  if partenza < '202611180056' then
+    raise notice 'Applico %', '202611180056_interventi_presenze.sql';
+    execute $imprelio_m202611180056$
+alter table public.interventions
+  add column end_time time,
+  add column assignee_ids uuid[],
+  add constraint interventions_end_time check (
+    end_time is null or (time is not null and time < end_time and end_time < time '24:00'
+      and extract(second from time) = 0 and extract(second from end_time) = 0)
+  ),
+  add constraint interventions_assignees check (cardinality(assignee_ids) <= 100);
+
+create index interventions_incomplete on public.interventions (organization_id, due_date, site_id, id)
+  where time is null or end_time is null or coalesce(cardinality(assignee_ids), 0) = 0;
+
+create function imprelio_private.write_intervention(org uuid, payload jsonb)
+returns void language plpgsql set search_path = '' as $$
+declare
+  target uuid := (payload->>'id')::uuid;
+  site uuid := (payload->>'site_id')::uuid;
+  begins_at time := (payload->>'time')::time;
+  ends_at time := (payload->>'end_time')::time;
+  selected uuid[];
+  previous public.interventions%rowtype;
+begin
+  select j.* into previous from public.interventions j
+    where j.organization_id = org and j.id = target and j.site_id = site;
+
+  if payload ? 'assignee_ids' then
+    if jsonb_typeof(payload->'assignee_ids') is distinct from 'array'
+      or jsonb_array_length(payload->'assignee_ids') > 100 then
+      raise exception 'Seleziona al massimo 100 persone o squadre.' using errcode = '22023';
+    end if;
+    select coalesce(array_agg(distinct value::uuid order by value::uuid), '{}'::uuid[])
+      into selected from jsonb_array_elements_text(payload->'assignee_ids');
+    if array_position(selected, null) is not null or exists (
+      select 1 from unnest(selected) as choice(id)
+      where not coalesce(choice.id = any(previous.assignee_ids), false) and not exists (
+        select 1 from public.operation_records r where r.organization_id = org and r.id = choice.id
+          and r.kind in ('employee', 'worker', 'crew') and not r.archived
+          and not imprelio_private.is_trashed(org, 'operation', r.id)
+      )
+    ) then
+      raise exception 'La persona o la squadra selezionata non è disponibile.' using errcode = 'P0002';
+    end if;
+  else
+    selected := previous.assignee_ids;
+  end if;
+
+  if not (payload ? 'end_time') and begins_at < previous.end_time
+    and extract(second from begins_at) = 0 then
+    ends_at := previous.end_time;
+  end if;
+  if ends_at is not null and (begins_at is null or begins_at >= ends_at or ends_at >= time '24:00'
+    or extract(second from begins_at) <> 0 or extract(second from ends_at) <> 0) then
+    raise exception 'L’ora di fine deve seguire l’ora di inizio.' using errcode = '22023';
+  end if;
+
+  insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time, assignee_ids)
+    values (target, org, site, payload->>'kind', payload->>'zone', (payload->>'due_date')::date,
+      begins_at, payload->>'notes', payload->>'status', ends_at, selected)
+    on conflict (id) do update set kind = excluded.kind, zone = excluded.zone, due_date = excluded.due_date,
+      time = excluded.time, notes = excluded.notes, status = excluded.status, end_time = excluded.end_time,
+      assignee_ids = excluded.assignee_ids
+    where interventions.organization_id = org and interventions.site_id = excluded.site_id;
+  if not found then raise exception 'Intervento non disponibile.' using errcode = 'P0002'; end if;
+end;
+$$;
+
+revoke all on function imprelio_private.write_intervention(uuid, jsonb) from public, anon, authenticated;
+
+create or replace function public.imprelio_write(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare operation text := payload->>'action';
+begin
+  if operation in ('site', 'job', 'jobStatus') then
+    if not imprelio_private.has_access(org) then
+      raise exception 'Accesso negato' using errcode = '42501';
+    end if;
+    perform imprelio_private.lock_live_records(org);
+  end if;
+  if operation = 'job' then
+    perform imprelio_private.write_intervention(org, payload);
+    return;
+  end if;
+  if operation = 'site' and payload ? 'region_code' and not (
+    jsonb_typeof(payload->'region_code') = 'null'
+    or (jsonb_typeof(payload->'region_code') = 'string' and payload->>'region_code' ~ '^(0[1-9]|1[0-9]|20)$')
+  ) then
+    raise exception 'Regione non valida' using errcode = '22023';
+  end if;
+  perform imprelio_private.imprelio_write(org, payload);
+  if operation = 'site' and payload ? 'region_code' then
+    update public.sites set region_code = payload->>'region_code'
+      where organization_id = org and id = (payload->>'id')::uuid
+        and region_code is distinct from (payload->>'region_code');
+  end if;
+end;
+$$;
+
+create function public.imprelio_intervention_staff(org uuid, site uuid)
+returns table (id uuid, title text, kind text)
+language sql stable security definer set search_path = '' as $$
+  select r.id, r.title, r.kind
+    from public.operation_records r
+    where imprelio_private.has_access(org) and exists (
+      select 1 from public.sites s where s.organization_id = org and s.id = site
+        and not imprelio_private.is_trashed(org, 'site', s.id)
+    ) and r.organization_id = org and r.kind in ('employee', 'worker', 'crew')
+      and not r.archived and not imprelio_private.is_trashed(org, 'operation', r.id);
+$$;
+
+create function public.imprelio_incomplete_interventions(org uuid, from_day date)
+returns table (
+  intervention_id uuid, site_id uuid, site_name text, due_date date, kind text, zone text,
+  missing_time boolean, missing_staff boolean, historical_count integer
+) language sql stable security invoker set search_path = '' as $$
+  with incomplete as (
+    select j.id, j.site_id, s.name, j.due_date, j.kind, j.zone,
+      (j.time is null or j.end_time is null) as missing_time,
+      (coalesce(cardinality(j.assignee_ids), 0) = 0) as missing_staff
+      from public.interventions j join public.sites s on s.organization_id = j.organization_id and s.id = j.site_id
+      where j.organization_id = org and (j.time is null or j.end_time is null or coalesce(cardinality(j.assignee_ids), 0) = 0)
+  )
+  select i.id, i.site_id, i.name, i.due_date, i.kind, i.zone, i.missing_time, i.missing_staff, 0
+    from incomplete i where i.due_date >= from_day
+  union all
+  select null, i.site_id, i.name, null, null, null, bool_or(i.missing_time), bool_or(i.missing_staff), count(*)::integer
+    from incomplete i where i.due_date < from_day group by i.site_id, i.name;
+$$;
+
+revoke all on function public.imprelio_intervention_staff(uuid, uuid), public.imprelio_incomplete_interventions(uuid, date)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_intervention_staff(uuid, uuid), public.imprelio_incomplete_interventions(uuid, date)
+  to authenticated;
+$imprelio_m202611180056$;
+  end if;
+
+  if partenza < '202611180057' then
+    raise notice 'Applico %', '202611180057_componenti_squadre.sql';
+    execute $imprelio_m202611180057$
+create table public.crew_memberships (
+  organization_id uuid not null references public.organizations on delete cascade,
+  id uuid not null,
+  crew_id uuid not null,
+  person_id uuid not null,
+  start_date date not null,
+  end_date date,
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, id),
+  foreign key (organization_id, crew_id) references public.operation_records (organization_id, id),
+  foreign key (organization_id, person_id) references public.operation_records (organization_id, id),
+  check (start_date >= date '0001-01-01' and (end_date is null or end_date >= start_date)),
+  exclude using gist (
+    organization_id with =, crew_id with =, person_id with =,
+    daterange(start_date, end_date, '[]') with &&
+  )
+);
+
+create index crew_memberships_by_crew on public.crew_memberships (organization_id, crew_id, start_date desc, id);
+create index crew_memberships_by_person on public.crew_memberships (organization_id, person_id, start_date);
+
+create function imprelio_private.can_read_crew_memberships(org uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select imprelio_private.has_access(org)
+$$;
+
+create function imprelio_private.can_write_crew_memberships(org uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select imprelio_private.has_access(org, true)
+$$;
+
+alter table public.crew_memberships enable row level security;
+create policy crew_memberships_read on public.crew_memberships for select to authenticated using (
+  imprelio_private.can_read_crew_memberships(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', crew_id)
+);
+revoke all on table public.crew_memberships from public, anon, authenticated;
+grant select on table public.crew_memberships to authenticated;
+
+-- Historical rosters keep resolving archived people. Planning callers check current eligibility.
+create function imprelio_private.crew_members_on(org uuid, crew uuid, work_day date)
+returns table(person_id uuid) language sql stable security definer set search_path = '' as $$
+  select member.person_id from public.crew_memberships member
+  where member.organization_id = org and member.crew_id = crew
+    and member.start_date <= work_day and (member.end_date is null or member.end_date >= work_day)
+$$;
+
+create function public.imprelio_crew_membership_write(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  target uuid;
+  crew uuid;
+  person uuid;
+  begins_on date;
+  ends_on date;
+  expected_version timestamptz;
+  existing public.crew_memberships%rowtype;
+begin
+  if not imprelio_private.can_write_crew_memberships(org) then
+    raise exception 'Accesso negato' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 2048
+    or coalesce(operation, '') not in ('save', 'remove')
+    or jsonb_typeof(payload->'id') is distinct from 'string'
+    or jsonb_typeof(payload->'crew_id') is distinct from 'string'
+    or coalesce(jsonb_typeof(payload->'expected_updated_at'), 'null') not in ('string', 'null') then
+    raise exception 'Dati della squadra non validi' using errcode = '22023';
+  end if;
+
+  target := (payload->>'id')::uuid;
+  crew := (payload->>'crew_id')::uuid;
+  expected_version := (payload->>'expected_updated_at')::timestamptz;
+  perform imprelio_private.lock_live_records(org);
+  if not exists (select 1 from public.operation_records
+    where organization_id = org and id = crew and kind = 'crew' and not archived)
+    or imprelio_private.is_trashed(org, 'operation', crew) then
+    raise exception 'Squadra non disponibile' using errcode = 'P0002';
+  end if;
+
+  select * into existing from public.crew_memberships where organization_id = org and id = target;
+  if found and existing.crew_id <> crew then
+    raise exception 'Componente non disponibile' using errcode = 'P0002';
+  end if;
+  if operation = 'remove' then
+    if existing.id is not null and existing.updated_at is distinct from expected_version then
+      raise exception 'Il periodo è stato modificato' using errcode = 'PT409';
+    end if;
+    delete from public.crew_memberships where organization_id = org and id = target;
+    return null;
+  end if;
+
+  if jsonb_typeof(payload->'person_id') is distinct from 'string'
+    or jsonb_typeof(payload->'start_date') is distinct from 'string'
+    or (payload->>'start_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+    or coalesce(jsonb_typeof(payload->'end_date'), 'null') not in ('string', 'null')
+    or (payload->>'end_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'Inserisci una persona e date valide' using errcode = '22023';
+  end if;
+  person := (payload->>'person_id')::uuid;
+  begins_on := (payload->>'start_date')::date;
+  ends_on := (payload->>'end_date')::date;
+  if ends_on < begins_on then
+    raise exception 'La data di uscita precede quella di ingresso' using errcode = '22023';
+  end if;
+  if existing.id is not null and existing.person_id <> person then
+    raise exception 'Per cambiare persona aggiungi un nuovo periodo' using errcode = '22023';
+  end if;
+  if existing.id is null and (not exists (select 1 from public.operation_records
+    where organization_id = org and id = person and kind in ('employee', 'worker') and not archived)
+    or imprelio_private.is_trashed(org, 'operation', person)) then
+    raise exception 'Persona non disponibile' using errcode = 'P0002';
+  end if;
+
+  if existing.id is null then
+    if expected_version is not null then
+      raise exception 'Il periodo è stato rimosso' using errcode = 'PT409';
+    end if;
+    insert into public.crew_memberships (organization_id, id, crew_id, person_id, start_date, end_date)
+      values (org, target, crew, person, begins_on, ends_on) returning * into existing;
+  elsif (existing.start_date, existing.end_date) is distinct from (begins_on, ends_on) then
+    if existing.updated_at is distinct from expected_version then
+      raise exception 'Il periodo è stato modificato' using errcode = 'PT409';
+    end if;
+    update public.crew_memberships set start_date = begins_on, end_date = ends_on,
+      updated_at = greatest(clock_timestamp(), existing.updated_at + interval '1 microsecond')
+      where organization_id = org and id = target returning * into existing;
+  end if;
+  return to_jsonb(existing) - 'organization_id';
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+    raise exception 'Identificativi o date non validi' using errcode = '22023';
+end;
+$$;
+
+revoke all on function imprelio_private.can_read_crew_memberships(uuid), imprelio_private.can_write_crew_memberships(uuid),
+  imprelio_private.crew_members_on(uuid, uuid, date), public.imprelio_crew_membership_write(uuid, jsonb) from public, anon, authenticated;
+grant execute on function imprelio_private.can_read_crew_memberships(uuid), public.imprelio_crew_membership_write(uuid, jsonb) to authenticated;
+$imprelio_m202611180057$;
+  end if;
+
+  if partenza < '202611180058' then
+    raise notice 'Applico %', '202611180058_permessi_operativi.sql';
+    execute $imprelio_m202611180058$
+-- Existing users preserve their organization and role. New operational profiles
+-- are opt-in per module. Older functions guarded by has_access stay restricted.
+alter table public.organization_members drop constraint organization_members_role_check;
+alter table public.organization_members add constraint organization_members_role_check
+  check (role in ('admin', 'coordinator', 'personnel', 'site_manager', 'accounting', 'warehouse', 'foreman'));
+alter table public.organization_members add column all_sites boolean not null default false,
+  add column site_ids uuid[] not null default '{}',
+  add constraint organization_members_site_scope check (
+    (role = 'foreman' or (not all_sites and cardinality(site_ids) = 0))
+    and (not all_sites or cardinality(site_ids) = 0)
+    and cardinality(site_ids) <= 500 and array_position(site_ids, null) is null
+  );
+
+alter table public.invitations add column role text not null default 'coordinator'
+  check (role in ('coordinator', 'personnel', 'site_manager', 'accounting', 'warehouse', 'foreman')),
+  add column all_sites boolean not null default false, add column site_ids uuid[] not null default '{}',
+  add constraint invitations_site_scope check (
+    (role = 'foreman' or (not all_sites and cardinality(site_ids) = 0))
+    and (not all_sites or cardinality(site_ids) = 0)
+    and cardinality(site_ids) <= 500 and array_position(site_ids, null) is null
+  );
+
+create function imprelio_private.organization_role(org uuid)
+returns text language sql stable security definer set search_path = '' as $$
+  select role from public.organization_members
+  where organization_id = org and user_id = (select auth.uid()) and active
+$$;
+
+create or replace function imprelio_private.has_access(org uuid, admin_only boolean default false)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select coalesce(imprelio_private.organization_role(org) = any(
+    case when admin_only then array['admin'] else array['admin', 'coordinator'] end), false)
+$$;
+
+create function imprelio_private.can_manage_attendance(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce(imprelio_private.organization_role(org) in ('admin', 'personnel'), false)
+$$;
+
+create function imprelio_private.can_read_attendance(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.has_access(org) or imprelio_private.can_manage_attendance(org)
+$$;
+
+create function imprelio_private.can_manage_roster(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.can_manage_attendance(org)
+$$;
+
+create function imprelio_private.can_plan(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce(imprelio_private.organization_role(org) in ('admin', 'coordinator', 'site_manager', 'foreman'), false)
+$$;
+
+create function imprelio_private.can_plan_site(org uuid, site uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select from public.organization_members m
+    where m.organization_id = org and m.user_id = (select auth.uid()) and m.active and
+      (m.role in ('admin', 'coordinator', 'site_manager') or
+        (m.role = 'foreman' and site is not null and (m.all_sites or site = any(m.site_ids))))
+  )
+$$;
+
+create function imprelio_private.can_view_site(org uuid, site uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.can_plan_site(org, site) or coalesce(
+    imprelio_private.organization_role(org) in ('accounting', 'personnel', 'warehouse'), false)
+$$;
+
+create function imprelio_private.can_operate_records(org uuid, record_kind text)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.has_access(org) or coalesce(
+    (case
+      when record_kind in ('employee', 'worker', 'crew') then 'personnel'
+      when record_kind in ('article', 'movement') then 'warehouse'
+      when record_kind in ('invoice', 'order', 'ddt', 'estimate') then 'accounting'
+    end) = imprelio_private.organization_role(org), false)
+$$;
+
+create function imprelio_private.can_use_accounts(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.has_access(org) or coalesce(imprelio_private.organization_role(org) = 'accounting', false)
+$$;
+
+create function imprelio_private.can_use_stock(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.has_access(org) or coalesce(imprelio_private.organization_role(org) = 'warehouse', false)
+$$;
+
+revoke all on function imprelio_private.organization_role(uuid), imprelio_private.can_manage_attendance(uuid),
+  imprelio_private.can_read_attendance(uuid), imprelio_private.can_manage_roster(uuid), imprelio_private.can_plan(uuid),
+  imprelio_private.can_plan_site(uuid, uuid), imprelio_private.can_view_site(uuid, uuid),
+  imprelio_private.can_operate_records(uuid, text), imprelio_private.can_use_accounts(uuid),
+  imprelio_private.can_use_stock(uuid) from public, anon, authenticated;
+grant execute on function imprelio_private.organization_role(uuid), imprelio_private.can_manage_attendance(uuid),
+  imprelio_private.can_read_attendance(uuid), imprelio_private.can_manage_roster(uuid), imprelio_private.can_plan(uuid),
+  imprelio_private.can_plan_site(uuid, uuid), imprelio_private.can_view_site(uuid, uuid),
+  imprelio_private.can_operate_records(uuid, text), imprelio_private.can_use_accounts(uuid),
+  imprelio_private.can_use_stock(uuid) to authenticated;
+
+create or replace function imprelio_private.can_read_crew_memberships(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.can_read_attendance(org)
+$$;
+create or replace function imprelio_private.can_write_crew_memberships(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select imprelio_private.can_manage_roster(org)
+$$;
+
+alter policy organizations_read on public.organizations using (imprelio_private.organization_role(id) is not null);
+
+alter policy sites_read on public.sites using (imprelio_private.can_view_site(organization_id, id)
+  and not imprelio_private.is_trashed(organization_id, 'site', id));
+alter policy interventions_read on public.interventions using (imprelio_private.can_plan_site(organization_id, site_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id));
+alter policy attendance_entries_read on public.attendance_entries using (
+  imprelio_private.can_read_attendance(organization_id) or
+  (kind = 'work' and site_id is not null and imprelio_private.can_plan_site(organization_id, site_id))
+);
+alter policy operation_records_read on public.operation_records using (imprelio_private.can_operate_records(organization_id, kind)
+  and not imprelio_private.is_trashed(organization_id, 'operation', id));
+alter policy worker_deadlines_read on public.worker_deadlines using (
+  imprelio_private.can_read_attendance(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', worker_id)
+  and not imprelio_private.is_trashed(organization_id, 'worker_deadline', id));
+alter policy site_staff_assignments_read on public.site_staff_assignments using (
+  imprelio_private.can_plan_site(organization_id, site_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', assignee_id));
+alter policy programme_equipment_read on public.programme_equipment_assignments using (
+  imprelio_private.can_plan_site(organization_id, site_id)
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', assignee_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', article_id));
+alter policy scaffold_records_read on public.site_scaffold_records using (
+  imprelio_private.can_plan_site(organization_id, site_id) and not imprelio_private.is_trashed(organization_id, 'site', site_id));
+alter policy vehicle_assignments_read on public.vehicle_assignments using (
+  (imprelio_private.can_use_stock(organization_id) or
+    (site_id is not null and imprelio_private.can_plan_site(organization_id, site_id)))
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', assignee_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', vehicle_id));
+alter policy vehicle_log_entries_read on public.vehicle_log_entries using (
+  imprelio_private.can_use_stock(organization_id)
+  and not imprelio_private.is_trashed(organization_id, 'operation', vehicle_id));
+alter policy financial_accounts_read on public.financial_accounts using (imprelio_private.can_use_accounts(organization_id));
+alter policy financial_entries_read on public.financial_entries using (imprelio_private.can_use_accounts(organization_id));
+alter policy estimate_rates_access on public.estimate_rates
+  using (imprelio_private.can_use_accounts(organization_id)) with check (imprelio_private.can_use_accounts(organization_id));
+alter policy estimate_quotes_access on public.estimate_quotes
+  using (imprelio_private.can_use_accounts(organization_id) and not imprelio_private.is_trashed(organization_id, 'site', site_id))
+  with check (imprelio_private.can_use_accounts(organization_id) and not imprelio_private.is_trashed(organization_id, 'site', site_id));
+alter policy estimate_pdf_files_read on public.estimate_pdf_files using (
+  imprelio_private.can_use_accounts(organization_id) and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'estimate_pdf', id));
+alter policy document_imports_read on public.document_imports using (
+  imprelio_private.can_use_accounts(organization_id)
+  and (uploaded_at is not null or created_by = auth.uid())
+  and not imprelio_private.is_trashed(organization_id, 'site', site_id)
+  and not imprelio_private.is_trashed(organization_id, 'document_import', id));
+
+create or replace function imprelio_private.is_trashed(org uuid, entity text, target uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select target is not null and imprelio_private.organization_role(org) is not null and exists (
+    select from imprelio_private.trashed_records t
+    where t.organization_id = org and t.entity = $2 and t.id = target
+  )
+$$;
+
+create function imprelio_private.can_manage_site_changes(org uuid, payload jsonb)
+returns boolean language sql stable set search_path = '' as $$
+  select case payload->>'action'
+    when 'site' then imprelio_private.has_access(org) or coalesce(imprelio_private.organization_role(org) = 'site_manager', false)
+    when 'job' then imprelio_private.can_plan_site(org, (payload->>'site_id')::uuid)
+    when 'jobStatus' then imprelio_private.can_plan_site(org, (payload->>'site_id')::uuid)
+    else imprelio_private.has_access(org, true)
+  end
+$$;
+
+create or replace function imprelio_private.programme_check_site(org uuid, site uuid)
+returns void language plpgsql stable set search_path = '' as $$
+begin
+  if not imprelio_private.can_plan_site(org, site) then
+    raise exception 'Cantiere non accessibile per questa assegnazione.' using errcode = '42501';
+  end if;
+  if not exists (
+    select from public.sites where organization_id = org and id = site
+  ) or imprelio_private.is_trashed(org, 'site', site) then
+    raise exception 'Cantiere non disponibile per questa assegnazione.' using errcode = 'P0002';
+  end if;
+end;
+$$;
+
+-- The weekly grid needs names, hours and basic asset information. It must not
+-- grant planning users access to raw contact details or warehouse movements.
+create function imprelio_private.programme_reference_records(org uuid)
+returns table (organization_id uuid, id uuid, title text, kind text, status text, archived boolean, fields jsonb)
+language sql stable security definer set search_path = '' as $$
+  select r.organization_id, r.id, r.title, r.kind, r.status, r.archived,
+    coalesce((select jsonb_object_agg(f.key, f.value) from jsonb_each(r.fields) f where f.key in (
+      'category', 'unit', 'plate', 'serial_number', 'maintenance_from', 'maintenance_to',
+      'role', 'qualification', 'specialty', 'team_type'
+    )), '{}'::jsonb)
+  from public.operation_records r where r.organization_id = org
+    and imprelio_private.can_plan(org) and not imprelio_private.is_trashed(org, 'operation', r.id)
+    and (r.kind in ('employee', 'worker', 'crew') or (r.kind = 'article' and r.fields->>'category' in ('equipment', 'vehicles')))
+$$;
+
+create function imprelio_private.programme_stock(org uuid, articles uuid[])
+returns table(article_id uuid, millis text)
+language sql stable security definer set search_path = '' as $$
+  select balance.article_id, balance.millis
+  from public.imprelio_stock_millis(org, articles) balance
+  join public.operation_records r on r.organization_id = org and r.id = balance.article_id
+    and r.fields->>'category' = 'equipment' and not imprelio_private.is_trashed(org, 'operation', r.id)
+  where imprelio_private.can_plan(org)
+$$;
+
+revoke all on function imprelio_private.can_manage_site_changes(uuid,jsonb),
+  imprelio_private.programme_reference_records(uuid), imprelio_private.programme_stock(uuid,uuid[]) from public, anon, authenticated;
+grant execute on function imprelio_private.programme_reference_records(uuid),
+  imprelio_private.programme_stock(uuid,uuid[]) to authenticated;
+
+-- Definer writers can see rows outside RLS. Check the actual source and
+-- destination rows, including removals and resource updates addressed by ID.
+create function imprelio_private.check_planning_record_scope()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_table_name = 'vehicle_assignments' then
+    if imprelio_private.can_use_stock(case when tg_op = 'DELETE' then old.organization_id else new.organization_id end) then
+      if tg_op = 'DELETE' then return old; end if;
+      return new;
+    end if;
+  end if;
+  if auth.uid() is not null and (
+    (tg_op <> 'INSERT' and not imprelio_private.can_plan_site(old.organization_id, old.site_id)) or
+    (tg_op <> 'DELETE' and not imprelio_private.can_plan_site(new.organization_id, new.site_id))
+  ) then raise exception 'Il cantiere non rientra nelle tue assegnazioni.' using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then return old; end if;
+  return new;
+end;
+$$;
+revoke all on function imprelio_private.check_planning_record_scope() from public, anon, authenticated;
+create trigger a_planning_scope before insert or update or delete on public.site_staff_assignments
+  for each row execute function imprelio_private.check_planning_record_scope();
+create trigger a_planning_scope before insert or update or delete on public.programme_equipment_assignments
+  for each row execute function imprelio_private.check_planning_record_scope();
+create trigger a_planning_scope before insert or update or delete on public.vehicle_assignments
+  for each row execute function imprelio_private.check_planning_record_scope();
+create trigger a_planning_scope before insert or update or delete on public.interventions
+  for each row execute function imprelio_private.check_planning_record_scope();
+
+-- Reuse the validated lifecycle and locking of the existing procedures.
+-- Only this list of entry points gains role-specific access. Assembly fails if
+-- an expected guard changed, so migration drift cannot silently widen access.
+do $$
+declare
+  entry record;
+  definition text;
+begin
+  for entry in select * from (values
+    ('public.imprelio_attendance_write(uuid,jsonb)', 'imprelio_private.can_manage_attendance(org)'),
+    ('public.imprelio_attendance_create_batch(uuid,jsonb)', 'imprelio_private.can_manage_attendance(org)'),
+    ('public.imprelio_operation_write_checked(uuid,jsonb)', 'imprelio_private.can_operate_records(org, payload->>''kind'')'),
+    ('imprelio_private.imprelio_operation_write(uuid,jsonb)', 'imprelio_private.can_operate_records(org, payload->>''kind'')'),
+    ('public.imprelio_worker_deadline_write(uuid,jsonb)', 'imprelio_private.can_read_attendance(org)'),
+    ('imprelio_private.imprelio_worker_deadline_write(uuid,jsonb)', 'imprelio_private.can_read_attendance(org)'),
+    ('public.imprelio_finance_write(uuid,jsonb)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_client_write(uuid,jsonb)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_prepare_estimate_pdf(uuid,uuid,uuid,text,integer)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_finish_estimate_pdf(uuid,uuid)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_prepare_document(uuid,uuid,text,text,text,integer,uuid)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_finish_document(uuid,uuid,jsonb)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_attach_estimate_document(uuid,uuid,jsonb)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_create_simple_document_share(uuid,text,uuid,text)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_create_document_share(uuid,text,uuid,text,integer)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_revoke_document_share(uuid,uuid)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_create_advanced_document_share(uuid,text,uuid,text,integer,text,text)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_list_advanced_document_shares(uuid,text,uuid)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_revoke_advanced_document_share(uuid,uuid)', 'imprelio_private.can_use_accounts(org)'),
+    ('public.imprelio_scaffold_write(uuid,uuid,jsonb)', 'imprelio_private.can_plan_site(org, site)'),
+    ('public.imprelio_vehicle_log_save(uuid,jsonb)', 'imprelio_private.can_use_stock(org)'),
+    ('imprelio_private.write_vehicle_booking(uuid,jsonb,boolean,boolean)', '(imprelio_private.can_use_stock(org) or (allow_combined and imprelio_private.can_plan(org)))'),
+    ('imprelio_private.write_site_staff_assignment_multi(uuid,jsonb,boolean)', 'imprelio_private.can_plan(org)'),
+    ('imprelio_private.programme_write_daily(uuid,jsonb)', 'imprelio_private.can_plan(org)'),
+    ('public.imprelio_programme_staff_write_v3(uuid,jsonb)', 'imprelio_private.can_plan(org)'),
+    ('public.imprelio_programme_write_v3(uuid,jsonb)', 'imprelio_private.can_plan(org)'),
+    ('public.imprelio_programme_write_v4(uuid,jsonb)', 'imprelio_private.can_plan(org)'),
+    ('public.imprelio_programme_week(uuid,date,uuid)', 'imprelio_private.can_plan(org)'),
+    ('public.imprelio_write(uuid,jsonb)', 'imprelio_private.can_manage_site_changes(org, payload)'),
+    ('public.imprelio_intervention_staff(uuid,uuid)', 'imprelio_private.can_plan_site(org, site)')
+  ) t(signature, permission)
+  loop
+    definition := pg_catalog.pg_get_functiondef(entry.signature::regprocedure);
+    if strpos(definition, 'imprelio_private.has_access(org)') = 0 then
+      raise exception 'Missing organization permission in %', entry.signature;
+    end if;
+    execute replace(definition, 'imprelio_private.has_access(org)', entry.permission);
+  end loop;
+
+  definition := pg_catalog.pg_get_functiondef('imprelio_private.imprelio_write(uuid,jsonb)'::regprocedure);
+  if strpos(definition, 'imprelio_private.has_access(org, operation in (''invite'', ''member''))') = 0 then
+    raise exception 'Missing organization permission in original site writer';
+  end if;
+  execute replace(definition, 'imprelio_private.has_access(org, operation in (''invite'', ''member''))',
+    'imprelio_private.can_manage_site_changes(org, payload)');
+
+  definition := pg_catalog.pg_get_functiondef('public.imprelio_programme_week(uuid,date,uuid)'::regprocedure);
+  definition := replace(definition, 'public.operation_records', 'imprelio_private.programme_reference_records(org)');
+  execute replace(definition, 'public.imprelio_stock_millis(org,', 'imprelio_private.programme_stock(org,');
+
+  definition := pg_catalog.pg_get_functiondef('imprelio_private.can_access_document_original(text,boolean)'::regprocedure);
+  execute replace(definition, 'imprelio_private.has_access(file.organization_id)', 'imprelio_private.can_use_accounts(file.organization_id)');
+end;
+$$;
+
+-- One command validates the profile and all the selected sites before saving.
+create function public.imprelio_manage_membership(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  next_role text := payload->>'role';
+  member_id uuid;
+  invited_email text;
+  requested_all boolean;
+  requested_sites uuid[] := '{}';
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Accesso riservato agli amministratori dell’azienda.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 25000
+    or coalesce(operation, '') not in ('invite', 'member', 'memberRole') then
+    raise exception 'Operazione profilo non valida.' using errcode = '22023';
+  end if;
+
+  perform imprelio_private.lock_live_records(org);
+  if operation = 'member' then
+    if jsonb_typeof(payload->'active') is distinct from 'boolean' then
+      raise exception 'Stato profilo non valido.' using errcode = '22023';
+    end if;
+    member_id := (payload->>'id')::uuid;
+    update public.organization_members m set active = (payload->>'active')::boolean
+      where m.organization_id = org and m.user_id = member_id and m.role <> 'admin';
+    if not found then raise exception 'Profilo non disponibile.' using errcode = 'P0002'; end if;
+    return;
+  end if;
+
+  if next_role is null then next_role := 'coordinator'; end if;
+  if next_role not in ('coordinator', 'personnel', 'site_manager', 'accounting', 'warehouse', 'foreman')
+    or coalesce(jsonb_typeof(payload->'all_sites'), 'boolean') <> 'boolean'
+    or coalesce(jsonb_typeof(payload->'site_ids'), 'array') <> 'array' then
+    raise exception 'Ruolo o cantieri non validi.' using errcode = '22023';
+  end if;
+  requested_all := coalesce((payload->>'all_sites')::boolean, false);
+  if jsonb_array_length(coalesce(payload->'site_ids', '[]')) > 500 then
+    raise exception 'Seleziona al massimo 500 cantieri.' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct ids.value::uuid order by ids.value::uuid), '{}') into requested_sites
+    from jsonb_array_elements_text(coalesce(payload->'site_ids', '[]')) ids(value);
+  if (next_role <> 'foreman' and (requested_all or cardinality(requested_sites) > 0))
+    or (next_role = 'foreman' and requested_all = (cardinality(requested_sites) > 0))
+    or exists (
+      select from unnest(requested_sites) selected(id)
+      where not exists (select from public.sites s where s.organization_id = org and s.id = selected.id
+        and not imprelio_private.is_trashed(org, 'site', s.id))
+    ) then
+    raise exception 'Seleziona cantieri validi della tua azienda.' using errcode = '22023';
+  end if;
+
+  if operation = 'invite' then
+    invited_email := lower(btrim(payload->>'email'));
+    if invited_email is null or length(invited_email) not between 3 and 254 or position('@' in invited_email) < 2 then
+      raise exception 'Indirizzo email non valido.' using errcode = '22023';
+    end if;
+    if exists (select from public.organization_members m where m.organization_id = org and lower(m.email) = invited_email) then
+      raise exception 'Questa persona ha già accesso all’azienda.' using errcode = '23505';
+    end if;
+    insert into public.invitations (organization_id, email, role, all_sites, site_ids)
+      values (org, invited_email, next_role, requested_all, requested_sites)
+      on conflict (organization_id, email) do nothing;
+  else
+    member_id := (payload->>'id')::uuid;
+    update public.organization_members m set role = next_role, all_sites = requested_all, site_ids = requested_sites
+      where m.organization_id = org and m.user_id = member_id and m.role <> 'admin';
+    if not found then raise exception 'Profilo non disponibile.' using errcode = 'P0002'; end if;
+  end if;
+end;
+$$;
+revoke all on function public.imprelio_manage_membership(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_manage_membership(uuid, jsonb) to authenticated;
+
+create or replace function public.claim_imprelio_invitations()
+returns void language plpgsql security definer set search_path = '' as $$
+declare verified_email text;
+begin
+  select lower(u.email) into verified_email from auth.users u
+    where u.id = auth.uid() and u.email_confirmed_at is not null;
+  if verified_email is null then return; end if;
+  with accepted as (
+    delete from public.invitations where email = verified_email returning organization_id, email, role, all_sites, site_ids
+  )
+  insert into public.organization_members (organization_id, user_id, email, role, all_sites, site_ids)
+    select organization_id, auth.uid(), email, role, all_sites, site_ids from accepted
+    on conflict (organization_id, user_id) do nothing;
+end;
+$$;
+
+-- Site staff and warehouse bookings need a shared selector with minimal
+-- personnel information. The selected site's full data remains protected.
+create function public.imprelio_assignment_subjects(org uuid, site uuid default null)
+returns table (id uuid, title text, kind text, status text, archived boolean, fields jsonb)
+language sql stable security definer set search_path = '' as $$
+  select r.id, r.title, r.kind, r.status, r.archived,
+    coalesce((select jsonb_object_agg(f.key, f.value) from jsonb_each(r.fields) f
+      where f.key in ('role','qualification','specialty','team_type')), '{}'::jsonb)
+  from public.operation_records r where r.organization_id = org and r.kind in ('employee','worker','crew')
+    and (case when site is null then imprelio_private.can_use_stock(org)
+      else imprelio_private.can_plan_site(org,site) and exists (
+        select from public.sites s where s.organization_id = org and s.id = site
+          and not imprelio_private.is_trashed(org, 'site', s.id)
+      ) end)
+    and not imprelio_private.is_trashed(org,'operation',r.id)
+$$;
+revoke all on function public.imprelio_assignment_subjects(uuid,uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_assignment_subjects(uuid,uuid) to authenticated;
+
+-- The stock service still checks bookings across the entire organization, but
+-- a foreman cannot learn the other site's name or the account that booked it.
+do $$
+declare definition text;
+begin
+  definition := pg_catalog.pg_get_functiondef('imprelio_private.programme_vehicle_conflict(uuid,uuid,uuid,jsonb)'::regprocedure);
+  definition := replace(definition, 'select format(''Veicolo già prenotato. %s'', concat_ws(',
+    'select case when not imprelio_private.can_plan_site(org, a.site_id) then ''Veicolo già prenotato in quella fascia.''
+      else format(''Veicolo già prenotato. %s'', concat_ws(');
+  execute replace(definition, E'  ))\n  from public.vehicle_assignments', E'  )) end\n  from public.vehicle_assignments');
+end;
+$$;
+
+create function imprelio_private.can_use_trash(org uuid, entity text, target uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select imprelio_private.has_access(org) or case entity
+    when 'site' then imprelio_private.organization_role(org) = 'site_manager'
+    when 'client' then imprelio_private.can_use_accounts(org)
+    when 'quote' then imprelio_private.can_use_accounts(org)
+    when 'estimate_pdf' then imprelio_private.can_use_accounts(org)
+    when 'document_import' then imprelio_private.can_use_accounts(org)
+    when 'worker_deadline' then imprelio_private.can_manage_roster(org)
+    when 'operation' then imprelio_private.can_operate_records(org,
+      (select r.kind from public.operation_records r where r.organization_id = org and r.id = target))
+    when 'intervention' then imprelio_private.can_plan_site(org, coalesce(
+      (select j.site_id from public.interventions j where j.organization_id = org and j.id = target),
+      (select (t.snapshot->>'site_id')::uuid from imprelio_private.trashed_records t
+        where t.organization_id = org and t.entity = 'intervention' and t.id = target)
+    ))
+    else false
+  end is true
+$$;
+
+revoke all on function imprelio_private.can_use_trash(uuid,text,uuid) from public, anon, authenticated;
+
+do $$
+declare
+  entry text;
+  definition text;
+begin
+  foreach entry in array array['public.imprelio_trash_write(uuid,text,uuid,text)',
+    'imprelio_private.trash_existing_records(uuid,text,uuid,text)',
+    'imprelio_private.imprelio_trash_write(uuid,text,uuid,text)']
+  loop
+    definition := pg_catalog.pg_get_functiondef(entry::regprocedure);
+    execute replace(definition, 'imprelio_private.has_access(org)', 'imprelio_private.can_use_trash(org, entity, target)');
+  end loop;
+  definition := pg_catalog.pg_get_functiondef('public.imprelio_trash_list(uuid)'::regprocedure);
+  definition := replace(definition, 'not imprelio_private.has_access(org)', 'imprelio_private.organization_role(org) is null');
+  execute replace(definition, 'where record.organization_id = org', 'where record.organization_id = org
+    and imprelio_private.can_use_trash(org, record.entity, record.id)');
+end;
+$$;
+
+-- Notification history can outlive a role or site assignment. Re-check the
+-- current scope when reading a historic occurrence.
+create function imprelio_private.can_read_notification(org uuid, item jsonb)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select imprelio_private.has_access(org) or case item->>'category'
+    when 'workers' then imprelio_private.can_read_attendance(org)
+    when 'vehicles' then imprelio_private.can_use_stock(org)
+    when 'deadlines' then imprelio_private.can_use_accounts(org)
+    when 'estimates' then imprelio_private.can_use_accounts(org)
+    when 'agenda' then case
+      when item->>'id' ~ '^agenda-incomplete-site:[0-9a-f-]{36}$' and pg_input_is_valid(split_part(item->>'id', ':', 2), 'uuid')
+        then imprelio_private.can_plan_site(org, split_part(item->>'id', ':', 2)::uuid)
+      when item->>'id' ~ '^agenda(-incomplete)?:[0-9a-f-]{36}$' and pg_input_is_valid(split_part(item->>'id', ':', 2), 'uuid')
+        then imprelio_private.can_use_trash(org, 'intervention', split_part(item->>'id', ':', 2)::uuid)
+      else false
+    end
+    else false
+  end is true
+$$;
+
+revoke all on function imprelio_private.can_read_notification(uuid,jsonb) from public, anon, authenticated;
+grant execute on function imprelio_private.can_read_notification(uuid,jsonb) to authenticated;
+alter policy notification_history_read on public.notification_history
+  using (user_id = (select auth.uid()) and imprelio_private.can_read_notification(organization_id, item));
+
+do $$
+declare definition text;
+begin
+  definition := pg_catalog.pg_get_functiondef('public.imprelio_record_notifications(uuid,jsonb)'::regprocedure);
+  definition := replace(definition, 'not imprelio_private.has_access(org)', 'imprelio_private.organization_role(org) is null');
+  execute replace(definition,
+    'from jsonb_to_recordset(reminders) as row(key text, item jsonb)',
+    'from jsonb_to_recordset(reminders) as row(key text, item jsonb)
+    where imprelio_private.can_read_notification(org, row.item)');
+
+  definition := pg_catalog.pg_get_functiondef('public.imprelio_pending_estimate_pdfs(uuid)'::regprocedure);
+  execute replace(definition, 'if not imprelio_private.has_access(org) then',
+    'if imprelio_private.organization_role(org) is not null and not imprelio_private.can_use_accounts(org) then return; end if;
+  if not imprelio_private.can_use_accounts(org) then');
+end;
+$$;
+
+-- A client may be linked to a visible worksite without exposing its
+-- address book details to the planning module.
+alter policy clients_read on public.clients using (
+  imprelio_private.can_use_accounts(organization_id) and not imprelio_private.is_trashed(organization_id, 'client', id));
+
+create function imprelio_private.client_labels(org uuid)
+returns table (organization_id uuid, id uuid, name text) language sql stable security definer set search_path = '' as $$
+  select c.organization_id, c.id, c.name from public.clients c
+  where c.organization_id = org and not imprelio_private.is_trashed(org, 'client', c.id)
+    and (imprelio_private.can_use_accounts(org) or imprelio_private.organization_role(org) = 'site_manager' or exists (
+      select from public.sites s where s.organization_id = org and s.client_id = c.id
+        and not imprelio_private.is_trashed(org, 'site', s.id)
+        and imprelio_private.can_plan_site(org, s.id)
+    ))
+$$;
+revoke all on function imprelio_private.client_labels(uuid) from public, anon, authenticated;
+grant execute on function imprelio_private.client_labels(uuid) to authenticated;
+
+create function public.imprelio_client_options(org uuid)
+returns table (id uuid, name text) language sql stable set search_path = '' as $$
+  select c.id, c.name from imprelio_private.client_labels(org) c
+$$;
+revoke all on function public.imprelio_client_options(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_client_options(uuid) to authenticated;
+
+do $$
+declare
+  entry text;
+  definition text;
+begin
+  foreach entry in array array['public.imprelio_workspace(uuid,text,text,integer,uuid)',
+    'public.imprelio_programme_week(uuid,date,uuid)']
+  loop
+    definition := pg_catalog.pg_get_functiondef(entry::regprocedure);
+    execute replace(definition, 'public.clients', 'imprelio_private.client_labels(org)');
+  end loop;
+end;
+$$;
+$imprelio_m202611180058$;
+  end if;
+
+  if partenza < '202611180059' then
+    raise notice 'Applico %', '202611180059_disponibilita_personale.sql';
+    execute $imprelio_m202611180059$
+create function imprelio_private.check_staff_availability()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  requested tsmultirange;
+  previous tsmultirange;
+  absence record;
+  details jsonb;
+begin
+  perform imprelio_private.lock_live_records(new.organization_id);
+  select range_agg(imprelio_private.vehicle_booking_window(p.value)) into requested
+    from jsonb_array_elements(new.periods) p(value);
+
+  -- Keep unchanged bookings editable when an absence was registered afterwards.
+  if tg_op = 'UPDATE' then
+    if (new.organization_id, new.site_id, new.assignee_id) = (old.organization_id, old.site_id, old.assignee_id) then
+      select range_agg(imprelio_private.vehicle_booking_window(p.value)) into previous
+        from jsonb_array_elements(old.periods) p(value);
+      requested := requested - coalesce(previous, '{}'::tsmultirange);
+    end if;
+  end if;
+  if isempty(requested) then return new; end if;
+
+  with recipients as (
+    select staff.id as person_id, requested as windows
+    from public.operation_records staff
+    where staff.organization_id = new.organization_id and staff.id = new.assignee_id
+      and staff.kind in ('employee', 'worker') and not staff.archived
+    union all
+    select member.person_id, requested * tsmultirange(tsrange(
+      member.start_date::timestamp, (member.end_date + 1)::timestamp, '[)'))
+    from public.crew_memberships member
+    where member.organization_id = new.organization_id and member.crew_id = new.assignee_id
+  )
+  select entry.id, entry.person_id, entry.work_date, entry.kind, entry.start_time, entry.end_time, person.title
+    into absence
+  from recipients recipient
+  join public.operation_records person on person.organization_id = new.organization_id and person.id = recipient.person_id
+    and not person.archived and not imprelio_private.is_trashed(new.organization_id, 'operation', person.id)
+  cross join lateral unnest(recipient.windows) as requested_window(span)
+  join public.attendance_entries entry on entry.organization_id = new.organization_id and entry.person_id = recipient.person_id
+    and entry.work_date between lower(requested_window.span)::date and upper(requested_window.span)::date
+    and entry.kind <> 'work'
+    and requested_window.span && tsrange(entry.work_date + coalesce(entry.start_time, time '00:00'),
+      entry.work_date + coalesce(entry.end_time, time '24:00'), '[)')
+  order by entry.work_date, entry.start_time nulls first, person.title, entry.id
+  limit 1;
+
+  if found then
+    details := jsonb_build_object('person_name', absence.title, 'work_date', absence.work_date,
+      'start_time', to_char(absence.work_date + absence.start_time, 'HH24:MI'),
+      'end_time', to_char(absence.work_date + absence.end_time, 'HH24:MI'));
+    if imprelio_private.can_manage_attendance(new.organization_id) then
+      details := details || jsonb_build_object('absence', jsonb_build_object(
+        'entry_id', absence.id, 'person_id', absence.person_id, 'kind', absence.kind));
+    end if;
+    raise exception 'La persona non è disponibile nelle ore selezionate.' using errcode = 'PZ059', detail = details::text;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function imprelio_private.check_staff_availability() from public, anon, authenticated;
+create trigger staff_availability before insert or update of organization_id, site_id, assignee_id, periods
+  on public.site_staff_assignments for each row execute function imprelio_private.check_staff_availability();
+
+create function public.imprelio_programme_availability(org uuid, week_start date, site_filter uuid default null)
+returns table (assignment_id uuid, work_date date, absent boolean, parallel boolean)
+language sql stable security definer set search_path = '' as $$
+  with roster as materialized (
+    select assignment.id, assignment.site_id, permitted.value as visible, day.value as work_day,
+      case when assignee.kind = 'crew' then member.person_id else assignee.id end as person_id,
+      tsrange(day.value + coalesce((slot.value->>'start_time')::time, time '00:00'),
+        day.value + coalesce((slot.value->>'end_time')::time, time '24:00'), '[)') as span
+    from public.site_staff_assignments assignment
+    join public.operation_records assignee on assignee.organization_id = org and assignee.id = assignment.assignee_id
+      and not assignee.archived
+    cross join lateral (select imprelio_private.can_plan_site(org, assignment.site_id)
+      and (site_filter is null or assignment.site_id = site_filter) as value) permitted
+    cross join lateral jsonb_array_elements(assignment.periods) slot(value)
+    cross join lateral (select week_start + step as value from generate_series(0, 6) step
+      where week_start + step between (slot.value->>'start_date')::date and (slot.value->>'end_date')::date) day
+    left join lateral imprelio_private.crew_members_on(org, assignment.assignee_id, day.value) member
+      on assignee.kind = 'crew'
+    where assignment.organization_id = org and imprelio_private.can_plan(org)
+      and not imprelio_private.is_trashed(org, 'site', assignment.site_id)
+      and not imprelio_private.is_trashed(org, 'operation', assignment.assignee_id)
+  ), flags as (
+    select r.id, r.work_day,
+      exists (select from public.attendance_entries entry
+        where entry.organization_id = org and entry.person_id = r.person_id and entry.work_date = r.work_day and entry.kind <> 'work'
+          and r.span && tsrange(entry.work_date + coalesce(entry.start_time, time '00:00'),
+            entry.work_date + coalesce(entry.end_time, time '24:00'), '[)')) as absent,
+      exists (select from roster other
+        where other.person_id = r.person_id and other.work_day = r.work_day and other.site_id <> r.site_id and other.span && r.span) as parallel
+    from roster r
+    join public.operation_records staff on staff.organization_id = org and staff.id = r.person_id and not staff.archived
+    where r.visible and not imprelio_private.is_trashed(org, 'operation', r.person_id)
+  )
+  select id, work_day, bool_or(absent), bool_or(parallel)
+  from flags where absent or parallel group by id, work_day
+$$;
+
+revoke all on function public.imprelio_programme_availability(uuid, date, uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_programme_availability(uuid, date, uuid) to authenticated;
+$imprelio_m202611180059$;
+  end if;
+
+  if partenza < '202611180060' then
+    raise notice 'Applico %', '202611180060_proposte_presenze.sql';
+    execute $imprelio_m202611180060$
+create table imprelio_private.attendance_reviews (
+  organization_id uuid not null references public.organizations on delete cascade,
+  proposal_id text not null,
+  person_id uuid not null,
+  work_date date not null,
+  site_id uuid not null,
+  decision text not null check (decision in ('confirm', 'dismiss')),
+  replacement jsonb,
+  sources jsonb not null,
+  attendance_id uuid,
+  reviewed_by uuid,
+  reviewed_at timestamptz not null default now(),
+  primary key (organization_id, proposal_id)
+);
+
+create index attendance_reviews_period on imprelio_private.attendance_reviews
+  (organization_id, work_date, person_id);
+alter table imprelio_private.attendance_reviews enable row level security;
+revoke all on imprelio_private.attendance_reviews from public, anon, authenticated;
+
+create table imprelio_private.attendance_changes (
+  id bigint generated always as identity primary key,
+  organization_id uuid not null references public.organizations on delete cascade,
+  attendance_id uuid not null,
+  changed_by uuid,
+  changed_at timestamptz not null default now(),
+  previous_entry jsonb,
+  current_entry jsonb
+);
+create index attendance_changes_entry on imprelio_private.attendance_changes
+  (organization_id, attendance_id, id);
+alter table imprelio_private.attendance_changes enable row level security;
+revoke all on imprelio_private.attendance_changes from public, anon, authenticated;
+
+create function imprelio_private.record_attendance_change()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if old is distinct from new then
+    insert into imprelio_private.attendance_changes
+      (organization_id, attendance_id, changed_by, previous_entry, current_entry)
+    values (coalesce(new.organization_id, old.organization_id), coalesce(new.id, old.id),
+      auth.uid(), to_jsonb(old), to_jsonb(new));
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+create trigger attendance_track_change after insert or update or delete on public.attendance_entries
+  for each row execute function imprelio_private.record_attendance_change();
+
+alter function public.imprelio_attendance_write(uuid,jsonb) set schema imprelio_private;
+revoke all on function imprelio_private.imprelio_attendance_write(uuid,jsonb) from public, anon, authenticated;
+
+create function public.imprelio_attendance_write(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+begin
+  if not imprelio_private.can_manage_attendance(org) then
+    raise exception 'Rettifica riservata alla gestione del personale.' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if payload->'acknowledged_medical_change' is distinct from 'true'::jsonb
+    and exists (
+      select 1 from public.attendance_entries e
+      where e.organization_id = org and e.id = (payload->>'id')::uuid
+        and (e.kind = 'sick' or (payload->>'action' = 'save' and payload->>'kind' = 'sick'))
+    ) then
+    raise exception 'Conferma espressamente la rettifica della malattia.' using errcode = 'PT422';
+  end if;
+  return imprelio_private.imprelio_attendance_write(org, payload - 'acknowledged_medical_change');
+exception when invalid_text_representation then
+  raise exception 'Identificativo della registrazione non valido.' using errcode = '22023';
+end;
+$$;
+revoke all on function public.imprelio_attendance_write(uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_attendance_write(uuid,jsonb) to authenticated;
+
+create function imprelio_private.attendance_hhmm(minutes integer)
+returns text language sql immutable strict set search_path = '' as $$
+  select lpad((minutes / 60)::text, 2, '0') || ':' || lpad((minutes % 60)::text, 2, '0')
+$$;
+
+-- Programma and Cantieri both write site_staff_assignments. Resources never create time candidates.
+create function imprelio_private.attendance_sources(org uuid, first_day date, last_day date,
+  only_person uuid)
+returns table (person_id uuid, work_date date, site_id uuid, starts integer, ends integer,
+  source jsonb, signature text, issue text)
+language sql stable set search_path = '' as $$
+  with scheduled as (
+    select 'programme'::text as kind, assignment.id, assignment.site_id,
+      day.value::date as work_date, assignment.assignee_id,
+      (period.value->>'start_time')::time as begins, (period.value->>'end_time')::time as finishes
+    from public.site_staff_assignments assignment
+    cross join lateral jsonb_array_elements(assignment.periods) period(value)
+    cross join lateral generate_series(
+      greatest(first_day, (period.value->>'start_date')::date)::timestamp,
+      least(last_day, (period.value->>'end_date')::date)::timestamp, interval '1 day') day(value)
+    where assignment.organization_id = org
+      and not imprelio_private.is_trashed(org, 'site', assignment.site_id)
+      and (imprelio_private.can_read_attendance(org) or imprelio_private.can_plan_site(org, assignment.site_id))
+    union all
+    select 'intervention', job.id, job.site_id, job.due_date, assignee.id, job.time, job.end_time
+    from public.interventions job left join lateral unnest(job.assignee_ids) assignee(id) on true
+    where job.organization_id = org and job.due_date between first_day and last_day
+      and job.status in ('scheduled', 'progress', 'done')
+      and not imprelio_private.is_trashed(org, 'site', job.site_id)
+      and (imprelio_private.can_read_attendance(org) or imprelio_private.can_plan_site(org, job.site_id))
+  ), resolved as (
+    select s.*, person.id as person_id, case
+      when s.assignee_id is null or assignee.id is null then 'missing_person'
+      when assignee.kind = 'crew' and member.person_id is null then 'missing_roster'
+      when person.id is null or person.archived or imprelio_private.is_trashed(org, 'operation', person.id) then 'unavailable_person'
+      when s.begins is null or s.finishes is null or s.finishes <= s.begins then 'missing_hours'
+      end as issue
+    from scheduled s
+    left join public.operation_records assignee on assignee.organization_id = org and assignee.id = s.assignee_id
+    left join lateral imprelio_private.crew_members_on(org, s.assignee_id, s.work_date) member
+      on assignee.kind = 'crew'
+    left join public.operation_records person on person.organization_id = org
+      and person.id = case when assignee.kind = 'crew' then member.person_id else assignee.id end
+      and person.kind in ('employee', 'worker')
+    where only_person is null or person.id = only_person
+  )
+  select distinct r.person_id, r.work_date, r.site_id,
+    (extract(epoch from r.begins) / 60)::integer, (extract(epoch from r.finishes) / 60)::integer,
+    jsonb_build_object('kind', r.kind, 'id', r.id, 'site_id', r.site_id),
+    md5(jsonb_build_array(r.kind, r.id, r.site_id, r.work_date, r.person_id, r.begins, r.finishes)::text), r.issue
+  from resolved r
+$$;
+
+create function imprelio_private.attendance_proposals(org uuid, first_day date, last_day date,
+  only_person uuid, local_now timestamp)
+returns table (item jsonb, signatures text[])
+language sql stable set search_path = '' as $$
+  with sources as materialized (
+    select * from imprelio_private.attendance_sources(org, first_day, last_day, only_person)
+  ), timed as materialized (
+    select * from sources where issue is null
+  ), official as materialized (
+    select a.person_id, a.work_date, a.kind, a.site_id,
+      coalesce((extract(epoch from a.start_time) / 60)::integer, 0) as starts,
+      coalesce((extract(epoch from a.end_time) / 60)::integer, 1440) as ends
+    from public.attendance_entries a where a.organization_id = org
+      and a.work_date between first_day and last_day
+      and (only_person is null or a.person_id = only_person)
+  ), reviewed_ranges as materialized (
+    select r.person_id, r.work_date,
+      (extract(epoch from (c.item->>'start_time')::time) / 60)::integer as starts,
+      (extract(epoch from (c.item->>'end_time')::time) / 60)::integer as ends
+    from imprelio_private.attendance_reviews r
+    cross join lateral (select r.sources->'proposal' as item) c
+    where r.organization_id = org and r.work_date between first_day and last_day
+      and (only_person is null or r.person_id = only_person)
+  ), boundaries as (
+    select t.person_id, t.work_date, t.starts as minute from timed t
+    union select t.person_id, t.work_date, t.ends from timed t
+    union select a.person_id, a.work_date, a.starts from official a
+    union select a.person_id, a.work_date, a.ends from official a
+    union select r.person_id, r.work_date, r.starts from reviewed_ranges r
+    union select r.person_id, r.work_date, r.ends from reviewed_ranges r
+  ), segments as (
+    select b.person_id, b.work_date, b.minute as starts,
+      lead(b.minute) over (partition by b.person_id, b.work_date order by b.minute) as ends
+    from boundaries b
+  ), contributions as materialized (
+    select x.person_id, x.work_date, t.site_id, x.starts, x.ends, t.ends as source_end, t.source, t.signature
+    from segments x
+    join timed t on (t.person_id, t.work_date) = (x.person_id, x.work_date)
+      and t.starts <= x.starts and t.ends >= x.ends
+    where not exists (select 1 from imprelio_private.attendance_reviews r
+      where r.organization_id = org and r.person_id = x.person_id and r.work_date = x.work_date
+        and (r.sources->'proposal'->>'site_id')::uuid = t.site_id
+        and (extract(epoch from (r.sources->'proposal'->>'start_time')::time) / 60)::integer <= x.starts
+        and (extract(epoch from (r.sources->'proposal'->>'end_time')::time) / 60)::integer >= x.ends
+        and (r.sources->'signatures') ? t.signature)
+  ), with_competition as (
+    select c.*, min(c.site_id::text) over slot <> max(c.site_id::text) over slot as conflicts
+    from contributions c
+    window slot as (partition by c.person_id, c.work_date, c.starts, c.ends)
+  ), covered as (
+    select x.person_id, x.work_date, x.site_id, x.starts, x.ends,
+      case
+        when not bool_or(x.work_date + make_interval(mins => x.source_end) <= local_now) then 'planned'
+        when a.kind is not null or x.conflicts then 'conflict'
+        else 'pending'
+      end as status,
+      case when a.kind = 'work' then 'confirmed_elsewhere'
+        when a.kind is not null then 'registered_absence'
+        when x.conflicts then 'multiple_sites' end as reason,
+      jsonb_agg(distinct jsonb_build_object('ref', x.source, 'signature', x.signature)) as refs
+    from with_competition x
+    left join lateral (
+      select a.kind, a.site_id from public.attendance_entries a
+      where a.organization_id = org and a.person_id = x.person_id and a.work_date = x.work_date
+        and coalesce((extract(epoch from a.start_time) / 60)::integer, 0) <= x.starts
+        and coalesce((extract(epoch from a.end_time) / 60)::integer, 1440) >= x.ends
+      limit 1
+    ) a on true
+    where x.ends is not null
+      and not (a.kind is not distinct from 'work' and a.site_id is not distinct from x.site_id)
+    group by x.person_id, x.work_date, x.site_id, x.starts, x.ends, x.conflicts, a.kind
+  ), islands as (
+    select c.*, sum(gap) over (
+      partition by person_id, work_date, site_id, status, reason order by starts) as island
+    from (
+      select c.*, case when lag(ends) over
+        (partition by person_id, work_date, site_id, status, reason order by starts) = starts then 0 else 1 end as gap
+      from covered c
+    ) c
+  ), candidates as (
+    select c.person_id, c.work_date, c.site_id, min(c.starts) as starts, max(c.ends) as ends, c.status, c.reason,
+      jsonb_agg(distinct t.value->'ref' order by t.value->'ref') as refs,
+      array_agg(distinct t.value->>'signature' order by t.value->>'signature') as fingerprints
+    from islands c cross join lateral jsonb_array_elements(c.refs) t(value)
+    group by c.person_id, c.work_date, c.site_id, c.status, c.reason, c.island
+    union all
+    select s.person_id, s.work_date, s.site_id, s.starts, s.ends, 'incomplete', s.issue,
+      jsonb_build_array(s.source), array[s.signature]
+    from sources s where s.issue is not null
+  ), identified as (
+    select c.*, md5(jsonb_build_array(org, c.person_id, c.work_date, c.site_id, c.starts, c.ends,
+      c.fingerprints, c.reason)::text) as proposal_id
+    from candidates c
+  ), current_signatures as (
+    select t.person_id, t.work_date, jsonb_agg(t.signature) as signatures
+    from timed t group by t.person_id, t.work_date
+  ), changed as (
+    select r.proposal_id, r.person_id, r.work_date, r.site_id, r.sources
+    from imprelio_private.attendance_reviews r
+    join public.attendance_entries a on a.organization_id = org and a.id = r.attendance_id
+    left join current_signatures s on s.person_id = r.person_id and s.work_date = r.work_date
+    where r.organization_id = org and r.decision = 'confirm' and r.work_date between first_day and last_day
+      and (only_person is null or r.person_id = only_person)
+      and (imprelio_private.can_read_attendance(org) or imprelio_private.can_plan_site(org, r.site_id))
+      and not (coalesce(s.signatures, '[]'::jsonb) @> (r.sources->'signatures'))
+  )
+  select jsonb_build_object('id', p.proposal_id, 'person_id', coalesce(p.person_id::text, ''),
+    'work_date', p.work_date, 'site_id', p.site_id, 'start_time', imprelio_private.attendance_hhmm(p.starts),
+    'end_time', imprelio_private.attendance_hhmm(p.ends), 'status', p.status, 'reason', p.reason, 'sources', p.refs),
+    p.fingerprints
+  from identified p
+  where not exists (select 1 from imprelio_private.attendance_reviews r
+    where r.organization_id = org and r.proposal_id = p.proposal_id)
+  union all
+  select jsonb_build_object('id', md5(c.proposal_id || ':changed'), 'person_id', c.person_id,
+    'work_date', c.work_date, 'site_id', c.site_id, 'start_time', null, 'end_time', null,
+    'status', 'incomplete', 'reason', 'source_changed', 'sources', c.sources->'refs'), array[]::text[]
+  from changed c
+$$;
+
+create function public.imprelio_attendance_proposals(org uuid, date_from date, date_to date,
+  person uuid default null, site uuid default null, chosen_day date default null, after_id text default null)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  result jsonb;
+  local_now timestamp := statement_timestamp() at time zone 'Europe/Rome';
+  cursor_day date;
+  cursor_id text := after_id;
+begin
+  if not (imprelio_private.can_read_attendance(org)
+    or (site is not null and imprelio_private.can_plan_site(org, site))) then
+    raise exception 'Presenze non accessibili.' using errcode = '42501';
+  end if;
+  if date_from is null or date_to is null or date_to - date_from not between 0 and 30
+    or (chosen_day is not null and chosen_day not between date_from and date_to)
+    or (after_id is not null and after_id !~ '^([0-9]{4}-[0-9]{2}-[0-9]{2}~)?[0-9a-f]{32}$') then
+    raise exception 'Periodo non valido.' using errcode = '22023';
+  end if;
+  if strpos(after_id, '~') > 0 then
+    cursor_day := split_part(after_id, '~', 1)::date;
+    cursor_id := split_part(after_id, '~', 2);
+    if cursor_day not between date_from and date_to or (chosen_day is not null and cursor_day <> chosen_day) then
+      raise exception 'Pagina non disponibile per il periodo selezionato.' using errcode = '22023';
+    end if;
+  end if;
+  with proposals as materialized (
+    select distinct p.item from imprelio_private.attendance_proposals(org,
+      case when after_id is not null then coalesce(chosen_day, cursor_day, date_from) else date_from end,
+      case when after_id is not null then coalesce(chosen_day, date_to) else date_to end, person, local_now) p
+    where site is null or (p.item->>'site_id')::uuid = site
+  ), current_page as (
+    select item, item->>'work_date' as work_day, item->>'id' as id from proposals
+    where (chosen_day is null or item->>'work_date' = chosen_day::text)
+      and (cursor_id is null or
+        (cursor_day is null and item->>'id' > cursor_id) or
+        (cursor_day is not null and (item->>'work_date', item->>'id') > (cursor_day::text, cursor_id)))
+    order by work_day, id limit 501
+  ), page_data as (
+    select item, work_day || '~' || id as cursor, row_number() over (order by work_day, id) as position from current_page
+  ), day_counts as (
+    select item->>'work_date' as work_day, jsonb_build_object(
+      'planned', count(*) filter (where item->>'status' = 'planned'),
+      'pending', count(*) filter (where item->>'status' = 'pending'),
+      'issue', count(*) filter (where item->>'status' in ('conflict', 'incomplete'))) as counts
+    from proposals where after_id is null group by item->>'work_date'
+  )
+  select jsonb_build_object('proposals', coalesce(jsonb_agg(item order by position) filter (where position <= 500), '[]'::jsonb),
+    'next', case when count(*) > 500 then max(cursor) filter (where position = 500) end,
+    'counts', coalesce((select jsonb_object_agg(d.work_day, d.counts) from day_counts d), '{}'::jsonb),
+    'confirmedMinutes', case when after_id is null then coalesce((select sum(extract(epoch from (a.end_time - a.start_time)) / 60)
+      from public.attendance_entries a where a.organization_id = org and a.kind = 'work'
+        and a.work_date between date_from and date_to
+        and (person is null or a.person_id = person) and (site is null or a.site_id = site)), 0) end)
+  into result from page_data;
+  return result;
+exception when invalid_datetime_format or datetime_field_overflow then
+  raise exception 'Data della pagina non valida.' using errcode = '22023';
+end;
+$$;
+
+create function public.imprelio_review_attendance_proposals(org uuid, decision text, items jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  proposal jsonb;
+  request_item jsonb;
+  replacement jsonb;
+  saved jsonb;
+  previous imprelio_private.attendance_reviews%rowtype;
+  source_signatures text[];
+  unique_ids text[] := array[]::text[];
+  entries jsonb := '[]'::jsonb;
+  target text;
+  day date;
+  person uuid;
+  local_now timestamp := statement_timestamp() at time zone 'Europe/Rome';
+  starts text;
+  ends text;
+  site uuid;
+begin
+  if not imprelio_private.can_manage_attendance(org) then
+    raise exception 'Conferma riservata alla gestione del personale.' using errcode = '42501';
+  end if;
+  if decision is null or decision not in ('confirm', 'dismiss') or jsonb_typeof(items) is distinct from 'array' then
+    raise exception 'Richiesta non valida.' using errcode = '22023';
+  end if;
+  if jsonb_array_length(items) not between 1 and 400 or octet_length(items::text) > 160000 then
+    raise exception 'Numero di fasce non valido.' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  -- Resolve one snapshot per requested day. Earlier confirmations in this same
+  -- batch may split later rows; validate the selection before making any change.
+  with targets as (
+    select (i.value->>'work_date')::date as work_day,
+      case when count(distinct i.value->>'person_id') = 1 then min(i.value->>'person_id')::uuid end as person_id
+    from jsonb_array_elements(items) i(value) group by (i.value->>'work_date')::date
+  ), candidates as (
+    select p.item, p.signatures
+    from targets t cross join lateral imprelio_private.attendance_proposals(
+      org, t.work_day, t.work_day, t.person_id, local_now) p
+  )
+  select coalesce(jsonb_object_agg(c.item->>'id', jsonb_build_object('item', c.item, 'signatures', c.signatures)), '{}'::jsonb)
+  into saved from candidates c
+  where (c.item->>'id') in (select i.value->>'id' from jsonb_array_elements(items) i(value));
+
+  for request_item in select value from jsonb_array_elements(items) loop
+    target := request_item->>'id';
+    day := (request_item->>'work_date')::date;
+    person := (request_item->>'person_id')::uuid;
+    replacement := nullif(request_item->'replacement', 'null'::jsonb);
+    if target is null or target !~ '^[0-9a-f]{32}$' or target = any(unique_ids) or day is null or person is null
+      or (replacement is not null and (decision = 'dismiss' or jsonb_typeof(replacement) <> 'object')) then
+      raise exception 'Fascia selezionata non valida.' using errcode = '22023';
+    end if;
+    unique_ids := array_append(unique_ids, target);
+    select * into previous from imprelio_private.attendance_reviews r
+      where r.organization_id = org and r.proposal_id = target;
+    if found then
+      if previous.decision <> decision or previous.replacement is distinct from replacement
+        or previous.person_id <> person or previous.work_date <> day then
+        raise exception 'Fascia già verificata. Aggiorna il calendario.' using errcode = 'PT409';
+      end if;
+      if previous.attendance_id is not null then
+        entries := entries || coalesce((select jsonb_agg(to_jsonb(a) - 'organization_id')
+          from public.attendance_entries a where a.organization_id = org and a.id = previous.attendance_id), '[]'::jsonb);
+      end if;
+      continue;
+    end if;
+    proposal := saved->target->'item';
+    if proposal is null or proposal->>'person_id' <> person::text or proposal->>'work_date' <> day::text
+      or proposal->>'status' not in ('pending', 'conflict') then
+      raise exception 'Le fasce selezionate sono cambiate. Aggiorna il calendario.' using errcode = 'PT409';
+    end if;
+    if decision = 'confirm' and proposal->>'status' = 'conflict' and replacement is null then
+      raise exception 'Risolvi il conflitto prima di confermare.' using errcode = 'PT409';
+    end if;
+    select array_agg(x.value) into source_signatures from jsonb_array_elements_text(saved->target->'signatures') x(value);
+    site := coalesce((replacement->>'site_id')::uuid, (proposal->>'site_id')::uuid);
+    starts := coalesce(replacement->>'start_time', proposal->>'start_time');
+    ends := coalesce(replacement->>'end_time', proposal->>'end_time');
+    if decision = 'confirm' then
+      if day + ends::time > local_now then
+        raise exception 'La fascia deve essere terminata.' using errcode = 'PT409';
+      end if;
+      with entry as (
+        select public.imprelio_attendance_write(org, jsonb_build_object(
+          'action', 'save', 'id', gen_random_uuid(), 'person_id', person, 'work_date', day,
+          'kind', 'work', 'start_time', starts, 'end_time', ends, 'workplace', 'site', 'site_id', site)) - 'organization_id' as value
+      ) select entries || entry.value into entries from entry;
+    end if;
+    insert into imprelio_private.attendance_reviews
+      (organization_id, proposal_id, person_id, work_date, site_id, decision, replacement, sources, attendance_id, reviewed_by)
+    values (org, target, person, day, site, decision, replacement,
+      jsonb_build_object('refs', proposal->'sources', 'signatures', source_signatures, 'proposal', proposal),
+      case when decision = 'confirm' then (entries->-1->>'id')::uuid end, auth.uid());
+  end loop;
+  return entries;
+exception when invalid_text_representation or invalid_datetime_format or datetime_field_overflow then
+  raise exception 'Data, orario o identificativo non valido.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function imprelio_private.record_attendance_change(),
+  imprelio_private.attendance_hhmm(integer),
+  imprelio_private.attendance_sources(uuid,date,date,uuid),
+  imprelio_private.attendance_proposals(uuid,date,date,uuid,timestamp)
+  from public, anon, authenticated;
+revoke all on function public.imprelio_attendance_proposals(uuid,date,date,uuid,uuid,date,text),
+  public.imprelio_review_attendance_proposals(uuid,text,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_attendance_proposals(uuid,date,date,uuid,uuid,date,text),
+  public.imprelio_review_attendance_proposals(uuid,text,jsonb) to authenticated;
+$imprelio_m202611180060$;
+  end if;
+
+  if partenza < '202611180061' then
+    raise notice 'Applico %', '202611180061_consuntivo_cantieri.sql';
+    execute $imprelio_m202611180061$
+create table imprelio_private.site_period_budgets (
+  organization_id uuid not null,
+  site_id uuid not null,
+  date_from date not null,
+  date_to date not null,
+  revenue_cents bigint not null check (revenue_cents between 0 and 999999999999),
+  cost_cents bigint not null check (cost_cents between 0 and 999999999999),
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, site_id, date_from, date_to),
+  foreign key (organization_id, site_id) references public.sites (organization_id, id) on delete cascade,
+  check (date_from <= date_to)
+);
+
+create table imprelio_private.person_hourly_costs (
+  organization_id uuid not null,
+  person_id uuid not null,
+  effective_from date not null,
+  hourly_cents bigint not null check (hourly_cents between 0 and 999999999),
+  updated_at timestamptz not null default now(),
+  primary key (organization_id, person_id, effective_from),
+  foreign key (organization_id, person_id) references public.operation_records (organization_id, id) on delete cascade
+);
+
+create table imprelio_private.site_cost_changes (
+  id bigint generated always as identity primary key,
+  organization_id uuid not null references public.organizations on delete cascade,
+  source text not null,
+  prior jsonb,
+  saved jsonb,
+  actor uuid,
+  changed_at timestamptz not null default now()
+);
+
+alter table imprelio_private.site_period_budgets enable row level security;
+alter table imprelio_private.person_hourly_costs enable row level security;
+alter table imprelio_private.site_cost_changes enable row level security;
+revoke all on imprelio_private.site_period_budgets, imprelio_private.person_hourly_costs,
+  imprelio_private.site_cost_changes from public, anon, authenticated;
+
+create function imprelio_private.can_manage_site_costs(org uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce(imprelio_private.organization_role(org) in ('admin','accounting'), false)
+$$;
+
+create function imprelio_private.record_site_cost_change()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if old is distinct from new and exists (
+    select from public.organizations o where o.id = coalesce(new.organization_id, old.organization_id)
+  ) then
+    insert into imprelio_private.site_cost_changes (organization_id, source, prior, saved, actor)
+    values (coalesce(new.organization_id, old.organization_id), tg_table_name, to_jsonb(old), to_jsonb(new), auth.uid());
+  end if;
+  return coalesce(new, old);
+end;
+$$;
+
+create trigger site_period_budgets_history after insert or update or delete on imprelio_private.site_period_budgets
+  for each row execute function imprelio_private.record_site_cost_change();
+create trigger person_hourly_costs_history after insert or update or delete on imprelio_private.person_hourly_costs
+  for each row execute function imprelio_private.record_site_cost_change();
+
+create function public.imprelio_site_cost_report(org uuid, target_site uuid, start_date date, end_date date)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  result jsonb;
+begin
+  if not imprelio_private.can_manage_site_costs(org) then
+    raise exception 'Consuntivo non accessibile.' using errcode = '42501';
+  end if;
+  if start_date is null or end_date is null or end_date < start_date then
+    raise exception 'Controlla le date del periodo.' using errcode = '22023';
+  end if;
+  if not exists (select from public.sites s where s.organization_id = org and s.id = target_site
+    and not imprelio_private.is_trashed(org, 'site', target_site)) then
+    raise exception 'Cantiere non disponibile.' using errcode = 'P0002';
+  end if;
+
+  with invoices as (
+    select coalesce(sum(r.net) filter (where r.direction = 'outgoing'), 0)::text as revenue_cents,
+      coalesce(sum(r.net) filter (where r.direction = 'incoming'), 0)::text as expenses_cents,
+      count(*) filter (where r.direction = 'outgoing' and r.net is not null) as revenue_count,
+      count(*) filter (where r.direction = 'incoming' and r.net is not null) as expenses_count,
+      count(*) filter (where r.incomplete) as incomplete_count
+    from imprelio_private.report_invoices(org, start_date, end_date, target_site, current_date, 'issued') r
+  ), budget as (
+    select b.revenue_cents::text, b.cost_cents::text from imprelio_private.site_period_budgets b
+    where (b.organization_id, b.site_id, b.date_from, b.date_to) = (org, target_site, start_date, end_date)
+  ), days as (
+    select a.person_id, a.work_date, sum(extract(epoch from (a.end_time - a.start_time)) / 60)::bigint as minutes
+    from public.attendance_entries a where a.organization_id = org and a.site_id = target_site
+      and a.kind = 'work' and a.workplace = 'site' and a.work_date between start_date and end_date
+      and a.work_date + a.end_time <= (statement_timestamp() at time zone 'Europe/Rome')
+    group by a.person_id, a.work_date
+  ), labor as (
+    select d.person_id, sum(d.minutes)::bigint as minutes,
+      coalesce(sum(d.minutes) filter (where cost.hourly_cents is null), 0)::bigint as unpriced_minutes,
+      coalesce(sum(round(d.minutes::numeric * cost.hourly_cents / 60)), 0)::text as cost_cents
+    from days d
+    left join lateral (
+      select c.hourly_cents from imprelio_private.person_hourly_costs c
+      where c.organization_id = org and c.person_id = d.person_id and c.effective_from <= d.work_date
+      order by c.effective_from desc limit 1
+    ) cost on true
+    group by d.person_id
+  ), people as (
+    select l.*, r.title as name, coalesce((
+      select jsonb_agg(jsonb_build_object('effective_from', c.effective_from, 'hourly_cents', c.hourly_cents::text)
+        order by c.effective_from desc)
+      from imprelio_private.person_hourly_costs c
+      where c.organization_id = org and c.person_id = l.person_id
+    ), '[]'::jsonb) as rates
+    from labor l join public.operation_records r on r.organization_id = org and r.id = l.person_id
+  )
+  select jsonb_build_object('invoices', (select to_jsonb(i) from invoices i), 'budget', (select to_jsonb(b) from budget b),
+    'people', coalesce((select jsonb_agg(to_jsonb(p) order by p.name, p.person_id) from people p), '[]'::jsonb)) into result;
+  return result;
+end;
+$$;
+
+create function public.imprelio_write_site_cost(org uuid, payload jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  site uuid;
+  person uuid;
+  first_day date;
+  last_day date;
+  revenue bigint;
+  cost bigint;
+begin
+  if not imprelio_private.can_manage_site_costs(org) then
+    raise exception 'Consuntivo non accessibile.' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 1024 then
+    raise exception 'Dati non validi.' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if operation = 'budget' then
+    site := (payload->>'site_id')::uuid;
+    first_day := imprelio_private.report_iso_date(payload->>'date_from');
+    last_day := imprelio_private.report_iso_date(payload->>'date_to');
+    revenue := (payload->>'revenue_cents')::bigint;
+    cost := (payload->>'cost_cents')::bigint;
+    if first_day is null or last_day is null or last_day < first_day
+      or revenue is null or revenue not between 0 and 999999999999
+      or cost is null or cost not between 0 and 999999999999 then
+      raise exception 'Controlla date e importi.' using errcode = '22023';
+    end if;
+    if not exists (select from public.sites s where s.organization_id = org and s.id = site
+      and not imprelio_private.is_trashed(org, 'site', site)) then
+      raise exception 'Cantiere non disponibile.' using errcode = 'P0002';
+    end if;
+    insert into imprelio_private.site_period_budgets as existing
+      (organization_id, site_id, date_from, date_to, revenue_cents, cost_cents)
+    values (org, site, first_day, last_day, revenue, cost)
+    on conflict (organization_id, site_id, date_from, date_to)
+    do update set revenue_cents = excluded.revenue_cents, cost_cents = excluded.cost_cents, updated_at = clock_timestamp()
+    where (existing.revenue_cents, existing.cost_cents) is distinct from (excluded.revenue_cents, excluded.cost_cents);
+  elsif operation in ('rate', 'remove_rate') then
+    person := (payload->>'person_id')::uuid;
+    first_day := imprelio_private.report_iso_date(payload->>'effective_from');
+    cost := (payload->>'hourly_cents')::bigint;
+    if first_day is null or (operation = 'rate' and (cost is null or cost not between 0 and 999999999)) then
+      raise exception 'Controlla data e tariffa.' using errcode = '22023';
+    end if;
+    if not exists (select from public.operation_records r where r.organization_id = org and r.id = person
+      and r.kind in ('employee','worker')) then
+      raise exception 'Persona non disponibile.' using errcode = 'P0002';
+    end if;
+    if operation = 'remove_rate' then
+      delete from imprelio_private.person_hourly_costs as existing
+      where (existing.organization_id, existing.person_id, existing.effective_from) = (org, person, first_day);
+    else
+      insert into imprelio_private.person_hourly_costs as existing (organization_id, person_id, effective_from, hourly_cents)
+      values (org, person, first_day, cost)
+      on conflict (organization_id, person_id, effective_from)
+      do update set hourly_cents = excluded.hourly_cents, updated_at = clock_timestamp()
+      where existing.hourly_cents <> excluded.hourly_cents;
+    end if;
+  else
+    raise exception 'Operazione non valida.' using errcode = '22023';
+  end if;
+exception when invalid_text_representation or numeric_value_out_of_range then
+  raise exception 'Dati non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function imprelio_private.can_manage_site_costs(uuid),
+  imprelio_private.record_site_cost_change(), public.imprelio_site_cost_report(uuid,uuid,date,date),
+  public.imprelio_write_site_cost(uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_site_cost_report(uuid,uuid,date,date),
+  public.imprelio_write_site_cost(uuid,jsonb) to authenticated;
+$imprelio_m202611180061$;
+  end if;
+
+  if partenza < '202611180062' then
+    raise notice 'Applico %', '202611180062_backup_ripristino.sql';
+    execute $imprelio_m202611180062$
+create function public.imprelio_restore_backup(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  dataset text;
+  entry jsonb;
+  result jsonb := '{}';
+  target uuid;
+  linked uuid;
+  written uuid;
+  selected uuid[];
+  name_key text;
+  processed_ids uuid[];
+  client_ids uuid[] := '{}';
+  client_names text[] := '{}';
+  site_ids uuid[] := '{}';
+  ready integer;
+  duplicates integer;
+  blocked integer;
+  apply_restore boolean;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Il ripristino è riservato agli amministratori' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 2500000
+    or ((payload->>'source_org')::uuid) is distinct from org
+    or coalesce(payload->>'operation', '') not in ('preview', 'restore') then
+    raise exception 'Backup incompatibile con questa azienda' using errcode = '22023';
+  end if;
+  apply_restore := payload->>'operation' = 'restore';
+  if apply_restore then perform imprelio_private.lock_live_records(org); end if;
+
+  foreach dataset in array array['clients', 'sites', 'interventions'] loop
+    if jsonb_typeof(payload->dataset) is distinct from 'array' or jsonb_array_length(payload->dataset) > 1000 then
+      raise exception 'Dati del ripristino non validi' using errcode = '22023';
+    end if;
+    ready := 0;
+    duplicates := 0;
+    blocked := 0;
+    processed_ids := '{}';
+    for entry in select value from jsonb_array_elements(payload->dataset) loop
+      target := (entry->>'id')::uuid;
+      if target is null or target = any(processed_ids) then
+        raise exception 'Identificativi del ripristino non validi' using errcode = '22023';
+      end if;
+      processed_ids := array_append(processed_ids, target);
+
+      if dataset = 'clients' then
+        if exists (select 1 from public.clients c where c.organization_id = org and c.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        name_key := lower(btrim(entry->>'name'));
+        if name_key = any(client_names) or exists (select 1 from public.clients c where c.organization_id = org and lower(c.name) = name_key) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.clients (id, organization_id, name, contact_name, email, phone, address, notes)
+          values (target, org, btrim(entry->>'name'), coalesce(entry->>'contact_name', ''), lower(coalesce(entry->>'email', '')),
+            coalesce(entry->>'phone', ''), coalesce(entry->>'address', ''), coalesce(entry->>'notes', ''))
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        client_names := array_append(client_names, name_key);
+        client_ids := array_append(client_ids, target);
+      elsif dataset = 'sites' then
+        if exists (select 1 from public.sites s where s.organization_id = org and s.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'client_id')::uuid;
+        if linked is null or imprelio_private.is_trashed(org, 'client', linked)
+          or (not (linked = any(client_ids)) and not exists (select 1 from public.clients c where c.organization_id = org and c.id = linked)) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.sites (id, organization_id, client_id, name, city, address, manager, status, region_code)
+          values (target, org, linked, btrim(entry->>'name'), btrim(entry->>'city'), coalesce(entry->>'address', ''),
+            coalesce(entry->>'manager', ''), entry->>'status', entry->>'region_code')
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        site_ids := array_append(site_ids, target);
+      else
+        if exists (select 1 from public.interventions j where j.organization_id = org and j.id = target)
+          or imprelio_private.is_trashed(org, 'intervention', target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'site_id')::uuid;
+        select coalesce(array_agg(distinct value::uuid), '{}'::uuid[])
+          into selected from jsonb_array_elements_text(coalesce(entry->'assignee_ids', '[]'::jsonb));
+        if linked is null or imprelio_private.is_trashed(org, 'site', linked)
+          or (not (linked = any(site_ids)) and not exists (select 1 from public.sites s where s.organization_id = org and s.id = linked))
+          or exists (select 1 from unnest(selected) p(id) where not exists (
+            select 1 from public.operation_records r where r.organization_id = org and r.id = p.id
+              and r.kind in ('crew', 'employee', 'worker') and not imprelio_private.is_trashed(org, 'operation', r.id)
+          )) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time, assignee_ids)
+          values (target, org, linked, entry->>'kind', coalesce(entry->>'zone', ''), (entry->>'due_date')::date,
+            (entry->>'time')::time, coalesce(entry->>'notes', ''), entry->>'status', (entry->>'end_time')::time, selected)
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+      end if;
+      ready := ready + 1;
+    end loop;
+    result := result || jsonb_build_object(dataset, jsonb_build_object('ready', ready, 'duplicates', duplicates, 'blocked', blocked));
+  end loop;
+  return result;
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or check_violation or not_null_violation then
+    raise exception 'Controlla i dati del ripristino' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_restore_backup(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_restore_backup(uuid, jsonb) to authenticated;
+$imprelio_m202611180062$;
+  end if;
+
+  if partenza < '202611180063' then
+    raise notice 'Applico %', '202611180063_cronologia_modifiche.sql';
+    execute $imprelio_m202611180063$
+create table public.workspace_change_events (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations on delete cascade,
+  occurred_at timestamptz not null default clock_timestamp(),
+  actor_id uuid,
+  actor_label text,
+  category text not null check (category in ('assignments', 'pricing', 'documents', 'directory')),
+  entity text not null,
+  record_id uuid not null,
+  record_label text not null,
+  action text not null check (action in ('insert', 'update', 'delete', 'trash', 'restore')),
+  before_values jsonb not null,
+  after_values jsonb not null
+);
+
+create index workspace_change_events_recent on public.workspace_change_events (organization_id, occurred_at desc, id desc);
+create index workspace_change_events_category on public.workspace_change_events (organization_id, category, occurred_at desc, id desc);
+alter table public.workspace_change_events enable row level security;
+revoke all on public.workspace_change_events from public, anon, authenticated;
+grant select on public.workspace_change_events to authenticated;
+create policy workspace_change_events_admin_read on public.workspace_change_events for select to authenticated
+  using (imprelio_private.has_access(organization_id, true));
+
+create function imprelio_private.workspace_audit_fields(row_data jsonb, keys text[])
+returns jsonb language sql immutable set search_path = '' as $$
+  select coalesce(jsonb_object_agg(value.key, value.value), '{}'::jsonb)
+    from jsonb_each(row_data) value where value.key = any(keys)
+$$;
+
+create function imprelio_private.workspace_audit_amounts(lines jsonb, price_key text)
+returns jsonb language sql immutable set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+    'quantity', case when line.value->>'quantity' ~ '^[0-9]{1,12}([.][0-9]{1,3})?$' then line.value->>'quantity' end,
+    'price', case when line.value->>price_key ~ '^[0-9]{1,12}([.][0-9]{1,3})?$' then line.value->>price_key end
+  )) order by line.ordinality), '[]'::jsonb) from jsonb_array_elements(lines) with ordinality line(value, ordinality)
+$$;
+
+create function imprelio_private.audit_workspace_change()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  previous jsonb := case when tg_op <> 'INSERT' then to_jsonb(old) else '{}'::jsonb end;
+  current_row jsonb := case when tg_op <> 'DELETE' then to_jsonb(new) else '{}'::jsonb end;
+  record_data jsonb := case when tg_op = 'DELETE' then previous else current_row end;
+  organization uuid := (record_data->>'organization_id')::uuid;
+  actor uuid := (select auth.uid());
+  author text;
+  entity_name text := tg_table_name;
+  event_category text := tg_argv[0];
+  event_action text := lower(tg_op);
+  keys text[] := string_to_array(tg_argv[1], ',');
+  old_values jsonb;
+  new_values jsonb;
+  changes_old jsonb;
+  changes_new jsonb;
+  label text;
+  nested_keys text[];
+begin
+  if not exists (select from public.organizations where id = organization) then return null; end if;
+
+  if tg_table_name = 'trashed_records' then
+    entity_name := record_data->>'entity';
+    case entity_name
+      when 'operation' then
+        event_category := case record_data#>>'{snapshot,kind}'
+          when 'invoice' then 'documents' when 'order' then 'documents' when 'ddt' then 'documents'
+          when 'estimate' then 'documents' else 'directory' end;
+      when 'site' then event_category := 'directory';
+      when 'client' then event_category := 'directory';
+      when 'estimate_pdf' then event_category := 'documents';
+      when 'document_import' then event_category := 'documents';
+      else return null; -- Restored quotes and interventions also pass through their own table triggers.
+    end case;
+    event_action := case when tg_op = 'DELETE' then 'restore' else 'trash' end;
+    old_values := jsonb_build_object('trashed', tg_op = 'DELETE');
+    new_values := jsonb_build_object('trashed', tg_op <> 'DELETE');
+    record_data := record_data->'snapshot' || jsonb_build_object('id', record_data->'id');
+  else
+    if tg_table_name in ('document_imports', 'estimate_pdf_files') then
+      -- Upload reservations are temporary. Only finalized files belong in the register.
+      if previous->>'uploaded_at' is null and current_row->>'uploaded_at' is null then return null; end if;
+      if tg_op = 'UPDATE' and previous->>'uploaded_at' is null then
+        event_action := 'insert';
+        previous := '{}'::jsonb;
+      end if;
+    end if;
+    old_values := imprelio_private.workspace_audit_fields(previous, keys);
+    new_values := imprelio_private.workspace_audit_fields(current_row, keys);
+
+    if tg_table_name = 'operation_records' then
+      entity_name := record_data->>'kind';
+      event_category := case when entity_name in ('invoice', 'order', 'ddt', 'estimate') then 'documents' else 'directory' end;
+      case entity_name
+        when 'employee' then nested_keys := array['code', 'role', 'phone', 'email'];
+        when 'worker' then nested_keys := array['code', 'qualification', 'phone', 'email'];
+        when 'crew' then nested_keys := array['team_type', 'company', 'specialty', 'contact', 'headcount', 'phone', 'email'];
+        when 'article' then nested_keys := array['code', 'category', 'unit', 'stock_min', 'location', 'plate', 'serial_number', 'vehicle_category'];
+        when 'invoice' then nested_keys := array['direction', 'party', 'due_date', 'paid_date', 'vat'];
+        when 'order' then nested_keys := array['supplier', 'expected_date', 'destination', 'vat'];
+        when 'ddt' then nested_keys := array['recipient', 'direction', 'sender', 'destination', 'carrier', 'packages'];
+        when 'estimate' then nested_keys := array['revision'];
+        else return null;
+      end case;
+      old_values := old_values || imprelio_private.workspace_audit_fields(previous->'fields', nested_keys);
+      new_values := new_values || imprelio_private.workspace_audit_fields(current_row->'fields', nested_keys);
+    end if;
+    if entity_name in ('invoice', 'order', 'ddt', 'estimate', 'estimate_quotes') then
+      if previous ? 'lines' then
+        old_values := old_values || jsonb_build_object('amounts', imprelio_private.workspace_audit_amounts(previous->'lines',
+          case when entity_name = 'estimate_quotes' then 'price' else 'unit_price' end));
+      end if;
+      if current_row ? 'lines' then
+        new_values := new_values || jsonb_build_object('amounts', imprelio_private.workspace_audit_amounts(current_row->'lines',
+          case when entity_name = 'estimate_quotes' then 'price' else 'unit_price' end));
+      end if;
+    end if;
+  end if;
+
+  if old_values = new_values then return null; end if;
+  select coalesce(jsonb_object_agg(field.key, field.value), '{}'::jsonb) into changes_old
+    from jsonb_each(old_values) field where field.value is distinct from new_values->field.key;
+  select coalesce(jsonb_object_agg(field.key, field.value), '{}'::jsonb) into changes_new
+    from jsonb_each(new_values) field where field.value is distinct from old_values->field.key;
+  select coalesce(nullif(member.profile_alias, ''), member.email) into author
+    from public.organization_members member where member.organization_id = organization and member.user_id = actor;
+  label := coalesce(record_data->>'title', record_data->>'label', record_data->>'name', record_data->>'file_name',
+    case when entity_name = 'interventions' then nullif(record_data->>'zone', '') end);
+  if label is null and event_category = 'assignments' then
+    select title into label from public.operation_records where organization_id = organization
+      and id = coalesce(record_data->>'assignee_id', record_data->>'person_id', record_data->>'vehicle_id')::uuid;
+  end if;
+  insert into public.workspace_change_events (organization_id, actor_id, actor_label, category, entity, record_id,
+    record_label, action, before_values, after_values)
+  values (organization, actor, author, event_category, entity_name, (record_data->>'id')::uuid, coalesce(label, ''), event_action, changes_old, changes_new);
+  return null;
+end;
+$$;
+
+revoke all on function imprelio_private.workspace_audit_fields(jsonb, text[]), imprelio_private.workspace_audit_amounts(jsonb, text),
+  imprelio_private.audit_workspace_change() from public, anon, authenticated;
+
+create trigger workspace_audit after insert or update or delete on public.site_staff_assignments
+  for each row execute function imprelio_private.audit_workspace_change('assignments', 'site_id,assignee_id,periods');
+create trigger workspace_audit after insert or update or delete on public.crew_memberships
+  for each row execute function imprelio_private.audit_workspace_change('assignments', 'crew_id,person_id,start_date,end_date');
+create trigger workspace_audit after insert or update or delete on public.programme_equipment_assignments
+  for each row execute function imprelio_private.audit_workspace_change('assignments', 'site_id,assignee_id,article_id,work_date,start_time,end_time,time_slots,quantity');
+create trigger workspace_audit after insert or update or delete on public.vehicle_assignments
+  for each row execute function imprelio_private.audit_workspace_change('assignments', 'site_id,assignee_id,vehicle_id,periods');
+create trigger workspace_audit after insert or update or delete on public.interventions
+  for each row execute function imprelio_private.audit_workspace_change('assignments', 'site_id,kind,zone,due_date,time,end_time,status,assignee_ids');
+create trigger workspace_audit after insert or update or delete on public.estimate_rates
+  for each row execute function imprelio_private.audit_workspace_change('pricing', 'label,code,phrase,unit,kind,months,price');
+create trigger workspace_audit after insert or update or delete on public.estimate_quotes
+  for each row execute function imprelio_private.audit_workspace_change('documents', 'site_id,title,source_name');
+create trigger workspace_audit after insert or update or delete on public.estimate_pdf_files
+  for each row execute function imprelio_private.audit_workspace_change('documents', 'site_id,file_name,size_bytes,uploaded_at');
+create trigger workspace_audit after insert or update or delete on public.document_imports
+  for each row execute function imprelio_private.audit_workspace_change('documents', 'site_id,kind,file_name,mime_type,size_bytes,uploaded_at');
+create trigger workspace_audit after insert or update or delete on public.clients
+  for each row execute function imprelio_private.audit_workspace_change('directory', 'name,contact_name,email,phone,address');
+create trigger workspace_audit after insert or update or delete on public.sites
+  for each row execute function imprelio_private.audit_workspace_change('directory', 'name,address,city,manager,status,client_id,region_code');
+create trigger workspace_audit after insert or update or delete on public.operation_records
+  for each row execute function imprelio_private.audit_workspace_change('directory', 'site_id,title,status,record_date,archived');
+create trigger workspace_audit after insert or delete on imprelio_private.trashed_records
+  for each row execute function imprelio_private.audit_workspace_change('directory', '');
+$imprelio_m202611180063$;
+  end if;
+
+  if partenza < '202611180064' then
+    raise notice 'Applico %', '202611180064_attrezzature_multiple_programma.sql';
+    execute $imprelio_m202611180064$
+create function public.imprelio_programme_write_v5(org uuid, payload jsonb)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  items jsonb := payload->'equipment_items';
+  item jsonb;
+  first_saved jsonb;
+  schedule jsonb;
+  saved jsonb;
+begin
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 1048576
+    or payload - array['action', 'entries', 'equipment_items', 'vehicle'] <> '{}'::jsonb
+    or jsonb_typeof(items) is distinct from 'array' then
+    raise exception 'Controlla i dati delle attrezzature.' using errcode = '22023';
+  end if;
+  if jsonb_array_length(items) not between 1 and 20 then
+    raise exception 'Inserisci da 1 a 20 attrezzature per salvataggio.' using errcode = '22023';
+  end if;
+
+  for item in select value from jsonb_array_elements(items) loop
+    if jsonb_typeof(item) is distinct from 'object' or item - array['id','assignee_id','article_id','quantity'] <> '{}'::jsonb
+      or jsonb_typeof(item->'id') is distinct from 'string' or jsonb_typeof(item->'assignee_id') is distinct from 'string'
+      or jsonb_typeof(item->'article_id') is distinct from 'string' or jsonb_typeof(item->'quantity') is distinct from 'string' then
+      raise exception 'Controlla attrezzatura, quantità e destinatario.' using errcode = '22023';
+    end if;
+  end loop;
+  if exists (
+    select from jsonb_array_elements(items) i(value) group by (i.value->>'id')::uuid having count(*) > 1
+  ) or exists (
+    select from jsonb_array_elements(items) i(value)
+      group by (i.value->>'assignee_id')::uuid, (i.value->>'article_id')::uuid having count(*) > 1
+  ) then
+    raise exception 'Per la stessa persona o squadra somma le quantità in una sola riga per attrezzatura.' using errcode = '22023';
+  end if;
+
+  -- The existing bundle acquires the company lock, checks permissions, writes the
+  -- staff only once and validates the optional vehicle and first equipment item.
+  first_saved := public.imprelio_programme_write_v4(org,
+    (payload - 'equipment_items') || jsonb_build_object('equipment', items->0));
+  schedule := jsonb_build_object('action', 'equipment_save',
+    'site_id', first_saved #> '{equipment,site_id}', 'work_date', first_saved #> '{equipment,work_date}',
+    'start_time', first_saved #> '{equipment,start_time}', 'end_time', first_saved #> '{equipment,end_time}',
+    'time_slots', first_saved #> '{equipment,time_slots}', 'expected_updated_at', null);
+  if schedule->>'time_slots' is not null then schedule := schedule - 'start_time' - 'end_time'; end if;
+  saved := jsonb_build_array(first_saved->'equipment');
+  for item in select value from jsonb_array_elements(items) with ordinality i(value, position) where position > 1 order by position loop
+    if not exists (select from jsonb_array_elements(payload->'entries') e(value)
+      where (e.value->>'assignee_id')::uuid = (item->>'assignee_id')::uuid) then
+      raise exception 'Assegna l’attrezzatura a una persona o squadra selezionata.' using errcode = '22023';
+    end if;
+    saved := saved || jsonb_build_array(public.imprelio_programme_write_v3(org, item || schedule));
+  end loop;
+  return jsonb_build_object('equipment_items', saved, 'vehicle', first_saved->'vehicle');
+exception
+  when invalid_text_representation then
+    raise exception 'Identificativi del programma non validi.' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_programme_write_v5(uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_programme_write_v5(uuid,jsonb) to authenticated;
+$imprelio_m202611180064$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180055' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180055. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180064' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180064. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -6392,18 +8361,24 @@ $imprelio_aggiornamento$;
 with
 riferimento(tipo, oggetto, firma) as (values
 -- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.attendance_changes', ''),
+  ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.person_hourly_costs', ''),
   ('tabella', 'imprelio_private.platform_admins', ''),
   ('tabella', 'imprelio_private.regional_catalog_entries', ''),
   ('tabella', 'imprelio_private.regional_catalog_sources', ''),
   ('tabella', 'imprelio_private.regional_catalogs', ''),
   ('tabella', 'imprelio_private.regional_pricing_beta', ''),
+  ('tabella', 'imprelio_private.site_cost_changes', ''),
+  ('tabella', 'imprelio_private.site_period_budgets', ''),
   ('tabella', 'imprelio_private.trashed_records', ''),
   ('tabella', 'public.attendance_entries', ''),
   ('tabella', 'public.backup_jobs', ''),
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
+  ('tabella', 'public.crew_memberships', ''),
   ('tabella', 'public.document_imports', ''),
   ('tabella', 'public.estimate_pdf_files', ''),
   ('tabella', 'public.estimate_quotes', ''),
@@ -6428,7 +8403,8 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.sites', ''),
   ('tabella', 'public.vehicle_assignments', ''),
   ('tabella', 'public.vehicle_log_entries', ''),
-  ('tabella', 'public.worker_deadlines', '')
+  ('tabella', 'public.worker_deadlines', ''),
+  ('tabella', 'public.workspace_change_events', '')
 -- FINE FIRME GENERATE
 ),
 contesto as materialized (select pg_catalog.set_config('search_path', 'pg_catalog', true)),
@@ -6582,7 +8558,16 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180052', '202611180052_registro_ponteggi.sql', 896, 'df4e7291ec0fa6100f4a5d34e05b485e'),
   ('202611180053', '202611180053_fasce_multiple_programma.sql', 910, '79463296291a6f2e05c945cdd35a2e23'),
   ('202611180054', '202611180054_risorse_con_personale_programma.sql', 911, 'c009eec7050b5fb3fe82b505aafcd49f'),
-  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6')
+  ('202611180055', '202611180055_supervisione_account_demo.sql', 913, '3c004a64384826785c76a4942d7843b6'),
+  ('202611180056', '202611180056_interventi_presenze.sql', 921, 'b983e25fefecb334fe7b14657a80d6c2'),
+  ('202611180057', '202611180057_componenti_squadre.sql', 944, '4efd387561cd800cde00d913a45a347f'),
+  ('202611180058', '202611180058_permessi_operativi.sql', 976, 'ee4fe9a23224908a1a1b34333bb125e9'),
+  ('202611180059', '202611180059_disponibilita_personale.sql', 979, '929e317767cfdecd8eeae9877d046296'),
+  ('202611180060', '202611180060_proposte_presenze.sql', 1016, 'a9d6d9dc3653bbae6b7f94b4697f0c0a'),
+  ('202611180061', '202611180061_consuntivo_cantieri.sql', 1057, 'b26819877ec18ef38a486a6587ca3220'),
+  ('202611180062', '202611180062_backup_ripristino.sql', 1058, 'ae710bdbd5e48bbd5edf56578aef60bb'),
+  ('202611180063', '202611180063_cronologia_modifiche.sql', 1095, 'c4af5a9194a368b924cc5aa35dc18378'),
+  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -6590,6 +8575,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180055' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180055' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180064' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180064' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

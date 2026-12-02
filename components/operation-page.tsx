@@ -23,6 +23,7 @@ import { areas, OperationConflict, type Definition, type Field, type OperationAr
 import { applicableFields, operationDefinition, validateOperation } from '@/lib/operations';
 import { documentLineQuantity, formatQuantity } from '@/lib/operation-documents';
 import { formatStockQuantity, getWarehouseAvailability, isBelowMinimum, isStockArticle, isVehicleArticle, stockMinimum } from '@/lib/operation-resources';
+import { canViewRoster } from '@/lib/organization-roles';
 import { demoTrashKey } from '@/lib/trash-storage';
 import { localVehicleAssignments } from '@/lib/vehicle-assignments';
 import { maintenanceScheduleError, periodsOverlap, vehicleMaintenance, vehicleMaintenanceState } from '@/lib/vehicle-maintenance';
@@ -417,6 +418,8 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         const historicalVehicleMovement = record.kind === 'movement' && record.archived && warehouseVehicles.has(record.fields.article_id);
         const Icon = isVehicle ? Truck : icons[record.kind];
         const profile = isVehicle ? vehicleHref(identity, record.id) : null;
+        const crewRoster = record.kind === 'crew' && canViewRoster(identity.org.role)
+          ? orgLink('/gestione/squadre/' + encodeURIComponent(record.id) + '/componenti', identity) : null;
         const period = vehicleMaintenance(record);
         const maintenanceState = period ? vehicleMaintenanceState(period, today) : null;
         const cardStatus = maintenanceState === 'active' ? 'inactive' : record.status;
@@ -426,6 +429,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         const ArchiveIcon = record.archived ? RotateCcw : Archive;
         const contextActions: ContextAction[] = [{ label: openLabel, icon: Pencil, disabled: busy, onSelect: () => openView(record) }];
         if (profile) contextActions.unshift({ label: 'Scheda veicolo', icon: Truck, href: profile });
+        if (crewRoster) contextActions.push({ label: 'Componenti', icon: Users, href: crewRoster });
         if (siteHref) contextActions.push({ label: 'Apri cantiere', icon: HardHat, href: siteHref });
         if (!historicalVehicleMovement)
           contextActions.push({ label: archiveLabel, icon: ArchiveIcon, disabled: busy, onSelect: () => toggleArchive(record) });
@@ -464,6 +468,9 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
                 <Link className="button secondary" href={attendanceHref(identity, record.id)} aria-label={`Presenze di ${record.title}`}>
                   <CalendarCheck size={15} aria-hidden="true"/> Presenze
                 </Link>}
+              {crewRoster && <Link className="button secondary" href={crewRoster} aria-label={`Componenti di ${record.title}`}>
+                <Users size={15} aria-hidden="true"/> Componenti
+              </Link>}
               {record.kind === 'worker' &&
                 <Link className="button secondary" href={workerDeadlinesHref(identity, record.id)} aria-label={`Scadenze di ${record.title}`}>
                   <CalendarClock size={15} aria-hidden="true"/> Scadenze

@@ -2,6 +2,7 @@
 
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
+import { canManageSites } from '@/lib/organization-roles';
 import { useSearchParams } from 'next/navigation';
 import { ArrowLeft, ArrowUpRight, Building2, ChevronLeft, ChevronRight, HardHat, Pencil, Plus, Search, Trash2, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -249,7 +250,7 @@ export function ClientDirectory({ identity, initial, initialTarget, today }: {
         </dl>}
         <div className={styles.sitesHeader}>
           <div><h3>Cantieri collegati</h3><p>{siteCount(selected.sites.length)}</p></div>
-          <Link className="button secondary" href={orgLink(`/cantieri?nuovo=1&cliente=${encodeURIComponent(selected.id)}`, identity)}><Plus size={16}/> Nuovo cantiere</Link>
+          {canManageSites(identity.org.role) && <Link className="button secondary" href={orgLink(`/cantieri?nuovo=1&cliente=${encodeURIComponent(selected.id)}`, identity)}><Plus size={16}/> Nuovo cantiere</Link>}
         </div>
         {selected.sites.length ? <ul className={styles.siteList}>
           {selected.sites.map(site => <li key={site.id}>

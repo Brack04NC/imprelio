@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { HomeDashboard } from '@/components/home-dashboard';
+import { firstRolePage } from '@/lib/organization-roles';
 import { pageSession } from '@/lib/backend';
 import { romeDate } from '@/lib/domain';
 import { emptyDashboardData } from '@/lib/home-dashboard-data';
@@ -20,6 +21,11 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ a
     redirect(signedIn ? '/login?errore=accesso' : '/login');
   }
   const now = new Date();
+  const rolePage = firstRolePage(identity.org.role);
+  if (rolePage !== '/') {
+    const query = identity.orgs.length > 1 ? '?azienda=' + identity.org.id : '';
+    redirect(rolePage + query);
+  }
   const today = romeDate(now);
   const previews = !!db && performanceEnabled('dashboard', identity.org.id, identity.demo);
   const initial = db ? (previews ? emptyDashboardData : await readDashboard(db, identity.org.id, today)) : readDemoDashboard(today, false);

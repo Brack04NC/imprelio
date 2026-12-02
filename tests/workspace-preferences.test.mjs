@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cleanWorkspacePreferences, defaultWorkspacePreferences, readableAccent, workspacePreferencesKey } from '../lib/workspace-preferences.ts';
 
-const member = { email: ' Utente@imprelio.it ', org: { id: 'azienda-a', role: 'viewer' } };
+const member = { email: ' Utente@imprelio.it ', org: { id: 'azienda-a', role: 'coordinator' } };
 
 test('Le preferenze del dock rispettano ordine, ruoli e disattivazione', () => {
   assert.ok(defaultWorkspacePreferences(member).dock.sections.includes('impostazioni'));

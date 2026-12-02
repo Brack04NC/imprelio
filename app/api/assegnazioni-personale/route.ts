@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
+import { canAccessSection } from '@/lib/organization-roles';
 import { session } from '@/lib/backend';
 import { validateSiteStaffAssignment } from '@/lib/site-staff-assignments';
 import { readSiteStaffAssignments, writeSiteStaffAssignment } from '@/lib/site-staff-assignments-backend';
+import { staffAvailabilityFailure, staffAvailabilityMessage } from '@/lib/staff-availability';
 
 const id = z.uuid().toLowerCase();
 const scope = z.object({ org: id, site: id });
@@ -18,11 +20,13 @@ async function access(request: NextRequest) {
   if (!parsed.success) return { response: failure('Seleziona un’azienda e un cantiere validi.', 400) };
   const { org, site } = parsed.data;
   const { db, identity } = await session(org);
-  if (!db || identity?.org.id !== org) return { response: failure('Azienda non accessibile.', 403) };
+  if (!db || identity?.org.id !== org || !canAccessSection(identity.org.role, 'cantieri')) return { response: failure('Azienda non accessibile.', 403) };
   return { db, org, site };
 }
 
 function assignmentFailure(error: unknown) {
+  const availability = staffAvailabilityFailure(error);
+  if (availability) return NextResponse.json({ error: staffAvailabilityMessage, code: 'staff_unavailable', ...availability }, { status: 409, headers });
   const code = (error as { code?: string } | null)?.code;
   switch (code) {
     case 'staff_slots_migration_missing':

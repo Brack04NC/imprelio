@@ -4,7 +4,7 @@ import { plusDays } from './domain';
 import { estimatePdfFileName } from './estimate-pdf-archive';
 import { listEstimatePdfs } from './estimate-pdf-archive-client';
 import { estimatePricingKey, localPrices } from './estimate-pricing-demo';
-import { buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, notificationCategories, notificationAgendaDays,
+import { buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, notificationCategories, notificationAgendaDays, summarizeIncompleteInterventions,
   type NotificationCategory, type NotificationFeed, type NotificationItem, type NotificationSources, type UrgentNotificationCount } from './notifications';
 import { demoOperationsBacking, localOperations, operationsKey } from './operations-demo';
 import { demoTrashedQuotes, demoTrashedQuotesKey } from './trash-demo';
@@ -77,7 +77,8 @@ export async function readDemoNotificationFeed(today: string, organization: stri
     const sites = new Set(store.sites.map(site => site.id));
     pendingPdfs = files.filter(file => sites.has(file.site_id) && !handled.has(sourceKey(file.site_id, file.file_name)));
   } catch { unavailable.push('estimates'); }
-  const sources = { agenda: agendaReminders(store, today, history), operations, quotes, pendingPdfs, workerDeadlines };
+  const incompleteInterventions = summarizeIncompleteInterventions(demoAgenda(store, { to: '9999-12-31', openOnly: false }).items, today);
+  const sources = { agenda: agendaReminders(store, today, history), operations, quotes, pendingPdfs, workerDeadlines, incompleteInterventions };
   const items = buildNotifications(sources, today);
   const past = history ? buildNotifications(sources, today, true) : [];
   try {

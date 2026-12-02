@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: 'Clienti' };
 export default async function Clienti({ searchParams }: { searchParams: Promise<{ azienda?: string | string[]; cliente?: string }> }) {
   const { azienda, cliente } = await searchParams;
   const target = cliente ? z.uuid().safeParse(cliente).data ?? '00000000-0000-0000-0000-000000000000' : null;
-  const { identity, db, signedIn } = await pageSession(azienda);
+  const { identity, db, signedIn } = await pageSession(azienda, 'clienti');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const initial = db ? await readClientPage(db, identity.org.id, '', 0, target).catch((error: { code?: string }) => {

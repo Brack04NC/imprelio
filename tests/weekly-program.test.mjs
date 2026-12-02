@@ -59,6 +59,12 @@ test('Le risorse abbinate accettano solo destinatari con lo stesso cantiere, gio
     vehicle: { id: randomUUID(), assignee_id: second.assignee_id, vehicle_id: randomUUID() },
   };
   assert.equal(validateWeeklyProgramAction(action).equipment.quantity, '2.5');
+  const secondEquipment = { ...action.equipment, id: randomUUID(), assignee_id: second.assignee_id };
+  const multiple = { ...action, equipment: undefined, equipment_items: [action.equipment, secondEquipment] };
+  assert.deepEqual(validateWeeklyProgramAction(multiple).equipment_items.map(item => item.quantity), ['2.5', '2.5']);
+  assert.throws(() => validateWeeklyProgramAction({ ...multiple, equipment: action.equipment }), /sola lista/);
+  assert.throws(() => validateWeeklyProgramAction({ ...multiple, equipment_items: [action.equipment,
+    { ...secondEquipment, assignee_id: entry.assignee_id }] }), /sola riga/);
   assert.throws(() => validateWeeklyProgramAction({ ...action, equipment: undefined, vehicle: undefined }), /da abbinare/);
   assert.throws(() => validateWeeklyProgramAction({ ...action, entries: [entry, entry] }), /una sola volta/);
   assert.throws(() => validateWeeklyProgramAction({ ...action, vehicle: { ...action.vehicle, assignee_id: randomUUID() } }), /risorsa/);
@@ -288,7 +294,8 @@ test('Il personale della demo salva insieme le risorse facoltative e ripristina 
     work_date: dayTwo, time_slots: slots, expected_updated_at: null }));
   const bundle = {
     action: 'staff_with_resources', entries,
-    equipment: { id: randomUUID(), assignee_id: crew.id, article_id: articleId, quantity: '2' },
+    equipment_items: [{ id: randomUUID(), assignee_id: crew.id, article_id: articleId, quantity: '2' },
+      { id: randomUUID(), assignee_id: worker.id, article_id: articleId, quantity: '1' }],
     vehicle: { id: randomUUID(), assignee_id: worker.id, vehicle_id: vehicle.id },
   };
   const before = readLocalWeeklyProgram(today, today);
@@ -304,13 +311,18 @@ test('Il personale della demo salva insieme le risorse facoltative e ripristina 
   assert.deepEqual(readLocalWeeklyProgram(today, today), available);
   unwritable.delete(vehicleAssignmentsKey);
 
+  await assert.rejects(writeLocalWeeklyProgram(today, { ...bundle, equipment_items: [bundle.equipment_items[0],
+    { ...bundle.equipment_items[1], article_id: randomUUID() }] }, 'Anna'), /attrezzatura selezionata non è disponibile/i);
+  assert.deepEqual(readLocalWeeklyProgram(today, today), available);
+
   await writeLocalWeeklyProgram(today, bundle, 'Anna');
   const saved = readLocalWeeklyProgram(today, today);
   const staff = readLocalSiteStaffAssignments(today, site.id).assignments;
   const expectedPeriods = slots.map(slot => ({ start_date: dayTwo, end_date: dayTwo, ...slot }));
   assert.equal(staff.length, 2);
   for (const assignment of staff) assert.deepEqual(assignment.periods, expectedPeriods);
-  const [equipment] = saved.equipment;
+  assert.equal(saved.equipment.length, 2);
+  const equipment = saved.equipment.find(row => row.assignee_id === crew.id);
   assert.equal(equipment.assignee_id, crew.id);
   assert.deepEqual(equipment.time_slots, slots);
   assert.equal(saved.articles.find(row => row.id === articleId).quantity, '0.000');

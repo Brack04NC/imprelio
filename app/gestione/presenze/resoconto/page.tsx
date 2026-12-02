@@ -16,7 +16,7 @@ export default async function ResocontoPresenze({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const { identity, db, signedIn } = await pageSession(params.azienda);
+  const { identity, db, signedIn } = await pageSession(params.azienda, 'presenze');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const filters = timesheetFilters(params, today);

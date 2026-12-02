@@ -10,10 +10,12 @@ import { maxSiteStaffPeriods, validateSiteStaffAssignment, type SiteStaffAssignm
   type SiteStaffAssignee, type SiteStaffData } from '@/lib/site-staff-assignments';
 import { readLocalSiteStaffAssignments, siteStaffAssignmentsKey, writeLocalSiteStaffAssignment } from '@/lib/site-staff-assignments-demo';
 import { demoTrashKey } from '@/lib/trash-storage';
+import { parseStaffAvailabilityConflict, StaffAvailabilityError, type StaffAvailabilityConflict } from '@/lib/staff-availability';
 import { assigneeGroups } from '@/lib/vehicle-assignments';
 import { Drawer } from './editor';
 import { StatusToast } from './feedback-toast';
 import { orgLink } from './shell';
+import { StaffAvailabilityNotice } from './staff-availability-notice';
 import styles from './site-staff-assignments.module.css';
 
 type Period = SiteStaffAssignment['periods'][number];
@@ -29,7 +31,11 @@ function createPeriod(period: Period = { start_date: '', end_date: '' }): DraftP
 async function request<T>(url: string, options: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const json = await response.json().catch(() => null);
-  if (!response.ok || !json) throw new Error(json?.error || 'Impossibile completare l’operazione. Riprova.');
+  if (!response.ok || !json) {
+    const conflict = parseStaffAvailabilityConflict(json?.conflict);
+    if (conflict) throw new StaffAvailabilityError(conflict);
+    throw new Error(json?.error || 'Impossibile completare l’operazione. Riprova.');
+  }
   return json;
 }
 
@@ -143,7 +149,7 @@ export function SiteStaffAssignments({ identity, siteId, today }: { identity: Id
         </div>}
       </>}
     {editor && data && <AssignmentEditor assignment={editor === 'new' ? undefined : editor}
-      person={editor === 'new' ? undefined : members.get(editor.assignee_id)} siteId={siteId} today={today}
+      person={editor === 'new' ? undefined : members.get(editor.assignee_id)} siteId={siteId} today={today} orgId={identity.org.id}
       choices={choices} onClose={close} onSave={save} onReload={() => {
         setEditor(null); setData(null); setLoadError(''); setRevision(value => value + 1);
         requestAnimationFrame(() => heading.current?.focus());
@@ -152,8 +158,8 @@ export function SiteStaffAssignments({ identity, siteId, today }: { identity: Id
   </section>;
 }
 
-function AssignmentEditor({ assignment, person, choices, siteId, today, onClose, onSave, onReload }: {
-  assignment?: SiteStaffAssignment; person?: SiteStaffAssignee; choices: SiteStaffAssignee[]; siteId: string; today: string;
+function AssignmentEditor({ assignment, person, choices, siteId, today, orgId, onClose, onSave, onReload }: {
+  assignment?: SiteStaffAssignment; person?: SiteStaffAssignee; choices: SiteStaffAssignee[]; siteId: string; today: string; orgId: string;
   onClose: () => void; onSave: (action: SiteStaffAssignmentAction) => Promise<void>; onReload: () => void;
 }) {
   const [id] = useState(() => assignment?.id ?? crypto.randomUUID());
@@ -161,7 +167,7 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
   const [periods, setPeriods] = useState(() => assignment ? assignment.periods.map(createPeriod) : [createPeriod({ start_date: today, end_date: today })]);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ text: string; reload: boolean } | null>(null);
+  const [error, setError] = useState<{ text: string; reload: boolean; conflict?: StaffAvailabilityConflict } | null>(null);
   const locked = useRef(false);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const periodFocus = useRef('');
@@ -199,7 +205,8 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
       writing = true;
       await onSave(action);
     } catch (failure) {
-      setError({ text: failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.', reload: writing });
+      if (failure instanceof StaffAvailabilityError) setError({ text: failure.message, reload: false, conflict: failure.conflict });
+      else setError({ text: failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.', reload: writing });
     } finally { locked.current = false; setBusy(false); }
   }
 
@@ -247,8 +254,9 @@ function AssignmentEditor({ assignment, person, choices, siteId, today, onClose,
             }}><Plus size={16} aria-hidden="true"/> Aggiungi periodo</button>}
             {periods.length >= maxSiteStaffPeriods && <p className={styles.hint}>Hai raggiunto il limite di {maxSiteStaffPeriods} periodi.</p>}
           </>}
-        {error && <div><p className="form-error" ref={errorRef} tabIndex={-1} role="alert">{error.text}</p>
-          {error.reload && <button type="button" className="button text-button" onClick={onReload}>Chiudi e aggiorna elenco</button>}</div>}
+        {error?.conflict ? <StaffAvailabilityNotice conflict={error.conflict} orgId={orgId}/>
+          : error && <div><p className="form-error" ref={errorRef} tabIndex={-1} role="alert">{error.text}</p>
+            {error.reload && <button type="button" className="button text-button" onClick={onReload}>Chiudi e aggiorna elenco</button>}</div>}
       </fieldset>
       <footer className={`drawer-footer ${styles.footer}`}>
         {removing ? <>

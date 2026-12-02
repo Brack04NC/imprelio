@@ -1,6 +1,7 @@
 import { Archive, Bell, Building2, Calculator, CalendarCheck, CalendarDays, CalendarRange, ChartNoAxesCombined, FileText, FileUp,
   HardHat, LayoutDashboard, Settings, ShieldCheck, Trash2, Users, Wallet, Warehouse } from 'lucide-react';
 import type { Identity } from './domain';
+import { canAccessSection } from './organization-roles.ts';
 import { areas } from './operation-types.ts';
 
 export const workspaceNavigation = {
@@ -33,5 +34,5 @@ export const dockSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri
   'accessi', 'cestino', 'impostazioni'];
 
 export function canVisitSection(section: WorkspaceSection, identity: Identity) {
-  return section !== 'accessi' || identity.org.role === 'admin';
+  return canAccessSection(identity.org.role, section);
 }

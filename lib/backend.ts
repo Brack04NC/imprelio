@@ -9,6 +9,7 @@ import { demoIdentity } from './demo';
 import type { Access, Action, Client, Identity, Organization, Workspace, WorkspaceInput } from './domain';
 import { memberProfileSchema } from './member-profile';
 import { performanceEnabled } from './performance-rollout';
+import { canAccessSection } from './organization-roles';
 import { brandingSummary } from './organization-branding';
 import { missingProfileColumns, profileColumns, readSessionMemberships, selectSessionOrganization, sessionSubjectHeader, type RequestedOrganization } from './session-memberships';
 
@@ -67,9 +68,10 @@ export async function session(requested: RequestedOrganization = null, claim = f
   return { identity, db, signedIn: true };
 }
 
-export async function pageSession(requested: RequestedOrganization) {
+export async function pageSession(requested: RequestedOrganization, section?: string) {
   const current = await session(requested);
   if (current.signedIn && requested != null && !current.identity) notFound();
+  if (section && current.identity && !canAccessSection(current.identity.org.role, section)) notFound();
   return current;
 }
 
@@ -84,12 +86,20 @@ export async function readWorkspace(db: Database, org: string, filters: Workspac
 export async function readClientOptions(db: Database, org: string): Promise<Client[]> {
   const clients: Client[] = [];
   const pageSize = 500;
+  let useOptions = true;
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await db.from('clients').select('id,name')
+    const legacy = () => db.from('clients').select('id,name')
       .eq('organization_id', org).order('name').order('id').range(offset, offset + pageSize - 1);
-    if (error) throw error;
-    clients.push(...data);
-    if (data.length < pageSize) return clients;
+    let result = useOptions
+      ? await db.rpc('imprelio_client_options', { org }).order('name').order('id').range(offset, offset + pageSize - 1)
+      : await legacy();
+    if (offset === 0 && result.error && ['PGRST202', '42883'].includes(result.error.code)) {
+      useOptions = false;
+      result = await legacy();
+    }
+    if (result.error) throw result.error;
+    clients.push(...result.data);
+    if (result.data.length < pageSize) return clients;
   }
 }
 
@@ -97,13 +107,22 @@ export async function readAccess(db: Database, org: string): Promise<Access> {
   const columns = 'user_id,email,role,active';
   const list = (selection: string) => db.from('organization_members').select(selection).eq('organization_id', org)
     .order('email').overrideTypes<Access['members'], { merge: false }>();
-  const [currentMembers, invites] = await Promise.all([
-    list(columns + ',' + profileColumns),
-    db.from('invitations').select('email,created_at').eq('organization_id', org).order('created_at', { ascending: false }),
+  const invitations = (selection: string) => db.from('invitations').select(selection).eq('organization_id', org)
+    .order('created_at', { ascending: false }).overrideTypes<Access['invitations'], { merge: false }>();
+  const roles = 'all_sites,site_ids';
+  const [currentMembers, currentInvitations] = await Promise.all([
+    list(columns + ',' + profileColumns + ',' + roles),
+    invitations('email,created_at,role,' + roles),
   ]);
-  const members = missingProfileColumns(currentMembers.error?.code) ? await list(columns) : currentMembers;
+  const rolesAvailable = !missingProfileColumns(currentInvitations.error?.code);
+  const [members, invites] = await Promise.all([
+    missingProfileColumns(currentMembers.error?.code)
+      ? list(columns + ',' + profileColumns).then(ret => missingProfileColumns(ret.error?.code) ? list(columns) : ret)
+      : currentMembers,
+    rolesAvailable ? currentInvitations : invitations('email,created_at'),
+  ]);
   if (members.error || invites.error) throw members.error ?? invites.error;
-  return { members: members.data, invitations: invites.data };
+  return { members: members.data, invitations: invites.data, rolesAvailable };
 }
 
 export function authRedirect() {
@@ -136,10 +155,28 @@ export async function write(db: Database, org: Organization, action: Action) {
       ? 'Per salvare la regione del cantiere applica la migrazione 026 in Supabase.'
       : 'Impossibile verificare la regione del cantiere. Riprova.';
   }
-  const { error } = await db.rpc('imprelio_write', { org: org.id, payload: action });
+  if (action.action === 'job' && (action.end_time || action.assignee_ids?.length)) {
+    const { error } = await db.from('interventions').select('end_time,assignee_ids').eq('organization_id', org.id).limit(0);
+    if (error) return ['42703', 'PGRST204'].includes(error.code)
+      ? 'Per salvare gli orari e i nominativi applica la migrazione 056 in Supabase.'
+      : 'Impossibile verificare i dati dell’intervento. Riprova.';
+  }
+  const manage = action.action === 'invite' || action.action === 'member' || action.action === 'memberRole';
+  const args = { org: org.id, payload: action };
+  const mutation = await db.rpc(manage ? 'imprelio_manage_membership' : 'imprelio_write', args);
+  let error = mutation.error;
+  if (manage && error && ['42883', 'PGRST202'].includes(error.code)) {
+    if (action.action === 'memberRole' || (action.action === 'invite' && action.role && action.role !== 'coordinator')) {
+      return 'Aggiorna il database con la migrazione 058 per assegnare i ruoli operativi.';
+    }
+    ({ error } = await db.rpc('imprelio_write', args));
+  }
   if (error) {
+    if (action.action === 'job' && error.code === '22023') return 'Controlla orari e nominativi dell’intervento.';
     if (error.code === '23505' && action.action === 'invite') return 'Questa persona ha già accesso all’azienda.';
     if (error.code === 'P0002' || error.code === '23503') return 'Il dato collegato non è più disponibile.';
+    if (manage && error.code === '22023') return error.message;
+    if (error.code === '42501') return 'Operazione riservata al profilo abilitato.';
     return 'Salvataggio non riuscito. Riprova.';
   }
   if (action.action !== 'invite') return null;

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, LayoutGrid, Palette, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
+import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
 import { dashboardStorageKey, defaultDashboardWidgets, parseDashboardWidgets, type DashboardWidget } from '@/lib/home-dashboard';
 import { canVisitSection, dockSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
 import { defaultAppearance, defaultWorkspacePreferences, sidebarPreferenceKey, workspaceFonts, workspaceSizes, workspaceThemes,
@@ -44,8 +45,10 @@ export function SettingsPage({ identity, selected }: { identity: Identity; selec
         <header className={styles.panelHead}><h2 id="imprelio-install-title">Installa Imprelio</h2></header>
         <div className={styles.editor}><PwaInstall/></div>
       </section>
-      <PwaOfflineSettings key={identity.email + ':' + identity.org.id} identity={identity}/>
-      <PwaPushSettings key={'push:' + identity.email + ':' + identity.org.id} identity={identity}/>
+      {hasLegacyWorkspaceAccess(identity.org.role) && <>
+        <PwaOfflineSettings key={identity.email + ':' + identity.org.id} identity={identity}/>
+        <PwaPushSettings key={'push:' + identity.email + ':' + identity.org.id} identity={identity}/>
+      </>}
     </>}
     {selected === 'azienda' && <><OrganizationBrandingSettings identity={identity}/><CompanySettings identity={identity}/></>}
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}

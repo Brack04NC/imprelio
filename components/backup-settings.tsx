@@ -3,6 +3,7 @@
 import { Archive, Download, LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Identity } from '@/lib/domain';
+import { BackupRestore } from './backup-restore';
 import styles from './backup-settings.module.css';
 
 export function BackupSettings({ identity, getPreferences }: { identity: Identity; getPreferences?: () => unknown }) {
@@ -59,6 +60,7 @@ export function BackupSettings({ identity, getPreferences }: { identity: Identit
       <p className={styles.info}>Il manifesto elenca i dati inclusi. Il backup esclude account, credenziali, link pubblici e contenuti nel cestino.</p>
       <span className={styles.status} role="status" aria-live="polite">{progress || status}</span>
       {error && <p className="form-error" role="alert">{error}</p>}
+      <BackupRestore key={identity.org.id} identity={identity}/>
     </> : <p className={styles.info}>L’esportazione è riservata agli amministratori dell’azienda.</p>}
   </section>;
 }

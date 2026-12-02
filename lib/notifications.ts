@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { kindLabels, plusDays, romeDate, type AgendaItem } from './domain.ts';
+import { kindLabels, plusDays, romeDate, type AgendaItem, type JobKind } from './domain.ts';
+import { incompleteIntervention } from './agenda.ts';
 import type { EstimatePdfFile } from './estimate-pdf-archive.ts';
 import type { QuoteSummary } from './estimate-pricing.ts';
 import type { OperationRecord } from './operation-types.ts';
@@ -24,17 +25,24 @@ export type NotificationHistoryEntry = { key: string; item: NotificationItem; re
 export type NotificationFeed = { items: NotificationItem[]; unavailable: NotificationCategory[]; history?: NotificationItem[]; historyUnavailable?: boolean };
 export type UrgentNotificationCount = { count: number; partial: boolean };
 
+export type IncompleteInterventionNotice = {
+  intervention_id: string | null; site_id: string; site_name: string; due_date: string | null;
+  kind: JobKind | null; zone: string | null; missing_time: boolean; missing_staff: boolean; historical_count: number;
+};
+
 export type NotificationSources = {
   agenda: Pick<AgendaItem, 'id' | 'kind' | 'zone' | 'due_date' | 'time' | 'status' | 'site'>[];
   operations: Pick<OperationRecord, 'id' | 'kind' | 'site_id' | 'title' | 'status' | 'record_date' | 'fields' | 'archived' | 'updated_at'>[];
   quotes: Pick<QuoteSummary, 'id' | 'site_id' | 'title' | 'created_at'>[];
   pendingPdfs: Pick<EstimatePdfFile, 'id' | 'site_id' | 'file_name' | 'uploaded_at'>[];
   workerDeadlines: (Pick<WorkerDeadline, 'id' | 'worker_id' | 'category' | 'title' | 'due_on' | 'archived'> & { workerName: string })[];
+  incompleteInterventions?: IncompleteInterventionNotice[];
 };
 
 export const notificationAgendaDays = 7;
 export const notificationDeadlineDays = workerDeadlineNoticeDays;
 export const notificationReadyDays = 30;
+export const incompleteInterventionHistoryDays = 30;
 export const vehicleNotificationDeadlines = [
   { field: 'insurance_due_on', label: 'Assicurazione', id: 'vehicle-insurance' },
   { field: 'road_tax_due_on', label: 'Bollo', id: 'vehicle-road-tax' },
@@ -70,6 +78,26 @@ function path(url: string, params: Record<string, string>) {
   return url + '?' + new URLSearchParams(params);
 }
 
+export function summarizeIncompleteInterventions(items: AgendaItem[], today: string) {
+  const recentFrom = plusDays(today, -incompleteInterventionHistoryDays);
+  const individual: IncompleteInterventionNotice[] = [];
+  const grouped = new Map<string, IncompleteInterventionNotice>();
+  for (const job of items) {
+    if (!incompleteIntervention(job)) continue;
+    const notice = {
+      intervention_id: job.id, site_id: job.site_id, site_name: job.site.name, due_date: job.due_date,
+      kind: job.kind, zone: job.zone, missing_time: !job.time || !job.end_time,
+      missing_staff: !job.assignee_ids?.length, historical_count: 0,
+    };
+    if (job.due_date >= recentFrom) { individual.push(notice); continue; }
+    const group = grouped.get(job.site_id);
+    grouped.set(job.site_id, { ...notice, intervention_id: null, due_date: null, kind: null, zone: null,
+      missing_time: notice.missing_time || Boolean(group?.missing_time),
+      missing_staff: notice.missing_staff || Boolean(group?.missing_staff), historical_count: (group?.historical_count ?? 0) + 1 });
+  }
+  return [...individual, ...grouped.values()];
+}
+
 function compareNotifications(a: NotificationItem, b: NotificationItem) {
   const priority = priorities[a.priority] - priorities[b.priority];
   if (priority) return priority;
@@ -95,6 +123,21 @@ export function buildNotifications(sources: NotificationSources, today: string, 
       detail: [job.site.name, job.time && `Ore ${job.time.slice(0, 5)}`].filter(Boolean).join(' · '),
       status: past ? 'Completato' : date < today ? 'In ritardo' : date === today ? 'Oggi' : 'In programma',
       href: path('/agenda', { data: date }), actionLabel: 'Apri agenda',
+    });
+  }
+
+  for (const gap of past ? [] : sources.incompleteInterventions ?? []) {
+    const missing = [gap.missing_time && 'Orari da completare', gap.missing_staff && 'Persone o squadre da indicare'].filter(Boolean);
+    const individual = gap.intervention_id && gap.due_date && gap.kind;
+    entries.push({
+      id: gap.intervention_id ? `agenda-incomplete:${gap.intervention_id}` : `agenda-incomplete-site:${gap.site_id}`,
+      category: 'agenda', priority: 'soon', date: gap.due_date,
+      title: individual ? [kindLabels[individual], gap.zone].filter(Boolean).join(' · ')
+        : gap.historical_count === 1 ? '1 intervento storico da completare' : `${gap.historical_count} interventi storici da completare`,
+      detail: detailPreview([gap.site_name, ...missing].join(' · ')), status: 'Dati presenze da completare',
+      href: gap.intervention_id && gap.due_date ? path('/agenda', { data: gap.due_date, intervento: gap.intervention_id })
+        : path('/agenda', { cantiere: gap.site_id, incompleti: '1' }),
+      actionLabel: gap.intervention_id ? 'Completa intervento' : 'Apri interventi',
     });
   }
 

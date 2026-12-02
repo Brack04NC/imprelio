@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'Cestino' };
 
 export default async function Cestino({ searchParams }: { searchParams: Promise<{ azienda?: string | string[] }> }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'cestino');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const entries = db ? await readTrashEntries(db, identity.org.id).catch((error: unknown) => {
     if (isTrashListMigrationMissing(error)) return null;

@@ -1,10 +1,14 @@
 import { z } from 'zod';
+import { localAttendanceRange } from './attendance-demo.ts';
+import { readLocalCrewMemberships } from './crew-memberships-demo.ts';
 import { getDemo } from './demo.ts';
 import { localOperations } from './operations-demo.ts';
 import {
   siteStaffAssignee, siteStaffAssignmentSchema, validateSiteStaffAssignment,
   type SiteStaffAssignment, type SiteStaffAssignmentAction, type SiteStaffData,
 } from './site-staff-assignments.ts';
+import { StaffAvailabilityError } from './staff-availability.ts';
+import { vehiclePeriodEnd, vehiclePeriodStart } from './vehicle-periods.ts';
 
 export const siteStaffAssignmentsKey = 'imprelio-site-staff-assignments-v1';
 const storedAssignments = z.array(siteStaffAssignmentSchema);
@@ -59,6 +63,39 @@ export function writeLocalSiteStaffAssignments(today: string, inputs: readonly S
   return results;
 }
 
+function checkAvailability(today: string, action: Extract<SiteStaffAssignmentAction, { action: 'save' }>,
+  previous: SiteStaffAssignment | undefined, people: ReturnType<typeof localOperations>, crew: boolean) {
+  const { assignee_id, periods } = action;
+  const previousPeriods = previous?.assignee_id === assignee_id ? previous.periods : [];
+  const members = crew ? readLocalCrewMemberships(today, assignee_id) : [];
+  const entries = localAttendanceRange(today, periods[0].start_date, periods[periods.length - 1].end_date);
+  for (const entry of entries) {
+    if (entry.kind === 'work') continue;
+    const { id, person_id, work_date, start_time, end_time, kind } = entry;
+    const assigned = crew ? members.some(member => member.person_id === person_id && member.start_date <= work_date
+      && (!member.end_date || member.end_date >= work_date)) : person_id === assignee_id;
+    if (!assigned) continue;
+    const person = people.find(record => record.id === person_id && !record.archived);
+    if (!person) continue;
+    const from = work_date + 'T' + (start_time || '00:00');
+    const to = work_date + 'T' + (end_time || '24:00');
+    const newConflict = periods.some(period => {
+      const start = vehiclePeriodStart(period);
+      const end = vehiclePeriodEnd(period);
+      let uncovered = start > from ? start : from;
+      const until = end < to ? end : to;
+      for (const old of previousPeriods) {
+        if (vehiclePeriodStart(old) > uncovered) break;
+        const oldEnd = vehiclePeriodEnd(old);
+        if (oldEnd > uncovered) uncovered = oldEnd;
+      }
+      return uncovered < until;
+    });
+    if (newConflict) throw new StaffAvailabilityError({ person_name: person.title, work_date, start_time, end_time,
+      absence: { entry_id: id, person_id, kind } });
+  }
+}
+
 function changeAssignment(today: string, rows: SiteStaffAssignment[], input: SiteStaffAssignmentAction) {
   const action = validateSiteStaffAssignment(input);
   requireSite(today, action.site_id);
@@ -83,6 +120,7 @@ function changeAssignment(today: string, rows: SiteStaffAssignment[], input: Sit
   if (!assignee) throw new Error('La persona o la squadra selezionata non è più disponibile.');
   if (remaining.some(row => row.site_id === action.site_id && row.assignee_id === action.assignee_id))
     throw new Error('Questa persona o squadra è già assegnata al cantiere. Modifica l’assegnazione esistente.');
+  checkAvailability(today, action, previous, people, assignee.kind === 'crew');
   const { id, site_id, assignee_id, periods } = action;
   const nextTime = Math.max(Date.now(), previous ? Date.parse(previous.updated_at) + 1 : 0);
   const assignment = { id, site_id, assignee_id, periods, updated_at: new Date(nextTime).toISOString() };

@@ -19,7 +19,7 @@ export default async function ScadenzeOperaio({ params, searchParams }: {
   const validId = z.uuid().safeParse(id);
   if (!validId.success) notFound();
   const workerId = validId.data.toLowerCase();
-  const { db, identity, signedIn } = await pageSession(query.azienda);
+  const { db, identity, signedIn } = await pageSession(query.azienda, 'personale');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const worker = db ? await readDeadlineWorker(db, identity.org.id, workerId)

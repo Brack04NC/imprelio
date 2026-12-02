@@ -138,6 +138,9 @@ button.resource:hover:not(:disabled), a.resource:hover { border-color: var(--bra
   border-radius: 8px;
 }
 .staffResources legend { padding-inline: 4px; font-weight: 650; }
+.equipmentRow { display: grid; min-width: 0; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.equipmentRowTop { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.equipmentRowTop :global(.icon-button) { margin-block-end: 1px; min-height: 44px; }
 .fieldHint { color: var(--muted); font-size: .8125rem; line-height: 1.5; }
 .drawerContext { color: var(--muted); line-height: 1.45; }
 .times {

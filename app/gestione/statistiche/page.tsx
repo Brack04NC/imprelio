@@ -11,7 +11,7 @@ export default async function Statistiche({ searchParams }: {
   searchParams: Promise<{ azienda?: string | string[]; dal?: string; al?: string; cantiere?: string }>;
 }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'statistiche');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   return <Shell identity={identity} section="statistiche">
     <header className="page-header">

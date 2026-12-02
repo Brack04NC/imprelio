@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { managedRoles, type ManagedRole, type OrganizationRole } from './organization-roles.ts';
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 import { memberProfileSchema, type MemberProfile } from './member-profile.ts';
 import type { OrganizationBranding } from './organization-branding.ts';
@@ -30,10 +31,11 @@ export type Site = {
 export type Job = {
   id: string; site_id: string; kind: JobKind; zone: string; due_date: string;
   time: string | null; notes: string; status: JobState;
+  end_time?: string | null; assignee_ids?: string[] | null;
 };
 export type Row = Site & { client: string; nextJob: Job | null };
 export type AgendaItem = Job & { site: Pick<Site, 'id' | 'name' | 'city'> };
-export type Organization = { id: string; name: string; role: 'admin' | 'coordinator'; branding?: OrganizationBranding };
+export type Organization = { id: string; name: string; role: OrganizationRole; branding?: OrganizationBranding };
 export type Identity = { name: string; email: string; org: Organization; orgs: Organization[]; demo: boolean; performancePilot?: boolean; profile?: MemberProfile; accountId?: string };
 export type Workspace = {
   rows: Row[]; agenda: AgendaItem[]; clients: Client[]; current: { site: Row; jobs: Job[] } | null;
@@ -42,13 +44,14 @@ export type Workspace = {
 export type WorkspaceInput = {
   q: string; status: SiteState | 'all'; page: number; siteId: string | null;
 };
-export type Member = { user_id: string; email: string; role: 'admin' | 'coordinator'; active: boolean } & Partial<MemberProfile>;
-export type Invitation = { email: string; created_at: string };
-export type Access = { members: Member[]; invitations: Invitation[] };
+export type Member = { user_id: string; email: string; role: OrganizationRole; active: boolean; all_sites?: boolean; site_ids?: string[] } & Partial<MemberProfile>;
+export type Invitation = { email: string; created_at: string; role?: ManagedRole; all_sites?: boolean; site_ids?: string[] };
+export type Access = { members: Member[]; invitations: Invitation[]; rolesAvailable?: boolean };
 
 const id = z.uuid();
 const text = (max: number) => z.string().trim().max(max);
 const date = z.iso.date();
+const roleScope = { role: z.enum(managedRoles), all_sites: z.boolean().optional(), site_ids: z.array(id).max(500).optional() };
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable();
 
 export const actionSchema = z.discriminatedUnion('action', [
@@ -57,10 +60,15 @@ export const actionSchema = z.discriminatedUnion('action', [
     new_client: text(140), region_code: z.custom<ItalianRegion>(value => typeof value === 'string' && isItalianRegion(value)).nullish(),
   }).refine(data => Boolean(data.client_id || data.new_client), { message: 'Seleziona il cliente.' }),
   z.object({ action: z.literal('job'), id, site_id: id, kind: z.enum(jobKinds), zone: text(120),
-    due_date: date, time, notes: text(2000), status: z.enum(jobStates) }),
+    due_date: date, time, end_time: time.optional(), assignee_ids: z.array(id.toLowerCase()).max(100).optional(),
+    notes: text(2000), status: z.enum(jobStates) }).refine(
+      job => !job.end_time || Boolean(job.time && job.time < job.end_time),
+      { path: ['end_time'], message: 'L’ora di fine deve seguire l’ora di inizio.' },
+    ),
   z.object({ action: z.literal('jobStatus'), id, site_id: id, status: z.enum(jobStates) }),
-  z.object({ action: z.literal('invite'), email: z.email().max(254).transform(email => email.toLowerCase()) }),
+  z.object({ action: z.literal('invite'), email: z.email().max(254).transform(email => email.toLowerCase()), ...roleScope, role: roleScope.role.optional() }),
   z.object({ action: z.literal('member'), id, active: z.boolean() }),
+  z.strictObject({ action: z.literal('memberRole'), id, ...roleScope }),
   z.strictObject({ action: z.literal('memberProfile'), id, ...memberProfileSchema.shape }),
 ]);
 export type Action = z.infer<typeof actionSchema>;

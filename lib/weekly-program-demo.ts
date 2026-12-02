@@ -1,3 +1,5 @@
+import { localAttendanceRange } from './attendance-demo.ts';
+import { readLocalCrewMemberships } from './crew-memberships-demo.ts';
 import { getDemo } from './demo.ts';
 import { getWarehouseAvailability, isVehicleArticle, parseStockQuantity } from './operation-resources.ts';
 import { demoSiteOptions, localOperations } from './operations-demo.ts';
@@ -66,7 +68,29 @@ export function readLocalWeeklyProgram(today: string, weekStart: string): Weekly
   });
   const linkedAssignees = new Set([...staff, ...equipment, ...vehicleAssignments].map(row => row.assignee_id));
   const assignees = people.filter(row => !row.archived || linkedAssignees.has(row.id));
-  return { weekStart: week.weekStart, weekEnd: week.weekEnd, sites, assignees, staff, equipment, articles, vehicles, vehicleAssignments };
+  const active = new Map(people.filter(person => !person.archived).map(person => [person.id, person.kind]));
+  const absences = localAttendanceRange(today, week.weekStart, week.weekEnd).filter(entry => entry.kind !== 'work');
+  const memberships = new Map(staff.filter(row => active.get(row.assignee_id) === 'crew')
+    .map(row => [row.assignee_id, readLocalCrewMemberships(today, row.assignee_id)]));
+  const staffAvailability = week.days.flatMap(date => {
+    const roster = staff.flatMap(row => {
+      const periods = weeklyStaffPeriods(row, date).map(period => ({ ...period, start_date: date, end_date: date }));
+      if (!periods.length || !active.has(row.assignee_id)) return [];
+      const crew = memberships.get(row.assignee_id);
+      const members = crew ? crew.filter(member => active.has(member.person_id) && member.start_date <= date
+        && (!member.end_date || member.end_date >= date)).map(member => member.person_id) : [row.assignee_id];
+      return [{ row, periods, members }];
+    });
+    return roster.flatMap(({ row, periods, members }) => {
+      const absent = absences.some(entry => entry.work_date === date && members.includes(entry.person_id) && periods.some(period => periodsOverlap(period, {
+        start_date: date, end_date: date, start_time: entry.start_time ?? undefined, end_time: entry.end_time ?? undefined,
+      })));
+      const parallel = roster.some(other => other.row.site_id !== row.site_id && other.members.some(id => members.includes(id))
+        && periods.some(period => other.periods.some(slot => periodsOverlap(period, slot))));
+      return absent || parallel ? [{ assignment_id: row.id, work_date: date, absent, parallel }] : [];
+    });
+  });
+  return { weekStart: week.weekStart, weekEnd: week.weekEnd, sites, assignees, staff, equipment, articles, vehicles, vehicleAssignments, staffAvailability };
 }
 
 type StaffAction = Extract<WeeklyProgramAction, { action: 'staff_save' | 'staff_remove' }>;
@@ -230,7 +254,7 @@ function writeWeeklyVehicle(today: string, input: VehicleAction, actorName?: str
   if (prepared.rows) localStorage.setItem(vehicleAssignmentsKey, JSON.stringify(prepared.rows));
 }
 
-function writeWeeklyStaffWithResources(today: string, { entries, equipment, vehicle }: StaffWithResources, actorName?: string) {
+function writeWeeklyStaffWithResources(today: string, { entries, equipment, equipment_items, vehicle }: StaffWithResources, actorName?: string) {
   const { site_id, work_date } = entries[0];
   const time_slots = weeklyTimeSlots(entries[0]);
   const target = { site_id, work_date, time_slots, expected_updated_at: null };
@@ -250,7 +274,9 @@ function writeWeeklyStaffWithResources(today: string, { entries, equipment, vehi
       const scheduled = current ? weeklyStaffPeriods(current, work_date) : [];
       if (!scheduled.length || JSON.stringify(scheduled.flatMap(weeklyTimeSlots)) !== expectedSlots) throw stale();
     }
-    if (equipment) write(weeklyEquipmentKey, () => writeWeeklyEquipment(today, { action: 'equipment_save', ...target, ...equipment }));
+    for (const item of equipment_items ?? (equipment ? [equipment] : [])) {
+      write(weeklyEquipmentKey, () => writeWeeklyEquipment(today, { action: 'equipment_save', ...target, ...item }));
+    }
     if (vehicle) write(vehicleAssignmentsKey, () => writeWeeklyVehicle(today, { action: 'vehicle_save', ...target, ...vehicle }, actorName));
   } catch (error) {
     for (const { key, before, after } of saved.reverse()) {

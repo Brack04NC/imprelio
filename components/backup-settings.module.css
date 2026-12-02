@@ -11,3 +11,12 @@
 .spinner { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.restore { display: grid; gap: 12px; min-width: 0; width: 100%; padding-block-start: 16px; border-block-start: 1px solid var(--line); }
+.restore h3 { font-size: 1rem; }
+.zipInput { display: grid; justify-items: start; gap: 6px; min-width: 0; }
+.zipInput input { max-width: 100%; }
+.preview { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; font-size: .875rem; overflow-wrap: anywhere; }
+.preview ul { margin: 0; padding-inline-start: 20px; }
+.preview li + li { margin-block-start: 3px; }
+.preview summary { cursor: pointer; }
+.preview :global(.button) { justify-self: start; }

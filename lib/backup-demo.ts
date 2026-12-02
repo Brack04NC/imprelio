@@ -1,6 +1,7 @@
 import { backupOriginalSchema, type BackupSnapshot } from './backup';
 import { localAttendanceRange } from './attendance-demo';
 import { readDemoCompanySettings } from './company-settings';
+import { readLocalCrewMemberships } from './crew-memberships-demo';
 import { getDemo } from './demo';
 import { listDocuments } from './document-intake-client';
 import { romeDate, type Identity } from './domain';
@@ -32,6 +33,7 @@ export async function readDemoBackup(identity: Identity, signal: AbortSignal): P
     clients, sites, interventions: jobs, operation_records: operations,
     vehicle_assignments: localVehicleAssignments(today), vehicle_log_entries: vehicleLogs,
     site_staff_assignments: sites.flatMap(site => readLocalSiteStaffAssignments(today, site.id).assignments),
+    crew_memberships: operations.filter(record => record.kind === 'crew').flatMap(crew => readLocalCrewMemberships(today, crew.id)),
     site_scaffold_records: readLocalScaffolds(identity.org.id, today),
     programme_equipment_assignments: readLocalWeeklyEquipment(),
     attendance_entries: localAttendanceRange(today, '0001-01-01', '9999-12-31'),

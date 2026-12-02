@@ -180,7 +180,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
         <p className="nav-label">OPERATIVITÀ</p>
         {operationSections.filter(page => canVisitSection(page, identity)).map(page => navLink(page, compact))}
         <p className="nav-label roadmap-label">GESTIONE</p>
-        {managementSections.map(page => navLink(page, compact))}
+        {managementSections.filter(page => canVisitSection(page, identity)).map(page => navLink(page, compact))}
       </nav>
       <div className="sidebar-footer" title={compact ? organizationName : undefined}>
         {branding.sidebar_logo && branding.sidebar_logo !== unavailableLogo

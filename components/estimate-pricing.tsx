@@ -4,6 +4,7 @@ import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { ArrowLeft, ArrowUpRight, Check, ClipboardList, FileUp, FolderOpen, HardHat, Pencil, Plus, Printer, Save, Trash2 } from 'lucide-react';
 import { memo, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { canManageSites } from '@/lib/organization-roles';
 import type { z } from 'zod';
 import { ContextActions, type ContextAction } from './context-actions';
 import { Drawer, type SitePrefill } from './editor';
@@ -511,13 +512,13 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
             setNotice('');
             setClientEditor(true);
           }}><Plus size={17}/> Nuovo cliente</button>
-          {draft.createdSite && draft.createdSite === draft.site ? <Link className="button text-button" href={orgLink('/cantieri/' + draft.createdSite, identity)}>
+          {canManageSites(identity.org.role) && (draft.createdSite && draft.createdSite === draft.site ? <Link className="button text-button" href={orgLink('/cantieri/' + draft.createdSite, identity)}>
             Apri il cantiere creato <ArrowUpRight size={16}/>
           </Link> : <button type="button" className="button secondary" disabled={busy || archive.saving} onClick={event => {
             focusBack.current = event.currentTarget;
             setNotice('');
             setSiteEditor(true);
-          }}><HardHat size={17}/> Crea cantiere dal computo</button>}
+          }}><HardHat size={17}/> Crea cantiere dal computo</button>)}
         </div>
         {draft.originalFile && <div className={styles.archiveActions}>
           {archivedOriginal ? <>
@@ -614,7 +615,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
             onClick={() => void saveQuote()}><Save size={17}/> Salva preventivo</button>
         </footer></>}
       </section>}
-      {siteEditor && draft && <SiteFromEstimate prefill={draft.siteDetails ?? { name: draft.title, city: '', address: '', clientName: '' }}
+      {canManageSites(identity.org.role) && siteEditor && draft && <SiteFromEstimate prefill={draft.siteDetails ?? { name: draft.title, city: '', address: '', clientName: '' }}
         clientId={selectedClient || undefined} identity={identity} today={today} onClose={closeSite} onCreated={siteCreated}/>}
       {clientEditor && <EstimateClientEditor identity={identity} today={today} initialName={suggestedName} onClose={closeClient} onCreated={clientCreated}/>}
       {textEditor !== null && editingItem && <LineTextEditor item={editingItem} onClose={closeText} onApply={updated => {

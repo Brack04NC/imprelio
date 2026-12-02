@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
+import { canAccessSection } from '@/lib/organization-roles';
 import { session } from '@/lib/backend';
 import { calendarRange } from '@/lib/calendar';
+import { staffAvailabilityFailure, staffAvailabilityMessage } from '@/lib/staff-availability';
 import { validateWeeklyProgramAction, weeklyProgramData } from '@/lib/weekly-program';
 
 const headers = { 'Cache-Control': 'private, no-store' };
@@ -17,18 +19,20 @@ async function access(request: NextRequest) {
   if (!parsed.success) return { response: failure('Azienda non valida.', 400) };
   const org = parsed.data;
   const { identity, db } = await session(org);
-  if (!db || identity?.org.id !== org) return { response: failure('Azienda non accessibile.', 403) };
+  if (!db || identity?.org.id !== org || !canAccessSection(identity.org.role, 'programma')) return { response: failure('Azienda non accessibile.', 403) };
   return { db, org };
 }
 
-function databaseFailure(error: unknown, writing = false, addingResources = false) {
+function databaseFailure(error: unknown, writing = false, addingResources = false, multipleEquipment = false) {
+  const availability = staffAvailabilityFailure(error);
+  if (availability) return NextResponse.json({ error: staffAvailabilityMessage, code: 'staff_unavailable', ...availability }, { status: 409, headers });
   const detail = error as { code?: string; message?: string } | null;
   switch (detail?.code) {
     case 'PGRST202':
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure(addingResources
+      return failure(multipleEquipment ? 'Per salvare più attrezzature insieme applica le migrazioni Supabase fino alla 064.' : addingResources
         ? 'Per salvare personale e risorse insieme applica le migrazioni Supabase fino alla 054.'
         : 'Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
     case 'PT409':
@@ -58,11 +62,14 @@ export async function GET(request: NextRequest) {
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const result = await context.db.rpc('imprelio_programme_week_v3', {
-      org: context.org, week_start: from, site_filter: site.data,
-    }).abortSignal(request.signal);
+    const parameters = { org: context.org, week_start: from, site_filter: site.data };
+    const [result, availability] = await Promise.all([
+      context.db.rpc('imprelio_programme_week_v3', parameters).abortSignal(request.signal),
+      context.db.rpc('imprelio_programme_availability', parameters).abortSignal(request.signal),
+    ]);
     if (result.error) return databaseFailure(result.error);
-    return NextResponse.json(weeklyProgramData(result.data, from), { headers });
+    if (availability.error && !['42883', 'PGRST202'].includes(availability.error.code)) return databaseFailure(availability.error);
+    return NextResponse.json(weeklyProgramData({ ...result.data, staffAvailability: availability.data ?? undefined }, from), { headers });
   } catch (error) {
     return databaseFailure(error);
   }
@@ -80,14 +87,15 @@ export async function POST(request: NextRequest) {
     return failure(error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'Controlla i dati dell’assegnazione.', 400);
   }
   const addingResources = action.action === 'staff_with_resources';
+  const multipleEquipment = action.action === 'staff_with_resources' && Boolean(action.equipment_items);
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const write = addingResources ? 'imprelio_programme_write_v4' : 'imprelio_programme_write_v3';
+    const write = multipleEquipment ? 'imprelio_programme_write_v5' : addingResources ? 'imprelio_programme_write_v4' : 'imprelio_programme_write_v3';
     const { error } = await context.db.rpc(write, { org: context.org, payload: action });
-    if (error) return databaseFailure(error, true, addingResources);
+    if (error) return databaseFailure(error, true, addingResources, multipleEquipment);
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
-    return databaseFailure(error, true, addingResources);
+    return databaseFailure(error, true, addingResources, multipleEquipment);
   }
 }

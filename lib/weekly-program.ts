@@ -24,7 +24,9 @@ const expected = { expected_updated_at: version.nullable() };
 
 const staffSave = z.strictObject({ action: z.literal('staff_save'), ...dayTarget, ...hours, ...expected });
 export const maxWeeklyStaffEntries = 100;
+export const maxWeeklyEquipmentItems = 20;
 const staffEntries = z.array(staffSave).min(1).max(maxWeeklyStaffEntries);
+const staffEquipment = z.strictObject({ id, assignee_id: id, article_id: id, quantity });
 const weeklyProgramActions = z.discriminatedUnion('action', [
   staffSave,
   z.strictObject({ action: z.literal('staff_remove'), ...dayTarget, ...expected }),
@@ -33,7 +35,8 @@ const weeklyProgramActions = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('staff_batch'), entries: staffEntries }),
   z.strictObject({
     action: z.literal('staff_with_resources'), entries: staffEntries,
-    equipment: z.strictObject({ id, assignee_id: id, article_id: id, quantity }).optional(),
+    equipment: staffEquipment.optional(),
+    equipment_items: z.array(staffEquipment).min(1).max(maxWeeklyEquipmentItems).optional(),
     vehicle: z.strictObject({ id, assignee_id: id, vehicle_id: id }).optional(),
   }),
   z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, ...hours, article_id: id, quantity, ...expected }),
@@ -71,6 +74,7 @@ const weekData = z.object({
   articles: z.array(article),
   vehicles: z.array(vehicle),
   vehicleAssignments: z.array(vehicleAssignment),
+  staffAvailability: z.array(z.object({ assignment_id: id, work_date: date, absent: z.boolean(), parallel: z.boolean() })).optional(),
 });
 
 export type WeeklyProgramData = z.infer<typeof weekData>;
@@ -110,12 +114,17 @@ export function validateWeeklyProgramAction(raw: unknown): WeeklyProgramAction {
     if (action.action === 'vehicle_save' && action.add_staff && !action.assignee_id)
       throw new Error('Seleziona la persona o squadra da aggiungere al cantiere.');
     if (action.action === 'staff_with_resources') {
-      const { entries, equipment, vehicle } = action;
+      const { entries, equipment, equipment_items, vehicle } = action;
+      if (equipment && equipment_items) throw new Error('Invia una sola lista di attrezzature.');
+      const items = equipment_items ?? (equipment ? [equipment] : []);
       const assignees = new Set(entries.map(entry => entry.assignee_id));
-      if (!equipment && !vehicle) throw new Error('Seleziona almeno un’attrezzatura o un veicolo da abbinare.');
+      if (!items.length && !vehicle) throw new Error('Seleziona almeno un’attrezzatura o un veicolo da abbinare.');
       if (assignees.size !== entries.length) throw new Error('Seleziona ogni persona o squadra una sola volta.');
-      if ((equipment && !assignees.has(equipment.assignee_id)) || (vehicle && !assignees.has(vehicle.assignee_id)))
+      if (items.some(item => !assignees.has(item.assignee_id)) || (vehicle && !assignees.has(vehicle.assignee_id)))
         throw new Error('Abbina ogni risorsa a una delle persone o squadre selezionate.');
+      if (new Set(items.map(item => item.id)).size !== items.length
+        || new Set(items.map(item => `${item.assignee_id}:${item.article_id}`)).size !== items.length)
+        throw new Error('Per la stessa persona o squadra somma le quantità in una sola riga per attrezzatura.');
       const first = entries[0];
       const slots = JSON.stringify(weeklyTimeSlots(first));
       if (entries.some(entry => entry.site_id !== first.site_id || entry.work_date !== first.work_date ||

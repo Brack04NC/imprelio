@@ -18,7 +18,7 @@ export default async function PreventiviComputo({ searchParams }: {
   searchParams: Promise<{ azienda?: string | string[]; cantiere?: string; preventivo?: string; pdf?: string }>;
 }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'preventivi-computo');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const quoteParam = z.uuid().safeParse(query.preventivo);

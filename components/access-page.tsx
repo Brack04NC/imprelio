@@ -8,6 +8,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { requestWorkspace } from '@/lib/client-api';
 import { demoKey, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
 import { actionSchema, type Access, type Action, type Identity, type Member } from '@/lib/domain';
+import { managedRoles, organizationRoleLabels, type ManagedRole } from '@/lib/organization-roles';
+import type { SiteOption } from '@/lib/operation-types';
 import { demoMemberProfileChange, memberProfileAliasMaxLength, memberProfileIconLabels, memberProfileIcons, type MemberProfileIcon } from '@/lib/member-profile';
 import { Drawer } from './editor';
 import { Shell } from './shell';
@@ -15,7 +17,7 @@ import { UserAvatar } from './user-avatar';
 import styles from './access-page.module.css';
 
 function memberStatus(person: Member) {
-  return (person.role === 'admin' ? 'Amministratore' : 'Coordinatore') + ' · ' + (person.active ? 'Attivo' : 'Disattivato');
+  return organizationRoleLabels[person.role] + ' · ' + (person.active ? 'Attivo' : 'Disattivato');
 }
 
 function memberDefaultName(person: Member, identity: Identity) {
@@ -60,13 +62,65 @@ function MemberProfileEditor({ person, defaultName, busy, error, onClose, onSave
   </Drawer>;
 }
 
-export function AccessPage({ identity, initial, today, platformAccess }: {
-  identity: Identity; initial: Access; today: string; platformAccess: boolean;
+function MemberScopeEditor({ person, sites, rolesAvailable, busy, error, onClose, onSave }: {
+  person?: Member; sites: SiteOption[]; rolesAvailable: boolean; busy: boolean; error: string;
+  onClose: () => void; onSave: (action: Action) => void;
+}) {
+  const [role, setRole] = useState<ManagedRole>(person?.role && person.role !== 'admin' ? person.role : 'coordinator');
+  const [all, setAll] = useState(person?.all_sites ?? false);
+  const [selected, setSelected] = useState(person?.site_ids ?? []);
+  const availableSites = new Set(sites.map(site => site.id));
+  const siteIds = selected.filter(id => availableSites.has(id));
+  const needsSites = role === 'foreman' && !all && !siteIds.length;
+  const [validation, setValidation] = useState('');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    if (needsSites) {
+      setValidation('Seleziona almeno un cantiere o scegli tutti i cantieri.');
+      return;
+    }
+    const scope = rolesAvailable ? { role, all_sites: role === 'foreman' && all, site_ids: role === 'foreman' && !all ? siteIds : [] } : {};
+    const parsed = actionSchema.safeParse(person ? { action: 'memberRole', id: person.user_id, ...scope } :
+      { action: 'invite', email: new FormData(event.currentTarget).get('email'), ...scope });
+    if (parsed.success) { setValidation(''); onSave(parsed.data); }
+    else setValidation('Controlla indirizzo email, ruolo e cantieri selezionati.');
+  }
+  return <Drawer title={person ? 'Modifica ruolo' : 'Invita utente'} busy={busy} onClose={onClose}>
+    <form onSubmit={submit} className="editor-form">
+      <fieldset className="form-grid drawer-fields" disabled={busy}>
+        {person ? <p>{person.email}</p> : <label>Indirizzo email <input autoFocus required name="email" type="email" maxLength={254} placeholder="nome@azienda.it"/></label>}
+        {rolesAvailable ? <label>Ruolo
+          <select value={role} onChange={event => { setRole(event.target.value as ManagedRole); setValidation(''); }}>
+            {managedRoles.map(option => <option value={option} key={option}>{organizationRoleLabels[option]}</option>)}
+          </select>
+        </label> : <p>Aggiorna il database alla migrazione 058 per assegnare i ruoli operativi.</p>}
+        {role === 'foreman' && <fieldset className={styles.scope}>
+          <legend>Cantieri assegnati</legend>
+          <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)}/> Tutti i cantieri</label>
+          {!all && (sites.length ? <div className={styles.siteList}>{sites.map(site => <label key={site.id}>
+            <input type="checkbox" checked={selected.includes(site.id)} onChange={event =>
+              setSelected(current => event.target.checked ? [...current, site.id] : current.filter(id => id !== site.id))}/>
+            <span>{site.name}{site.city ? ' · ' + site.city : ''}</span>
+          </label>)}</div> : <p>Nessun cantiere disponibile.</p>)}
+        </fieldset>}
+        {(validation || error) && <p className="form-error" role="alert">{validation || error}</p>}
+      </fieldset>
+      <footer className="drawer-footer"><button type="button" className="button secondary" disabled={busy} onClick={onClose}>Annulla</button>
+        <button className="button primary" disabled={busy}>{person ? 'Salva ruolo' : 'Invia invito'}</button>
+      </footer>
+    </form>
+  </Drawer>;
+}
+
+export function AccessPage({ identity, initial, sites, today, platformAccess }: {
+  identity: Identity; initial: Access; sites: SiteOption[]; today: string; platformAccess: boolean;
 }) {
   const router = useRouter();
   const [access, setAccess] = useState(initial);
   const [invite, setInvite] = useState(false);
   const [profile, setProfile] = useState<Member | null>(null);
+  const [memberScope, setMemberScope] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -74,7 +128,7 @@ export function AccessPage({ identity, initial, today, platformAccess }: {
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => { if (identity.demo) setAccess(getDemo(today).access); }, [identity.demo, today]);
-  function close() { setInvite(false); setProfile(null); setError(''); requestAnimationFrame(() => trigger.current?.focus()); }
+  function close() { setInvite(false); setProfile(null); setMemberScope(null); setError(''); requestAnimationFrame(() => trigger.current?.focus()); }
   async function run(action: Action) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -98,7 +152,7 @@ export function AccessPage({ identity, initial, today, platformAccess }: {
       }
       if (action.action === 'memberProfile') setNotice('Profilo aggiornato.');
       else setNotice(action.action === 'invite' ? (identity.demo ? 'Invito aggiunto nella demo.' : 'Email di invito inviata.') : 'Accesso aggiornato.');
-      if (invite || profile) close();
+      if (invite || profile || memberScope) close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Operazione non riuscita.');
       if (action.action === 'invite' && !identity.demo) {
@@ -107,15 +161,11 @@ export function AccessPage({ identity, initial, today, platformAccess }: {
     } finally { setBusy(false); inFlight.current = false; }
   }
 
-  function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const result = actionSchema.safeParse({ action: 'invite', email: String(new FormData(event.currentTarget).get('email') ?? '').trim() });
-    if (result.success) void run(result.data);
-    else setError('Inserisci un indirizzo email valido.');
-  }
+  const rolesAvailable = identity.demo || access.rolesAvailable === true;
 
   return <Shell identity={identity} section="accessi">
-    <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita i coordinatori e gestisci gli accessi all’azienda.</p></div><button className="button primary" aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; setError(''); setInvite(true); }}><Plus size={19}/> Invita coordinatore</button></section>
+    <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita utenti e assegna ruoli e cantieri.</p></div><button className="button primary" aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; setError(''); setInvite(true); }}><Plus size={19}/> Invita utente</button></section>
+    {!identity.demo && <p className="back-link"><Link className="button text-button" href={`/accessi/cronologia?azienda=${identity.org.id}`} prefetch={false}>Cronologia delle modifiche <ArrowUpRight size={16} aria-hidden="true"/></Link></p>}
     {platformAccess && <section className="panel access-panel" aria-labelledby="platform-access-title">
       <header className="panel-header">
         <div><h2 id="platform-access-title">Aziende e utenti</h2><p>Consulta gli account e i riepiloghi delle aziende, incluse le demo.</p></div>
@@ -131,29 +181,29 @@ export function AccessPage({ identity, initial, today, platformAccess }: {
       </div>
     </section>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
-    {error && !invite && !profile && <p role="alert" className="form-error">{error}</p>}
+    {error && !invite && !profile && !memberScope && <p role="alert" className="form-error">{error}</p>}
     <section className="panel access-panel">
       <header className="panel-header"><div><h2>Utenti</h2><p>{access.members.length} profili</p></div><span className="agenda-heading-icon"><Users size={20}/></span></header>
       <ul className={`access-list ${styles.members}`}>{access.members.map(person => <li key={person.user_id}>
         <UserAvatar name={person.profile_alias || memberDefaultName(person, identity)} icon={person.profile_icon}/>
-        <div><strong>{person.profile_alias || person.email}</strong>{person.profile_alias && <small>{person.email}</small>}<small>{memberStatus(person)}</small></div>
+        <div><strong>{person.profile_alias || person.email}</strong>{person.profile_alias && <small>{person.email}</small>}<small>{memberStatus(person)}</small>
+          {person.role === 'foreman' && <small>{person.all_sites ? 'Tutti i cantieri' : `${person.site_ids?.length ?? 0} cantieri assegnati`}</small>}
+        </div>
         <span className={styles.actions}>
           <button className="button secondary" disabled={busy} aria-haspopup="dialog" aria-label={`Modifica profilo di ${person.email}`}
             onClick={event => { trigger.current = event.currentTarget; setError(''); setProfile(person); }}>Modifica profilo</button>
-          {person.role === 'coordinator' && <button className="button secondary" disabled={busy} onClick={() => run({ action: 'member', id: person.user_id, active: !person.active })}>{person.active ? 'Disattiva' : 'Riattiva'}</button>}
+          {rolesAvailable && person.role !== 'admin' && <button className="button secondary" disabled={busy} aria-haspopup="dialog"
+            onClick={event => { trigger.current = event.currentTarget; setError(''); setMemberScope(person); }}>Modifica ruolo</button>}
+          {person.role !== 'admin' && <button className="button secondary" disabled={busy} onClick={() => run({ action: 'member', id: person.user_id, active: !person.active })}>{person.active ? 'Disattiva' : 'Riattiva'}</button>}
         </span>
       </li>)}</ul>
     </section>
     <section className="panel access-panel">
       <header className="panel-header"><div><h2>Inviti in attesa</h2><p>{access.invitations.length} {access.invitations.length === 1 ? 'invito' : 'inviti'}</p></div><span className="agenda-heading-icon"><Mail size={20}/></span></header>
-      {access.invitations.length ? <ul className="access-list">{access.invitations.map(entry => <li key={entry.email}><div><strong>{entry.email}</strong></div><button className="button secondary" disabled={busy} onClick={() => run({ action: 'invite', email: entry.email })}>Reinvia</button></li>)}</ul> : <div className="empty">Nessun invito in attesa.</div>}
+      {access.invitations.length ? <ul className="access-list">{access.invitations.map(entry => <li key={entry.email}><div><strong>{entry.email}</strong><small>{organizationRoleLabels[entry.role ?? 'coordinator']}</small></div><button className="button secondary" disabled={busy} onClick={() => run({ action: 'invite', email: entry.email, role: entry.role, all_sites: entry.all_sites, site_ids: entry.site_ids })}>Reinvia</button></li>)}</ul> : <div className="empty">Nessun invito in attesa.</div>}
     </section>
-    {invite && <Drawer title="Invita coordinatore" busy={busy} onClose={close}>
-      <form onSubmit={send} className="editor-form"><fieldset className="form-grid drawer-fields" disabled={busy}>
-        <label>Indirizzo email <input autoFocus required name="email" type="email" maxLength={254} placeholder="nome@azienda.it"/></label>
-        {error && <p className="form-error" role="alert">{error}</p>}
-      </fieldset><footer className="drawer-footer"><button type="button" className="button secondary" disabled={busy} onClick={close}>Annulla</button><button className="button primary" disabled={busy}>{busy ? 'Invio…' : 'Invia invito'}</button></footer></form>
-    </Drawer>}
+    {(invite || memberScope) && <MemberScopeEditor key={memberScope?.user_id ?? 'invite'} person={memberScope ?? undefined}
+      sites={sites} rolesAvailable={rolesAvailable} busy={busy} error={error} onClose={close} onSave={run}/>}
     {profile && <MemberProfileEditor key={profile.user_id} person={profile} defaultName={memberDefaultName(profile, identity)}
       busy={busy} error={error} onClose={close} onSave={(alias, icon) => {
         const result = actionSchema.safeParse({ action: 'memberProfile', id: profile.user_id, profile_alias: alias, profile_icon: icon });

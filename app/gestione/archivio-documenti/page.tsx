@@ -13,7 +13,7 @@ export default async function DocumentArchivePage({ searchParams }: {
   searchParams: Promise<{ azienda?: string | string[]; cantiere?: string; tipo?: string; importa?: string }>;
 }) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'archivio-documenti');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const sites = db ? [] : demoSiteOptions(romeDate());
   const site = z.uuid().safeParse(query.cantiere);

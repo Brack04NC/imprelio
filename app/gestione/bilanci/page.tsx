@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { BookOpen, ReceiptText } from 'lucide-react';
+import { BookOpen, ChartNoAxesCombined, ReceiptText } from 'lucide-react';
 import { redirect } from 'next/navigation';
 import { BusinessReportSection } from '@/components/business-report-section';
 import { FinanceLedger } from '@/components/finance-ledger';
@@ -12,6 +12,7 @@ import { financeSamples } from '@/lib/finance';
 import { isFinanceMigrationMissing, readFinance } from '@/lib/finance-backend';
 import { operationSites } from '@/lib/operations-backend';
 import { demoSiteOptions } from '@/lib/operations-demo';
+import { canManageSiteCosts } from '@/lib/site-costs';
 
 type BilanciProps = {
   searchParams: Promise<{ azienda?: string | string[]; vista?: string; dal?: string; al?: string; cantiere?: string }>;
@@ -24,7 +25,7 @@ export async function generateMetadata({ searchParams }: BilanciProps): Promise<
 
 export default async function Bilanci({ searchParams }: BilanciProps) {
   const query = await searchParams;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'bilanci');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const statement = query.vista === 'estratti';
@@ -33,6 +34,7 @@ export default async function Bilanci({ searchParams }: BilanciProps) {
     if (typeof query[key] === 'string') scope.set(key, query[key]);
   }
   const balanceHref = '/gestione/bilanci' + (scope.size ? '?' + scope : '');
+  const siteCostsHref = '/gestione/consuntivo-cantieri' + (scope.size ? '?' + scope : '');
   scope.set('vista', 'estratti');
   const statementHref = '/gestione/bilanci?' + scope;
   const [ledger, sites] = statement ? (db ? await Promise.all([
@@ -50,6 +52,7 @@ export default async function Bilanci({ searchParams }: BilanciProps) {
     <nav className={styles.financeNavigation} aria-label="Schede di contabilità">
       <Link className="button secondary" href={balanceHref} aria-current={statement ? undefined : 'page'}><BookOpen size={17}/> Bilancio gestionale</Link>
       <Link className="button secondary" href={statementHref} aria-current={statement ? 'page' : undefined}><ReceiptText size={17}/> Estratti conto</Link>
+      {canManageSiteCosts(identity.org.role) && <Link className="button secondary" href={siteCostsHref}><ChartNoAxesCombined size={17}/> Consuntivo cantieri</Link>}
     </nav>
     {statement ? ledger ? <FinanceLedger key={identity.org.id} identity={identity} initial={ledger} sites={sites} today={today}/>
       : <section className="empty panel">

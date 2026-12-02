@@ -5,17 +5,20 @@ import { useRouter } from 'next/navigation';
 import { CalendarDays, ChevronLeft, ChevronRight, Pencil, Plus, RefreshCw, Truck, Users, Wrench, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { shiftCalendar } from '@/lib/calendar';
+import { attendanceKey } from '@/lib/attendance-demo';
+import { crewMembershipsKey } from '@/lib/crew-memberships-demo';
 import { demoKey } from '@/lib/demo';
 import { formatDate, type Identity } from '@/lib/domain';
 import { formatStockQuantity, parseStockQuantity } from '@/lib/operation-resources';
 import { operationsKey } from '@/lib/operations-demo';
 import { siteStaffAssignmentsKey } from '@/lib/site-staff-assignments-demo';
+import { parseStaffAvailabilityConflict, StaffAvailabilityError } from '@/lib/staff-availability';
 import { demoTrashKey } from '@/lib/trash-storage';
 import { assigneeGroups, describeVehiclePeriod, isSelectableVehicle, vehicleAssignmentsKey, type VehicleAssignment } from '@/lib/vehicle-assignments';
 import { overlapsVehicleMaintenance } from '@/lib/vehicle-maintenance';
 import { periodsOverlap, type VehiclePeriod } from '@/lib/vehicle-periods';
 import {
-  isWeeklyVehicleDay, maxWeeklyStaffEntries, maxWeeklyTimeSlots, validateWeeklyProgramAction, weeklyDayPeriods, weeklyEquipmentAvailable, weeklyProgramSelection,
+  isWeeklyVehicleDay, maxWeeklyEquipmentItems, maxWeeklyStaffEntries, maxWeeklyTimeSlots, validateWeeklyProgramAction, weeklyDayPeriods, weeklyEquipmentAvailable, weeklyProgramSelection,
   weeklyStaffCovers, weeklyStaffPeriods, weeklyTimeSlots, weeklyVehicleIncludes, type WeeklyProgramAction, type WeeklyProgramData,
   type WeeklyProgramHours, type WeeklyProgramTimeSlot,
 } from '@/lib/weekly-program';
@@ -23,6 +26,7 @@ import { readLocalWeeklyProgram, weeklyEquipmentKey, writeLocalWeeklyProgram } f
 import { Drawer, focusOnDialogOpen } from './editor';
 import { StatusToast } from './feedback-toast';
 import { orgLink } from './shell';
+import { StaffAvailabilityNotice } from './staff-availability-notice';
 import styles from './weekly-program.module.css';
 
 type Staff = WeeklyProgramData['staff'][number];
@@ -37,8 +41,10 @@ type EditorState = { day: string; siteId: string } & (
 );
 
 const typeLabels: Record<AssignmentType, string> = { staff: 'Personale e squadre', equipment: 'Attrezzatura', vehicle: 'Veicolo' };
-const demoKeys = [null, demoKey, operationsKey, siteStaffAssignmentsKey, weeklyEquipmentKey, demoTrashKey, vehicleAssignmentsKey];
-const emptyStaffResources = { articleId: '', quantity: '1', equipmentAssignee: '', vehicleId: '', vehicleAssignee: '' };
+const demoKeys = [null, demoKey, operationsKey, siteStaffAssignmentsKey, weeklyEquipmentKey, demoTrashKey, vehicleAssignmentsKey,
+  attendanceKey, crewMembershipsKey];
+type EquipmentDraft = { id: string; articleId: string; quantity: string; assignee: string };
+const emptyStaffResources = { equipment: [] as EquipmentDraft[], vehicleId: '', vehicleAssignee: '' };
 
 class ProgramRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -50,6 +56,8 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
+    const conflict = parseStaffAvailabilityConflict(result?.conflict);
+    if (conflict) throw new StaffAvailabilityError(conflict);
     throw new ProgramRequestError(result?.error || 'Impossibile completare l’operazione. Riprova.', response.status);
   }
   return result;
@@ -324,8 +332,12 @@ function ProgramDay({ day, today, selected, data, identity, siteId, canAdd, canE
                 const periods = weeklyStaffPeriods(row, day);
                 const conflicts = otherSites(staff, data.sites, row.assignee_id, site.id,
                   periods.map(period => ({ ...period, start_date: day, end_date: day })));
+                const availability = data.staffAvailability?.find(entry => entry.assignment_id === row.id && entry.work_date === day);
                 const content = <><Users size={15} aria-hidden="true"/><span><strong>{name}</strong><small>{roleLabel(person)}</small>{timeLines(periods)}
-                  {conflicts && <span className={styles.conflict}>Anche in {conflicts}</span>}
+                  {(conflicts || availability?.parallel) && <span className={styles.conflict}>
+                    {conflicts ? `Anche in ${conflicts}` : 'Personale impegnato anche in un altro cantiere'}
+                  </span>}
+                  {availability?.absent && <span className={styles.conflict}>Da rivedere · Personale non disponibile</span>}
                   {person?.archived && <small>Archiviata</small>}
                 </span></>;
                 return <li key={row.id}>{person && !person.archived
@@ -393,16 +405,17 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   });
   const nextTimeKey = useRef(timeRows.length);
   const timeToFocus = useRef<string | null>(null);
+  const equipmentToFocus = useRef<string | null>(null);
   const [people, setPeople] = useState<string[]>([]);
   const [staffResources, setStaffResources] = useState(emptyStaffResources);
-  const staffResourceIds = useRef({ equipment: '', vehicle: '' });
+  const staffVehicleId = useRef('');
   const [person, setPerson] = useState(editor.mode === 'add' ? '' : editor.row.assignee_id ?? '');
   const [articleId, setArticleId] = useState(editor.mode === 'equipment' ? editor.row.article_id : '');
   const [vehicleId, setVehicleId] = useState(editor.mode === 'vehicle' ? editor.row.vehicle_id : '');
   const [quantity, setQuantity] = useState(editor.mode === 'equipment' ? editor.row.quantity : '1');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | StaffAvailabilityError>('');
   const [canRefresh, setCanRefresh] = useState(false);
   const [otherWeek, setOtherWeek] = useState<WeeklyProgramData | null>(null);
   const [weekFailure, setWeekFailure] = useState<{ weekStart: string; message: string } | null>(null);
@@ -466,20 +479,17 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     : people.length > 0 && staffRecipients.length === people.length;
   const showStaffResources = addingStaff && staffPicked && Boolean(site && current && validDay);
   const onlyStaffRecipient = staffRecipients.length === 1 ? staffRecipients[0] : null;
-  const equipmentAssignee = onlyStaffRecipient?.id ?? staffResources.equipmentAssignee;
   const vehicleAssignee = onlyStaffRecipient?.id ?? staffResources.vehicleAssignee;
-  const selectedArticleId = addingStaff ? staffResources.articleId : articleId;
   const selectedVehicleId = addingStaff ? staffResources.vehicleId : vehicleId;
-  const selectedQuantity = addingStaff ? staffResources.quantity : quantity;
   const addVehicleStaff = eligible.length === 0;
   const vehiclePeople = addVehicleStaff ? assignees : eligible;
   const vehiclePerson = eligible.length === 1 ? eligible[0].id : person;
   const articles = current?.articles.filter(item => item.available !== false) ?? [];
-  const article = articles.find(item => item.id === selectedArticleId);
+  const article = articles.find(item => item.id === articleId);
   const available = current && article && validHours
     ? weeklyEquipmentAvailable(article, current.equipment, day, editor.mode === 'equipment' ? editor.row.id : undefined, times)
     : null;
-  const amount = parseStockQuantity(selectedQuantity);
+  const amount = parseStockQuantity(quantity);
   const shortage = available !== null && amount !== null ? amount - available : 0n;
   const vehicleOptions = (type === 'vehicle' || showStaffResources) && current ? current.vehicles.filter(isSelectableVehicle).map(item => {
     const conflicts = validHours ? current.vehicleAssignments.flatMap(row => {
@@ -502,7 +512,19 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   </ul>;
   const personAtSite = eligible.some(item => item.id === person);
   const validQuantity = amount !== null && amount > 0n;
-  const staffResourcesReady = (!staffResources.articleId || (article && validQuantity && staffRecipients.some(item => item.id === equipmentAssignee))) &&
+  const equipmentRows = staffResources.equipment.map(row => ({ ...row,
+    recipient: onlyStaffRecipient?.id ?? row.assignee,
+    article: articles.find(item => item.id === row.articleId), amount: parseStockQuantity(row.quantity),
+  }));
+  const equipmentLinks = equipmentRows.map(row => `${row.articleId}:${row.recipient}`);
+  const duplicateEquipment = equipmentRows.some((row, index) => row.articleId && row.recipient
+    && equipmentLinks.indexOf(equipmentLinks[index]) !== index);
+  const plannedAmounts = new Map<string, bigint>();
+  for (const row of equipmentRows) {
+    if (row.article && row.amount) plannedAmounts.set(row.articleId, (plannedAmounts.get(row.articleId) ?? 0n) + row.amount);
+  }
+  const staffResourcesReady = !duplicateEquipment && equipmentRows.every(row => row.article && row.amount !== null && row.amount > 0n
+    && staffRecipients.some(item => item.id === row.recipient)) &&
     (!staffResources.vehicleId || (selectedVehicle && !selectedVehicle.unavailable && staffRecipients.some(item => item.id === vehicleAssignee)));
   const vehiclePicked = Boolean(selectedVehicle && !selectedVehicle.unavailable && vehiclePeople.some(item => item.id === vehiclePerson));
   const ready = Boolean(current && !lookupError && validDay && validHours && canSaveAtSite && (
@@ -514,6 +536,11 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     timeToFocus.current = null;
   }, [timeRows]);
 
+  useEffect(() => {
+    if (equipmentToFocus.current) document.getElementById(equipmentToFocus.current)?.focus();
+    equipmentToFocus.current = null;
+  }, [staffResources.equipment]);
+
   function updateTime(key: string, field: keyof TimeSlot, value: string) {
     setTimeRows(rows => rows.map(row => row.key === key ? { ...row, [field]: value } : row));
     setError('');
@@ -523,6 +550,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     const key = String(nextTimeKey.current++);
     timeToFocus.current = hoursHintId + '-start-' + key;
     setTimeRows(rows => [...rows, { key, start_time: '', end_time: '' }]);
+    setError('');
   }
 
   function removeTime(key: string) {
@@ -536,7 +564,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   function clearStaffSelection() {
     setPeople([]);
     setStaffResources(emptyStaffResources);
-    staffResourceIds.current = { equipment: '', vehicle: '' };
+    staffVehicleId.current = '';
   }
 
   function changeStaffSelection(id: string, checked: boolean) {
@@ -546,7 +574,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       setPeople(next);
       if (!checked) setStaffResources(previous => ({
         ...previous,
-        equipmentAssignee: previous.equipmentAssignee === id ? '' : previous.equipmentAssignee,
+        equipment: previous.equipment.map(row => row.assignee === id ? { ...row, assignee: '' } : row),
         vehicleAssignee: previous.vehicleAssignee === id ? '' : previous.vehicleAssignee,
       }));
     }
@@ -556,6 +584,24 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   function updateStaffResources(update: Partial<typeof emptyStaffResources>) {
     setStaffResources(previous => ({ ...previous, ...update }));
     setError('');
+  }
+
+  function updateEquipment(id: string, change: Partial<EquipmentDraft>) {
+    updateStaffResources({ equipment: staffResources.equipment.map(row => row.id === id ? { ...row, ...change } : row) });
+  }
+
+  function addEquipment() {
+    const id = crypto.randomUUID();
+    equipmentToFocus.current = descriptionId + '-equipment-' + id;
+    updateStaffResources({ equipment: [...staffResources.equipment,
+      { id, articleId: '', quantity: '1', assignee: onlyStaffRecipient?.id ?? '' }] });
+  }
+
+  function removeEquipment(id: string, index: number) {
+    const equipment = staffResources.equipment.filter(item => item.id !== id);
+    const next = equipment[Math.min(index, equipment.length - 1)];
+    equipmentToFocus.current = descriptionId + (next ? '-equipment-' + next.id : '-add-equipment');
+    updateStaffResources({ equipment });
   }
 
   function changeSite(value: string) {
@@ -603,14 +649,14 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             action: 'staff_save' as const, ...schedule, assignee_id,
             expected_updated_at: current.staff.find(row => row.site_id === site && row.assignee_id === assignee_id)?.updated_at ?? null,
           }));
-          const equipment = staffResources.articleId ? {
-            id: staffResourceIds.current.equipment ||= crypto.randomUUID(), assignee_id: equipmentAssignee,
-            article_id: staffResources.articleId, quantity: staffResources.quantity,
-          } : undefined;
+          const equipment = equipmentRows.map(row => ({ id: row.id, assignee_id: row.recipient,
+            article_id: row.articleId, quantity: row.quantity }));
           const vehicle = staffResources.vehicleId ? {
-            id: staffResourceIds.current.vehicle ||= crypto.randomUUID(), assignee_id: vehicleAssignee, vehicle_id: staffResources.vehicleId,
+            id: staffVehicleId.current ||= crypto.randomUUID(), assignee_id: vehicleAssignee, vehicle_id: staffResources.vehicleId,
           } : undefined;
-          action = equipment || vehicle ? { action: 'staff_with_resources', entries, equipment, vehicle } : { action: 'staff_batch', entries };
+          action = equipment.length || vehicle ? { action: 'staff_with_resources', entries, vehicle,
+            ...(equipment.length > 1 ? { equipment_items: equipment } : { equipment: equipment[0] }) }
+            : { action: 'staff_batch', entries };
         } else {
           stableId.current ||= crypto.randomUUID();
           const id = stableId.current;
@@ -623,8 +669,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       }
       await onSave(validateWeeklyProgramAction(action));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
-      if ((failure instanceof ProgramRequestError && failure.status === 409) || identity.demo) setCanRefresh(true);
+      setError(failure instanceof StaffAvailabilityError ? failure : failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
+      if (!(failure instanceof StaffAvailabilityError) && ((failure instanceof ProgramRequestError && failure.status === 409) || identity.demo)) setCanRefresh(true);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -635,7 +681,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   if (type === 'staff' && site && current && validDay) {
     if (editor.mode === 'staff') {
       staffFields = <label>Persona o squadra
-        <select value={person} onChange={event => setPerson(event.target.value)} required>
+      <select value={person} onChange={event => { setPerson(event.target.value); setError(''); }} required>
           <option value="">Seleziona persona o squadra</option>
           {person && !staffOptions.some(item => item.id === person) && <option value={person} disabled>Risorsa già assegnata al cantiere</option>}
           {staffOptions.map(item => <option key={item.id} value={item.id}>{item.title} · {roleLabel(item)}</option>)}
@@ -658,25 +704,58 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   }
 
   const equipmentFields = <>
-    <label>Attrezzatura <select value={selectedArticleId} required={!addingStaff} onChange={event => {
-      if (addingStaff) updateStaffResources({ articleId: event.target.value });
-      else setArticleId(event.target.value);
-    }}>
-      <option value="">{addingStaff ? 'Nessuna attrezzatura' : 'Seleziona attrezzatura'}</option>
-      {selectedArticleId && !article && <option value={selectedArticleId} disabled>Attrezzatura non disponibile</option>}
+    <label>Attrezzatura <select value={articleId} required onChange={event => setArticleId(event.target.value)}>
+      <option value="">Seleziona attrezzatura</option>
+      {articleId && !article && <option value={articleId} disabled>Attrezzatura non disponibile</option>}
       {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
     </select></label>
-    {(!addingStaff || selectedArticleId) && <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={selectedQuantity}
-      inputMode="decimal" maxLength={13} required onChange={event => {
-        if (addingStaff) updateStaffResources({ quantity: event.target.value });
-        else setQuantity(event.target.value);
-      }} aria-describedby={available === null ? undefined : descriptionId}/></label>}
+    <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={quantity}
+      inputMode="decimal" maxLength={13} required onChange={event => setQuantity(event.target.value)}
+      aria-describedby={available === null ? undefined : descriptionId}/></label>
     {available !== null && <p className={shortage > 0n ? styles.conflict : styles.fieldHint} id={descriptionId} aria-live="polite">
       {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
       {shortage > 0n && ` Mancano ${formatStockQuantity(shortage)} ${article?.unit}.`}
     </p>}
-    {addingStaff && selectedArticleId && !validQuantity && <p className={styles.conflict} role="status">Inserisci una quantità positiva con al massimo tre decimali.</p>}
-    {!addingStaff && articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}
+    {articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}
+  </>;
+
+  const staffEquipmentFields = <>
+    {equipmentRows.map((row, index) => {
+      const availableStock = current && row.article && validHours ? weeklyEquipmentAvailable(row.article, current.equipment, day, undefined, times) : null;
+      const missing = availableStock === null ? 0n : (plannedAmounts.get(row.articleId) ?? 0n) - availableStock;
+      const note = descriptionId + '-' + row.id;
+      const field = descriptionId + '-equipment-' + row.id;
+      return <div key={row.id} className={styles.equipmentRow} role="group" aria-labelledby={field + '-label'}>
+        <div className={styles.equipmentRowTop}>
+          <label><span id={field + '-label'}>Attrezzatura {equipmentRows.length > 1 && index + 1}</span><select id={field} value={row.articleId} required
+            onChange={event => updateEquipment(row.id, { articleId: event.target.value })}>
+            <option value="">Seleziona attrezzatura</option>
+            {row.articleId && !row.article && <option value={row.articleId} disabled>Attrezzatura non disponibile</option>}
+            {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+          </select></label>
+          <button type="button" className="icon-button" aria-label={`Rimuovi ${row.article?.title ?? 'attrezzatura'} dalla riga ${index + 1}`}
+            onClick={() => removeEquipment(row.id, index)}>
+            <X size={17} aria-hidden="true"/>
+          </button>
+        </div>
+        <label>Quantità {row.article?.unit ? `(${row.article.unit})` : ''}<input value={row.quantity} inputMode="decimal" maxLength={13} required
+          onChange={event => updateEquipment(row.id, { quantity: event.target.value })}
+          aria-describedby={availableStock === null ? undefined : note}/></label>
+        {!onlyStaffRecipient && staffRecipientField('Destinatario attrezzatura', row.recipient, value => updateEquipment(row.id, { assignee: value }))}
+        {availableStock !== null && <p className={missing > 0n ? styles.conflict : styles.fieldHint} id={note} aria-live="polite">
+          {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(availableStock < 0n ? 0n : availableStock)} {row.article?.unit}.
+          {missing > 0n && ` Mancano ${formatStockQuantity(missing)} ${row.article?.unit} per le quantità richieste.`}
+        </p>}
+        {row.articleId && (row.amount === null || row.amount <= 0n) && <p className={styles.conflict} role="status">
+          Inserisci una quantità positiva con al massimo tre decimali.
+        </p>}
+      </div>;
+    })}
+    {duplicateEquipment && <p className={styles.conflict} role="status">Per lo stesso destinatario somma le quantità in una sola riga per attrezzatura.</p>}
+    {articles.length > 0 && equipmentRows.length < maxWeeklyEquipmentItems && <button id={descriptionId + '-add-equipment'}
+      type="button" className={`button secondary ${styles.addTime}`} onClick={addEquipment}>
+      <Plus size={16} aria-hidden="true"/> Aggiungi attrezzatura
+    </button>}
   </>;
 
   const vehicleFields = <>
@@ -699,8 +778,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       : vehicleWarnings)}
   </>;
 
-  function staffRecipientField(label: string, value: string, field: 'equipmentAssignee' | 'vehicleAssignee') {
-    return <label>{label} <select value={value} onChange={event => updateStaffResources({ [field]: event.target.value })} required>
+  function staffRecipientField(label: string, value: string, onChange: (value: string) => void) {
+    return <label>{label} <select value={value} onChange={event => onChange(event.target.value)} required>
       <option value="">Seleziona persona o squadra</option>
       {staffRecipients.map(item => <option key={item.id} value={item.id}>{item.title} · {roleLabel(item)}</option>)}
     </select></label>;
@@ -756,13 +835,12 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
           </div>}
           {staffFields}
           {showStaffResources && <fieldset className={styles.staffResources}>
-            <legend>Attrezzatura e veicolo (facoltativi)</legend>
+            <legend>Attrezzature e veicolo (facoltativi)</legend>
             <p className={styles.fieldHint}>Le dotazioni seguono gli orari dell’assegnazione.</p>
-            {equipmentFields}
-            {selectedArticleId && !onlyStaffRecipient && staffRecipientField('Destinatario attrezzatura', equipmentAssignee, 'equipmentAssignee')}
+            {staffEquipmentFields}
             {vehicleFields}
-            {selectedVehicleId && !onlyStaffRecipient && staffRecipientField('Destinatario veicolo', vehicleAssignee, 'vehicleAssignee')}
-            {onlyStaffRecipient && (selectedArticleId || selectedVehicleId) && <p className={styles.recipientNotice} role="status">
+            {selectedVehicleId && !onlyStaffRecipient && staffRecipientField('Destinatario veicolo', vehicleAssignee, value => updateStaffResources({ vehicleAssignee: value }))}
+            {onlyStaffRecipient && (equipmentRows.length > 0 || selectedVehicleId) && <p className={styles.recipientNotice} role="status">
               Dotazioni per <strong>{onlyStaffRecipient.title}</strong>
             </p>}
           </fieldset>}
@@ -797,7 +875,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             </Link>
           </>}
         </>}
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {error instanceof StaffAvailabilityError ? <StaffAvailabilityNotice conflict={error.conflict} orgId={identity.org.id}/>
+          : error && <p className="form-error" role="alert">{error}</p>}
         {canRefresh && <button type="button" className="button secondary" onClick={() => { onClose(); onRefresh(); }}>Chiudi e aggiorna il programma</button>}
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>

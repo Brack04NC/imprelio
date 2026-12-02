@@ -15,10 +15,10 @@ import { demoSiteOptions } from '@/lib/operations-demo';
 export const metadata: Metadata = { title: 'Presenze' };
 
 export default async function Presenze({ searchParams }: {
-  searchParams: Promise<{ azienda?: string | string[]; mese?: string; giorno?: string; persona?: string }>;
+  searchParams: Promise<{ azienda?: string | string[]; mese?: string; giorno?: string; persona?: string; assenza?: string }>;
 }) {
   const query = await searchParams;
-  const { db, identity, signedIn } = await pageSession(query.azienda);
+  const { db, identity, signedIn } = await pageSession(query.azienda, 'presenze');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const month = attendanceMonth(query.mese, today);
@@ -26,6 +26,7 @@ export default async function Presenze({ searchParams }: {
   const { from, to } = attendanceMonthRange(month);
   const selected = z.uuid().safeParse(query.persona);
   const person = selected.success ? selected.data.toLowerCase() : '';
+  const absence = z.uuid().safeParse(query.assenza);
 
   const currentDay = day.success && day.data.startsWith(month) ? day.data : today.startsWith(month) ? today : month + '-01';
   const data = db ? await Promise.all([
@@ -39,6 +40,7 @@ export default async function Presenze({ searchParams }: {
   return <Shell identity={identity} section="presenze">
     {data ? <AttendanceCalendar key={identity.org.id} identity={identity} today={today} month={month} person={person}
       initialDay={currentDay} requestedDay={day.success && day.data.startsWith(month) ? day.data : undefined} counts={data.counts}
+      requestedAbsence={absence.success ? absence.data.toLowerCase() : undefined}
       initial={data.entries} people={data.people} sites={data.sites}/> : <>
       <header className="page-header"><div><h1>Presenze</h1></div></header>
       <section className="panel empty">

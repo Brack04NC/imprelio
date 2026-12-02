@@ -1,0 +1,126 @@
+create function public.imprelio_restore_backup(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  dataset text;
+  entry jsonb;
+  result jsonb := '{}';
+  target uuid;
+  linked uuid;
+  written uuid;
+  selected uuid[];
+  name_key text;
+  processed_ids uuid[];
+  client_ids uuid[] := '{}';
+  client_names text[] := '{}';
+  site_ids uuid[] := '{}';
+  ready integer;
+  duplicates integer;
+  blocked integer;
+  apply_restore boolean;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Il ripristino è riservato agli amministratori' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 2500000
+    or ((payload->>'source_org')::uuid) is distinct from org
+    or coalesce(payload->>'operation', '') not in ('preview', 'restore') then
+    raise exception 'Backup incompatibile con questa azienda' using errcode = '22023';
+  end if;
+  apply_restore := payload->>'operation' = 'restore';
+  if apply_restore then perform imprelio_private.lock_live_records(org); end if;
+
+  foreach dataset in array array['clients', 'sites', 'interventions'] loop
+    if jsonb_typeof(payload->dataset) is distinct from 'array' or jsonb_array_length(payload->dataset) > 1000 then
+      raise exception 'Dati del ripristino non validi' using errcode = '22023';
+    end if;
+    ready := 0;
+    duplicates := 0;
+    blocked := 0;
+    processed_ids := '{}';
+    for entry in select value from jsonb_array_elements(payload->dataset) loop
+      target := (entry->>'id')::uuid;
+      if target is null or target = any(processed_ids) then
+        raise exception 'Identificativi del ripristino non validi' using errcode = '22023';
+      end if;
+      processed_ids := array_append(processed_ids, target);
+
+      if dataset = 'clients' then
+        if exists (select 1 from public.clients c where c.organization_id = org and c.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        name_key := lower(btrim(entry->>'name'));
+        if name_key = any(client_names) or exists (select 1 from public.clients c where c.organization_id = org and lower(c.name) = name_key) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.clients (id, organization_id, name, contact_name, email, phone, address, notes)
+          values (target, org, btrim(entry->>'name'), coalesce(entry->>'contact_name', ''), lower(coalesce(entry->>'email', '')),
+            coalesce(entry->>'phone', ''), coalesce(entry->>'address', ''), coalesce(entry->>'notes', ''))
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        client_names := array_append(client_names, name_key);
+        client_ids := array_append(client_ids, target);
+      elsif dataset = 'sites' then
+        if exists (select 1 from public.sites s where s.organization_id = org and s.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'client_id')::uuid;
+        if linked is null or imprelio_private.is_trashed(org, 'client', linked)
+          or (not (linked = any(client_ids)) and not exists (select 1 from public.clients c where c.organization_id = org and c.id = linked)) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.sites (id, organization_id, client_id, name, city, address, manager, status, region_code)
+          values (target, org, linked, btrim(entry->>'name'), btrim(entry->>'city'), coalesce(entry->>'address', ''),
+            coalesce(entry->>'manager', ''), entry->>'status', entry->>'region_code')
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        site_ids := array_append(site_ids, target);
+      else
+        if exists (select 1 from public.interventions j where j.organization_id = org and j.id = target)
+          or imprelio_private.is_trashed(org, 'intervention', target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'site_id')::uuid;
+        select coalesce(array_agg(distinct value::uuid), '{}'::uuid[])
+          into selected from jsonb_array_elements_text(coalesce(entry->'assignee_ids', '[]'::jsonb));
+        if linked is null or imprelio_private.is_trashed(org, 'site', linked)
+          or (not (linked = any(site_ids)) and not exists (select 1 from public.sites s where s.organization_id = org and s.id = linked))
+          or exists (select 1 from unnest(selected) p(id) where not exists (
+            select 1 from public.operation_records r where r.organization_id = org and r.id = p.id
+              and r.kind in ('crew', 'employee', 'worker') and not imprelio_private.is_trashed(org, 'operation', r.id)
+          )) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time, assignee_ids)
+          values (target, org, linked, entry->>'kind', coalesce(entry->>'zone', ''), (entry->>'due_date')::date,
+            (entry->>'time')::time, coalesce(entry->>'notes', ''), entry->>'status', (entry->>'end_time')::time, selected)
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+      end if;
+      ready := ready + 1;
+    end loop;
+    result := result || jsonb_build_object(dataset, jsonb_build_object('ready', ready, 'duplicates', duplicates, 'blocked', blocked));
+  end loop;
+  return result;
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or check_violation or not_null_violation then
+    raise exception 'Controlla i dati del ripristino' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_restore_backup(uuid, jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_restore_backup(uuid, jsonb) to authenticated;

@@ -47,6 +47,8 @@ export function NotificationBell({ identity }: { identity: Identity }) {
 
   const active = feed?.items ?? [];
   const preview = active.slice(0, 6);
+  const incomplete = active.find(item => item.id.startsWith('agenda-incomplete'));
+  if (incomplete && !preview.some(item => item.id.startsWith('agenda-incomplete'))) preview[preview.length - 1] = incomplete;
   const partial = Boolean(feed?.unavailable.length);
   const href = orgLink('/notifiche?vista=cronologia', identity);
   return <>

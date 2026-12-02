@@ -39,7 +39,7 @@ export function AgendaRow({ job, showDate, edit, actions }: {
           <span>{job.site.name}{job.zone ? ' · ' + job.zone : ''}</span>
           <span className="agenda-when">
             {showDate && <time dateTime={job.due_date}>{formatDate(job.due_date, { day: 'numeric', month: 'short' })}</time>}
-            {job.time ? <><Clock3 size={13} aria-hidden="true"/>{job.time.slice(0, 5)}</> : 'Ora da definire'}
+            {job.time ? <><Clock3 size={13} aria-hidden="true"/>{job.time.slice(0, 5)}{job.end_time && '–' + job.end_time.slice(0, 5)}</> : 'Ora da definire'}
             {job.status !== 'scheduled' && <span className={`agenda-${job.status}`}>{jobLabels[job.status]}</span>}
           </span>
         </span>

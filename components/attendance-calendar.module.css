@@ -1,4 +1,5 @@
 .workspace { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr); align-items: start; gap: 16px; }
+.workspace[data-review] { grid-template-columns: minmax(0, 1fr); }
 .calendar, .detail { min-width: 0; }
 .calendar { padding: 15px; }
 .calendarHeader, .monthTitle, .monthNavigation { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -25,6 +26,8 @@
 .dayCounts > span { padding: 2px 4px; border-radius: 4px; font-size: .625rem; font-weight: min(900, calc(700 + var(--reading-weight-increase, 0))); white-space: nowrap; }
 .workCount { color: #155d41; background: #e5f3eb; }
 .absenceCount { color: #88400c; background: #fff1dc; }
+.plannedCount { color: #274c91; background: #e9f1ff; }
+.pendingCount { color: #6b4810; background: #fff0cb; }
 .mobileKey { display: none; }
 
 .detail { scroll-margin-block-start: 14px; }
@@ -36,7 +39,7 @@
 .entries, .slots { margin: 0; padding: 0; list-style: none; }
 .personGroup { padding: 12px 15px 6px; border-block-start: 1px solid var(--line); }
 .personHeading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-block-end: 4px; }
-.personHeading h3 { flex: 1 1 120px; min-width: 0; margin: 0; font-size: .9375rem; line-height: 1.4; overflow-wrap: anywhere; }
+.personHeading :is(h3, h4) { flex: 1 1 120px; min-width: 0; margin: 0; font-size: .9375rem; line-height: 1.4; overflow-wrap: anywhere; }
 .slot { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; min-height: 44px; }
 .slot + .slot { border-block-start: 1px solid var(--line); }
 .slotDetails { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding-block: 6px; }
@@ -67,6 +70,41 @@
 .drawerFooter { flex-wrap: wrap; }
 .danger { color: #fff; background: #972f29; border-color: #972f29; }
 .danger:hover { background: #7c261f; }
+.plannedCount, .pendingCount, .proposalBadge { font-weight: 650; }
+.monthReview, .monthReview select { min-width: 0; }
+.reviewFilters, .reviewActions, .proposalHeading, .proposalOrigins, .proposalActions, .proposalFooter,
+.monthActions, .reviewPagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reviewFilters { gap: 4px 16px; }
+.reviewFilters .personFilter { flex: 1 1 220px; max-width: 340px; min-width: 0; }
+.reviewHeader { padding: 15px; }
+.reviewHeader h2 { font-size: 1.1875rem; }
+.reviewMetrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.reviewMetrics div { flex: 1 1 125px; padding: 9px 10px; background: var(--surface-muted, #f8f9fc); border: 1px solid var(--line); border-radius: 8px; }
+.reviewMetrics dt { color: var(--muted); font-size: .8125rem; }
+.reviewMetrics dd { margin: 3px 0 0; font-size: .9375rem; font-weight: 680; font-variant-numeric: tabular-nums; }
+.reviewDayHeader { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 12px; padding: 4px 15px; border-block-start: 1px solid var(--line); background: var(--surface-muted, #f8f9fc); }
+.reviewDayHeader h3 { margin: 0; font-size: .875rem; }
+.reviewDayHeader h3::first-letter { text-transform: uppercase; }
+.reviewDayHeader button { min-height: 44px; font-size: .8125rem; }
+.reviewStatus { padding: 10px 15px; color: var(--muted); font-size: .875rem; }
+.reviewCheck { display: inline-flex; gap: 7px; align-items: center; min-height: 44px; cursor: pointer; font-size: .8125rem; }
+.reviewCheck input { width: 18px; height: 18px; accent-color: var(--brand); }
+.reviewCheck:has(:global(.sr-only)) { justify-content: center; width: 44px; }
+.proposal { display: grid; gap: 5px; padding: 8px 0; border-block-start: 1px solid var(--line); }
+.proposalBadge { width: fit-content; padding: 4px 7px; border-radius: 5px; color: #6b4810; background: #fff0cb; font-size: .75rem; line-height: 1.3; }
+.proposalBadge[data-state='planned'] { color: #274c91; background: #e9f1ff; }
+.proposalBadge[data-state='conflict'] { color: #8c2525; background: #fdecec; }
+.proposalFooter { justify-content: space-between; gap: 3px 10px; }
+.proposalOrigins { min-width: 0; gap: 0 12px; }
+.proposalOrigins a { display: inline-flex; align-items: center; min-height: 44px; color: var(--brand); font-size: .8125rem; text-decoration: underline; text-underline-offset: 2px; }
+.proposalActions { gap: 5px; }
+.proposalActions button { min-height: 44px; font-size: .8125rem; }
+.monthActions { justify-content: space-between; }
+.reviewPagination { justify-content: center; padding: 10px; border-block-start: 1px solid var(--line); }
+.selectedReviewRows { max-height: 220px; overflow-y: auto; margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: .8125rem; }
+.selectedReviewRows li { padding-block: 4px; }
+.medicalWarning { display: grid; gap: 6px; padding: 10px 13px; border: 1px solid #deb575; border-radius: 8px; background: #fff6e6; color: #643b12; font-size: .875rem; }
+.medicalWarning p { margin: 0; }
 
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
@@ -81,7 +119,13 @@
   .dayCounts > span > span { display: none; }
   .workCount::before { content: 'P '; }
   .absenceCount::before { content: 'A '; }
-  .mobileKey { display: flex; gap: 12px; margin-top: 8px; color: var(--muted); font-size: .6875rem; }
+  .plannedCount::before { content: 'Pr '; }
+  .pendingCount::before { content: 'V '; }
+  .mobileKey { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; color: var(--muted); font-size: .6875rem; }
+  .reviewFilters .personFilter { flex-basis: 100%; max-width: none; }
+  .reviewHeader { padding: 12px; }
+  .proposalFooter { align-items: start; }
+  .reviewActions { width: 100%; }
 }
 
 @media (max-width: 350px) {

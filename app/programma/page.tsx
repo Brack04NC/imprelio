@@ -15,7 +15,7 @@ type Props = {
 
 export default async function Programma({ searchParams }: Props) {
   const query = await searchParams;
-  const { identity, signedIn } = await pageSession(query.azienda);
+  const { identity, signedIn } = await pageSession(query.azienda, 'programma');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const date = calendarSelection('settimana', query.data, today)?.date ?? today;

@@ -6,7 +6,7 @@ import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 test('Il Programma salva personale e risorse insieme e annulla tutto in caso di conflitto', async t => {
   const db = await openReferenceSchema();
   t.after(() => db.close());
-  const [org, actor, outsider, client, site, otherSite, worker, crew, article, van, maintained] = Array.from({ length: 11 }, randomUUID);
+  const [org, actor, outsider, client, site, otherSite, worker, crew, article, van, maintained, scaffold] = Array.from({ length: 12 }, randomUUID);
   const day = '2026-03-25';
   const nextDay = '2026-03-26';
   const lastDay = '2026-03-27';
@@ -24,8 +24,9 @@ test('Il Programma salva personale e risorse insieme e annulla tutto in caso di 
     ($1,$3,'Squadra esterna','crew','available','{"team_type":"external"}','[]'),
     ($1,$4,'Avvitatore','article','active','{"category":"equipment","unit":"pz"}','[]'),
     ($1,$5,'Furgone','article','active','{"category":"vehicles"}','[]'),
-    ($1,$6,'Autogru','article','active','{"category":"vehicles","maintenance_from":"2026-03-26","maintenance_to":"2026-03-26"}','[]')`,
-    [org, worker, crew, article, van, maintained]);
+    ($1,$6,'Autogru','article','active','{"category":"vehicles","maintenance_from":"2026-03-26","maintenance_to":"2026-03-26"}','[]'),
+    ($1,$7,'Ponteggio mobile','article','active','{"category":"equipment","unit":"pz"}','[]')`,
+    [org, worker, crew, article, van, maintained, scaffold]);
   await db.exec('set role authenticated');
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [actor]);
   const call = (name, payload) => db.query(`select public.${name}($1,$2) as result`, [org, JSON.stringify(payload)]).then(r => r.rows[0].result);
@@ -94,8 +95,33 @@ test('Il Programma salva personale e risorse insieme e annulla tutto in caso di 
   assert.equal(allDayVehicle.equipment, null);
   assert.deepEqual(allDayVehicle.vehicle.periods, [{ start_date: lastDay, end_date: lastDay }]);
 
+  const multipleDay = '2026-03-28';
+  const firstItem = { ...equipment, id: randomUUID() };
+  const secondItem = { id: randomUUID(), assignee_id: crew, article_id: scaffold, quantity: '3' };
+  const multiple = { action: 'staff_with_resources', entries: [staff(worker, multipleDay), staff(crew, multipleDay)],
+    equipment_items: [firstItem, secondItem], vehicle: { ...vehicle, id: randomUUID() } };
+  const writeMultiple = data => call('imprelio_programme_write_v5', data);
+  const beforeMultiple = await read();
+  await assert.rejects(writeMultiple({ ...multiple, equipment_items: [firstItem, { ...secondItem, article_id: randomUUID() }] }), { code: 'P0002' });
+  await assert.rejects(writeMultiple({ ...multiple, equipment_items: [firstItem, { ...secondItem, assignee_id: outsider }] }), { code: '22023' });
+  await assert.rejects(writeMultiple({ ...multiple, equipment_items: [firstItem, { ...firstItem, id: randomUUID() }] }), { code: '22023' });
+  assert.deepEqual(await read(), beforeMultiple);
+  const multiSaved = await writeMultiple(multiple);
+  assert.deepEqual(multiSaved.equipment_items.map(row => [row.id, row.article_id, row.assignee_id, row.time_slots]),
+    [[firstItem.id, article, worker, time_slots], [secondItem.id, scaffold, crew, time_slots]]);
+  assert.deepEqual(multiSaved.vehicle.periods, periods(multipleDay));
+  assert.deepEqual(await writeMultiple(multiple), multiSaved);
+
+  const singleSlotDay = '2026-03-29';
+  const singleSlot = { ...multiple, entries: [staff(worker, singleSlotDay), staff(crew, singleSlotDay)]
+    .map(entry => ({ ...entry, time_slots: [time_slots[0]] })),
+    equipment_items: [{ ...firstItem, id: randomUUID() }, { ...secondItem, id: randomUUID() }], vehicle: undefined };
+  assert.deepEqual((await writeMultiple(singleSlot)).equipment_items.map(row => [row.start_time, row.end_time, row.time_slots]),
+    [['08:00', '12:00', null], ['08:00', '12:00', null]]);
+
   await db.query("select set_config('request.jwt.claim.sub',$1,false)", [outsider]);
   await assert.rejects(write(bundle), { code: '42501' });
+  await assert.rejects(writeMultiple(multiple), { code: '42501' });
   await db.exec('reset role; set role anon');
   await assert.rejects(write(bundle), { code: '42501', message: /permission denied/ });
 });

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ArrowUpRight, Calculator, ClipboardList, FileText, FileUp, Truck, Users, Warehouse } from 'lucide-react';
+import { canAccessSection } from '@/lib/organization-roles';
 import type { Identity, Row } from '@/lib/domain';
 import { orgLink } from './shell';
 import styles from './operation-page.module.css';
@@ -13,11 +14,15 @@ export function OperationLinks({ identity, site }: { identity: Identity; site?: 
     { title: 'Ordini', icon: ClipboardList, hint: 'Ordini e stato delle consegne', href: '/gestione/amministrazione', kind: 'order' },
     { title: 'DDT', icon: Truck, hint: 'Carichi, mittenti e destinatari', href: '/gestione/amministrazione', kind: 'ddt' },
     { title: 'Computi metrici', icon: Calculator, hint: 'Misurazioni, quantità e prezzi', href: '/gestione/computi-metrici' },
+    { title: 'Programma', icon: ClipboardList, hint: 'Personale, mezzi e attrezzature assegnati', href: '/programma' },
     { title: 'Preventivi da PDF', icon: FileUp, hint: 'Applica il tuo listino a un computo', href: '/gestione/preventivi-computo' },
   ];
+  const visible = links.filter(item => (!site || item.href !== '/clienti') &&
+    canAccessSection(identity.org.role, item.href.split('/').pop() ?? ''));
+  if (!visible.length) return null;
   return <section className={styles.moduleSection}>
     <h2>{site ? 'Schede del cantiere' : 'Moduli operativi'}</h2>
-    <div className={styles.moduleGrid}>{links.filter(item => !site || item.href !== '/clienti').map(({ title, icon: Icon, hint, href, kind }) => {
+    <div className={styles.moduleGrid}>{visible.map(({ title, icon: Icon, hint, href, kind }) => {
       const query = new URLSearchParams();
       if (site) query.set('cantiere', site.id);
       if (kind && (kind !== 'movement' || site)) query.set('tipo', kind);

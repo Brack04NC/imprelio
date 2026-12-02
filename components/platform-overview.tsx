@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { organizationRoleLabels } from '@/lib/organization-roles';
 import { ArrowLeft, Building2, Calculator, ChevronLeft, ChevronRight, ClipboardList, FileText, HardHat, Search, ShieldCheck, Trash2, Users, Wallet, Warehouse, type LucideIcon } from 'lucide-react';
 import type { PlatformAccountDirectory, PlatformCompany, PlatformDirectory, PlatformDirectoryView } from '@/lib/platform-overview';
 import styles from './platform-overview.module.css';
@@ -37,7 +38,7 @@ const countGroups: { title: string; icon: LucideIcon; rows: [CountKey, string][]
 ];
 
 function memberRole(role: string) {
-  return role === 'admin' ? 'Amministratore' : role === 'coordinator' ? 'Coordinatore' : role;
+  return Object.hasOwn(organizationRoleLabels, role) ? organizationRoleLabels[role as keyof typeof organizationRoleLabels] : role;
 }
 
 function directoryHref(view: PlatformDirectoryView, query: string, page: number, workspaceId?: string, companyId?: string) {

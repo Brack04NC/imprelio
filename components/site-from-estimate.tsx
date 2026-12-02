@@ -49,7 +49,7 @@ export function SiteFromEstimate({ prefill, clientId, identity, today, onClose, 
     onCreated({ id, name, city, client_id, client, region_code });
   }
 
-  if (clients) return <Editor editor={{ type: 'site', prefill, clientId }} clients={clients} today={today} onClose={onClose} save={save}/>;
+  if (clients) return <Editor editor={{ type: 'site', prefill, clientId }} identity={identity} clients={clients} today={today} onClose={onClose} save={save}/>;
   return <Drawer title="Crea cantiere dal computo" onClose={onClose}>
     <div className="drawer-fields">
       {error ? <>

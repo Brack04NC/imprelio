@@ -64,6 +64,7 @@ export async function POST(request: NextRequest) {
     const code = detail?.code;
     const entry = batch?.entries.find(item => item.id === detail?.details);
     if (code === '23P01') return failure(attendanceOverlapError, 409, entry);
+    if (code === 'PT422') return failure('Conferma espressamente la rettifica della malattia.', 422);
     if (batch && (code === '23505' || code === 'PT409')) return failure('Una registrazione esiste già con dati diversi. Aggiorna il calendario.', 409, entry);
     if (code === '22023') return failure('Controlla data, orari e luogo di lavoro.', 400);
     if (code === 'P0002' || code === '23503') return failure('Persona, cantiere o registrazione non disponibile.', 404, entry);

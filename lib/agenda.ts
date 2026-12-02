@@ -30,3 +30,7 @@ export function inAgenda(job: Pick<Job, 'due_date' | 'status'>, range: AgendaRan
   return (!range.from || job.due_date >= range.from) && job.due_date <= range.to
     && (!range.openOnly || job.status !== 'done');
 }
+
+export function incompleteIntervention(job: Pick<Job, 'time' | 'end_time' | 'assignee_ids'>) {
+  return !job.time || !job.end_time || !job.assignee_ids?.length;
+}

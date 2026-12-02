@@ -122,3 +122,28 @@
     grid-column: 1 / -1;
   }
 }
+
+.scope {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  padding: 0.75rem;
+}
+
+.scope label {
+  display: flex;
+  gap: 0.65rem;
+  align-items: center;
+  min-height: 36px;
+}
+
+.scope input {
+  width: auto;
+  min-height: auto;
+  flex: none;
+}
+
+.siteList {
+  max-height: 15rem;
+  overflow-y: auto;
+}

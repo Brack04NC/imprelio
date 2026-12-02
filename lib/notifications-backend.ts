@@ -6,7 +6,7 @@ import { plusDays } from './domain';
 import { readQuotes } from './estimate-pricing-backend';
 import {
   buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, notificationAgendaDays, notificationDeadlineDays, notificationReadyDays,
-  vehicleNotificationDeadlines,
+  incompleteInterventionHistoryDays, vehicleNotificationDeadlines,
   type NotificationCategory, type NotificationFeed, type NotificationHistoryEntry, type NotificationItem, type NotificationSources,
 } from './notifications';
 
@@ -96,10 +96,22 @@ async function readPendingPdfs(db: Database, org: string) {
   }
 }
 
+async function readIncompleteInterventions(db: Database, org: string, today: string) {
+  const notices: NonNullable<NotificationSources['incompleteInterventions']> = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await db.rpc('imprelio_incomplete_interventions', { org, from_day: plusDays(today, -incompleteInterventionHistoryDays) })
+      .order('site_id').order('intervention_id', { nullsFirst: true }).range(offset, offset + pageSize - 1);
+    if (['PGRST202', '42883'].includes(error?.code ?? '')) return notices;
+    if (error) throw error;
+    notices.push(...data as typeof notices);
+    if (data.length < pageSize) return notices;
+  }
+}
+
 async function readNotificationSources(db: Database, org: string, today: string, history: boolean) {
   // The full cutoff date in Rome is retained by allowing an extra UTC day before projection.
   const since = `${plusDays(today, -notificationReadyDays - 1)}T00:00:00Z`;
-  const [agenda, documents, estimates, quotes, pendingPdfs, workers, vehicles] = await Promise.allSettled([
+  const [agenda, documents, estimates, quotes, pendingPdfs, workers, vehicles, incomplete] = await Promise.allSettled([
     readAgenda(db, org, { to: plusDays(today, notificationAgendaDays), openOnly: !history }),
     readNotificationOperations(db, org, 'documents', since, history),
     readNotificationOperations(db, org, 'estimates', since, history),
@@ -107,6 +119,7 @@ async function readNotificationSources(db: Database, org: string, today: string,
     readPendingPdfs(db, org),
     readWorkerReminders(db, org, history ? undefined : plusDays(today, notificationDeadlineDays)),
     readNotificationOperations(db, org, 'vehicles', since, history),
+    readIncompleteInterventions(db, org, today),
   ]);
   const unavailable = new Set<NotificationCategory>();
   function items<T>(result: PromiseSettledResult<T[]>, category: NotificationCategory): T[] {
@@ -120,6 +133,7 @@ async function readNotificationSources(db: Database, org: string, today: string,
     quotes: items(quotes, 'estimates'),
     pendingPdfs: items(pendingPdfs, 'estimates'),
     workerDeadlines: items(workers, 'workers'),
+    incompleteInterventions: items(incomplete, 'agenda'),
   };
   return { sources, unavailable: [...unavailable] };
 }

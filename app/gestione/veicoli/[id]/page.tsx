@@ -21,7 +21,7 @@ export default async function VehiclePage({ params, searchParams }: {
   const parsed = z.uuid().safeParse(id);
   if (!parsed.success) notFound();
   const vehicleId = parsed.data.toLowerCase();
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'magazzino');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const org = identity.org.id;
   const now = new Date();

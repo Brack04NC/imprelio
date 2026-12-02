@@ -24,7 +24,7 @@ export default async function OperationalArea({ params, searchParams }: {
 }) {
   const [{ area }, query] = await Promise.all([params, searchParams]);
   if (!isArea(area)) notFound();
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, area);
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const today = romeDate();
   const isPaged = !!db && area === 'magazzino' && performanceEnabled('magazzino', identity.org.id, identity.demo);

@@ -23,8 +23,8 @@ const fields = {
   workplace: z.enum(places).nullable().default(null), site_id: z.uuid().nullable().default(null),
 };
 const actionSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('save'), ...fields }),
-  z.strictObject({ action: z.literal('remove'), id: z.uuid() }),
+  z.strictObject({ action: z.literal('save'), ...fields, acknowledged_medical_change: z.literal(true).optional() }),
+  z.strictObject({ action: z.literal('remove'), id: z.uuid(), acknowledged_medical_change: z.literal(true).optional() }),
 ]);
 export const attendanceEntrySchema = z.object({ ...fields, updated_at: z.iso.datetime({ offset: true }) });
 export type AttendanceEntry = z.infer<typeof attendanceEntrySchema>;

@@ -4,7 +4,7 @@ import { notifyUrgentChanges } from '@/lib/notification-changes';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, CalendarCheck, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, Clock3, HardHat, MapPin, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Trash2, UserRound, X, Check } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, CalendarCheck, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight, CircleAlert, Clock3, HardHat, MapPin, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Trash2, UserRound, X, Check } from 'lucide-react';
 import { demoKey, demoWorkspace, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
 import { formatDate, jobLabels, kindLabels, PAGE_SIZE, parseWorkspaceParams, siteLabels, siteStates, type Action, type Identity, type Job, type Row, type Site, type Workspace } from '@/lib/domain';
 import { requestWorkspace } from '@/lib/client-api';
@@ -19,6 +19,8 @@ import { AgendaRow, interventionActions, interventionMenuLabel, interventionName
 import { ContextActions } from './context-actions';
 import { useTrashRemoval } from '@/components/trash-removal';
 import { StatusToast } from './feedback-toast';
+import { canManageSites, canAccessSection } from '@/lib/organization-roles';
+import { canManageSiteCosts } from '@/lib/site-costs';
 import styles from './dashboard.module.css';
 
 type EditorState = { type: 'site'; site?: Site; clientId?: string } | { type: 'job'; site: Pick<Site, 'id' | 'name'>; job?: Job };
@@ -52,7 +54,8 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
   const queryState = search.get('stato') ?? '';
   const queryPage = search.get('pagina') ?? '';
   const selected = pathname.split('/')[2] ?? search.get('cantiere');
-  const newSiteRequested = !selected && search.get('nuovo') === '1';
+  const canEditSites = canManageSites(identity.org.role);
+  const newSiteRequested = canEditSites && !selected && search.get('nuovo') === '1';
   const preferredClient = search.get('cliente');
   const filters = useMemo(() => parseWorkspaceParams(
     new URLSearchParams({ q: queryTerm, stato: queryState, pagina: queryPage }), selected,
@@ -289,18 +292,24 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
           <Badge label={siteLabels[current.site.status]} tone={current.site.status} />
           <div className={styles.siteActions}>
             <a className="button secondary" href="#registro-ponteggi"><HardHat size={16} aria-hidden="true"/> Ponteggi e noleggi</a>
-            <button type="button" className="button secondary" onClick={() => openEditor({ type: 'site', site: current.site })}><Pencil size={16} aria-hidden="true"/> Modifica cantiere</button>
+            {canManageSiteCosts(identity.org.role) && <Link className="button secondary"
+              href={orgLink('/gestione/consuntivo-cantieri?cantiere=' + current.site.id, identity)}>
+              <ChartNoAxesCombined size={16} aria-hidden="true"/> Consuntivo
+            </Link>}
+            {canEditSites && <><button type="button" className="button secondary" onClick={() => openEditor({ type: 'site', site: current.site })}><Pencil size={16} aria-hidden="true"/> Modifica cantiere</button>
             <button type="button" className={`button secondary ${styles.deleteButton}`} disabled={Boolean(pendingJob) || loading}
               onClick={event => {
                 setNotice(null);
                 siteTrash.request(current.site.id, current.site.name, event.currentTarget, 'Puoi recuperare il cantiere e i suoi collegamenti dal Cestino.');
-              }}><Trash2 size={16} aria-hidden="true"/> Elimina cantiere</button>
+              }}><Trash2 size={16} aria-hidden="true"/> Elimina cantiere</button></>}
           </div>
         </div>
         <dl className="site-data">
           <div><dt><MapPin size={16}/> Indirizzo</dt><dd>{[current.site.address, current.site.city].filter(Boolean).join(', ')}</dd></div>
           <div><dt><Building2 size={16}/> Cliente</dt><dd>{current.site.client_id
-            ? <Link className="site-client-link" href={orgLink('/clienti?cliente=' + current.site.client_id, identity)}>{current.site.client} <ArrowUpRight size={15}/></Link>
+            ? (canAccessSection(identity.org.role, 'clienti')
+              ? <Link className="site-client-link" href={orgLink('/clienti?cliente=' + current.site.client_id, identity)}>{current.site.client} <ArrowUpRight size={15}/></Link>
+              : current.site.client)
             : 'Da assegnare'}</dd></div>
           <div><dt><UserRound size={16}/> Responsabile</dt><dd>{current.site.manager || 'Da assegnare'}</dd></div>
         </dl>
@@ -315,7 +324,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
             {({ surface, trigger }) => <li {...surface}>
               <span className={`job-icon job-${job.kind}`}><Icon size={19} aria-hidden="true"/></span>
               <div className="detail-job-main"><strong>{kindLabels[job.kind]}{job.zone && ' · ' + job.zone}</strong>
-                <small><CalendarDays size={14} aria-hidden="true"/> <DateLabel date={job.due_date} full/>{job.time && ' · ' + job.time.slice(0, 5)}</small>
+                <small><CalendarDays size={14} aria-hidden="true"/> <DateLabel date={job.due_date} full/>{job.time && ' · ' + job.time.slice(0, 5)}{job.end_time && '–' + job.end_time.slice(0, 5)}</small>
                 {job.notes && <p>{job.notes}</p>}
               </div>
               <Badge label={job.status !== 'done' && job.due_date < today ? 'In ritardo' : jobLabels[job.status]} tone={job.status !== 'done' && job.due_date < today ? 'late' : job.status}/>
@@ -341,7 +350,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
           <h1 id="dashboard-title">Cantieri</h1>
           <p>Pianifica i lavori e segui i tuoi cantieri.</p>
         </div>
-        <button ref={addSite} className="button hero-button" onClick={() => openEditor({ type: 'site' })}><Plus size={20}/> Nuovo cantiere</button>
+        {canEditSites && <button ref={addSite} className="button hero-button" onClick={() => openEditor({ type: 'site' })}><Plus size={20}/> Nuovo cantiere</button>}
       </section>
       <div className="metrics" aria-label="Riepilogo lavori">
         {[
@@ -395,7 +404,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
       </div>
       <OperationLinks identity={identity}/>
     </>}
-    {editor && <Editor editor={editor} clients={workspace.clients} today={today} onClose={closeEditor} save={save}
+    {editor && <Editor editor={editor} identity={identity} clients={workspace.clients} today={today} onClose={closeEditor} save={save}
       onDelete={editedJob && editor.type === 'job' ? () => removeIntervention(editedJob, editor.site.name, restoreFocus.current) : undefined}/>}
     {trash.feedback}
     {siteTrash.feedback}

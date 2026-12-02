@@ -53,6 +53,21 @@ export async function readVehicleAssignments(db: Database, organization: string)
 }
 
 async function readSubjects(db: Database, organization: string, kind: 'vehicle' | 'assignee') {
+  if (kind === 'assignee') {
+    const read = (offset: number) => db.rpc('imprelio_assignment_subjects', { org: organization })
+      .order('id').range(offset, offset + pageSize - 1);
+    const first = await read(0);
+    if (!first.error) {
+      const records: VehicleSubject[] = first.data;
+      for (let offset = pageSize; records.length === offset; offset += pageSize) {
+        const next = await read(offset);
+        if (next.error) throw next.error;
+        records.push(...next.data);
+      }
+      return records;
+    }
+    if (!['PGRST202', '42883'].includes(first.error.code)) throw first.error;
+  }
   const records: VehicleSubject[] = [];
   for (let offset = 0; ; offset += pageSize) {
     const base = db.from('operation_records').select(subjectColumns).eq('organization_id', organization);

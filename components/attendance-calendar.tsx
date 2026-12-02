@@ -3,11 +3,12 @@
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type KeyboardEvent } from 'react';
 import { attendanceDayPageSize, attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
   type AttendanceAction, type AttendanceDayCount, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
 import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance, writeLocalAttendanceBatch } from '@/lib/attendance-demo';
+import type { AttendanceProposal } from '@/lib/attendance-proposals';
 import { timesheetHref } from '@/lib/attendance-timesheet';
 import { calendarDays, calendarLabel, shiftCalendar } from '@/lib/calendar';
 import { demoKey } from '@/lib/demo';
@@ -15,6 +16,8 @@ import { demoTrashKey } from '@/lib/trash-storage';
 import { formatDate, plusDays, type Identity } from '@/lib/domain';
 import { demoSiteOptions, operationsKey } from '@/lib/operations-demo';
 import type { SiteOption } from '@/lib/operation-types';
+import { canAccessSection, canManageAttendance } from '@/lib/organization-roles';
+import { AttendanceMonthReview, AttendanceProposalEditor, AttendanceProposalRow, ProposalStatus, useAttendanceProposals, type ReviewAction } from './attendance-review';
 import { Drawer } from './editor';
 import { orgLink } from './shell';
 import { useRomeToday } from './use-rome-today';
@@ -27,7 +30,8 @@ const arrowOffsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, Arr
 
 type EditorSelection = { date: string; entry?: AttendanceEntry };
 type AttendanceData = { month: string; person?: string; entries: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
-type CalendarProps = { identity: Identity; today: string; month: string; person: string; initialDay: string; requestedDay?: string; counts: AttendanceDayCount[] | null; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
+type CalendarProps = { identity: Identity; today: string; month: string; person: string; initialDay: string; requestedDay?: string; requestedAbsence?: string;
+  counts: AttendanceDayCount[] | null; initial: AttendanceEntry[]; people: AttendancePerson[]; sites: SiteOption[] };
 
 function monthLink(identity: Identity, month: string, person: string, day?: string) {
   const params = new URLSearchParams({ mese: month });
@@ -45,16 +49,17 @@ function registrationCount(count: number) {
 }
 
 function AttendanceBadge({ kind }: { kind: AttendanceEntry['kind'] }) {
-  return <span className={`badge ${kind === 'work' ? 'badge-active' : 'badge-paused'}`}>{attendanceKindLabels[kind]}</span>;
+  return <span className={`badge ${kind === 'work' ? 'badge-active' : 'badge-paused'}`}>{kind === 'work' ? 'Presenza confermata' : attendanceKindLabels[kind]}</span>;
 }
 
 function readDemo(today: string, month: string): AttendanceData {
   return { month, entries: localAttendance(today, month), people: localAttendancePeople(today), sites: demoSiteOptions(today, true) };
 }
 
-async function saveCloud(identity: Identity, action: AttendanceMutation, people: Map<string, AttendancePerson>): Promise<AttendanceEntry[]> {
+async function saveCloud(identity: Identity, action: AttendanceMutation, people: Map<string, AttendancePerson>, medicalAcknowledged: boolean): Promise<AttendanceEntry[]> {
   const response = await fetch('/api/presenze?' + new URLSearchParams({ azienda: identity.org.id }), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(medicalAcknowledged ? { ...action, acknowledged_medical_change: true } : action),
   });
   const result = await response.json().catch(() => null) as { entry?: AttendanceEntry | null; entries?: AttendanceEntry[]; error?: string; entry_id?: string } | null;
   if (!response.ok || !result || (action.action === 'save' && !result.entry)) {
@@ -81,7 +86,7 @@ function PersonOptions({ people }: { people: AttendancePerson[] }) {
   });
 }
 
-export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay, requestedDay = '', counts, initial, people, sites }: CalendarProps) {
+export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay, requestedDay = '', requestedAbsence, counts, initial, people, sites }: CalendarProps) {
   const today = useRomeToday(initialToday);
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -92,10 +97,16 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const [selected, setSelected] = useState(requestedDay);
   useEffect(() => { setSelected(requestedDay); }, [month, requestedDay]);
   const [editor, setEditor] = useState<EditorSelection | null>(null);
+  const [reviewAction, setReviewAction] = useState<ReviewAction | null>(null);
+  const [reviewMonth, setReviewMonth] = useState(false);
+  const [reviewSite, setReviewSite] = useState('');
+  const [proposalRevision, setProposalRevision] = useState(0);
   const [notice, setNotice] = useState('');
   const [syncError, setSyncError] = useState('');
   const detail = useRef<HTMLElement>(null);
+  const monthReview = useRef<HTMLElement>(null);
   const openTrigger = useRef<HTMLElement | null>(null);
+  const seenAbsence = useRef('');
   const monthGrid = useRef<HTMLTableElement>(null);
 
   useEffect(() => {
@@ -121,6 +132,8 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   }, [identity.demo, month, today]);
 
   const date = selected.startsWith(month) ? selected : defaultDay;
+  const proposal = useAttendanceProposals({ identity, month, day: reviewMonth ? undefined : date, person,
+    site: reviewMonth ? reviewSite : '', revision: proposalRevision });
   const [daily, setDaily] = useState<{ day: string; entries: AttendanceEntry[]; error?: boolean } | null>(null);
   const [dayRevision, setDayRevision] = useState(0);
   const totals = useMemo(() => counts && new Map(counts.map(count => [count.work_date, count])), [counts]);
@@ -164,7 +177,8 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const siteById = useMemo(() => new Map(data.sites.map(item => [item.id, item])), [data.sites]);
   const onlyPerson = peopleById.get(person);
   const availablePeople = orderedPeople.filter(item => !item.archived);
-  const canCreate = person ? onlyPerson && !onlyPerson.archived : availablePeople.length > 0;
+  const canManage = identity.demo || canManageAttendance(identity.org.role);
+  const canCreate = canManage && (person ? onlyPerson && !onlyPerson.archived : availablePeople.length > 0);
   const entriesByDay = useMemo(() => {
     const result = new Map<string, AttendanceEntry[]>();
     for (const entry of displayedEntries) {
@@ -176,6 +190,17 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     return result;
   }, [displayedEntries, person]);
   const selectedEntries = entriesByDay.get(date) ?? [];
+  const proposalsByPerson = useMemo(() => {
+    const groups = new Map<string, AttendanceProposal[]>();
+    if (reviewMonth) return groups;
+    for (const row of proposal.feed?.proposals ?? []) {
+      if (row.work_date !== date) continue;
+      const rows = groups.get(row.person_id) ?? [];
+      rows.push(row);
+      groups.set(row.person_id, rows);
+    }
+    return groups;
+  }, [date, proposal.feed, reviewMonth]);
   const personGroups = useMemo(() => {
     const groups = new Map<string, AttendanceEntry[]>();
     for (const entry of entriesByDay.get(date) ?? []) {
@@ -183,14 +208,24 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
       if (entries) entries.push(entry);
       else groups.set(entry.person_id, [entry]);
     }
-    return Array.from(groups, ([personId, entries]) => {
+    return Array.from(new Set([...groups.keys(), ...proposalsByPerson.keys()]), personId => {
       const participant = peopleById.get(personId);
+      const entries = groups.get(personId) ?? [];
       return {
-        personId, participant, name: participant?.name ?? 'Persona non disponibile',
+        personId, participant, name: participant?.name ?? (personId ? 'Persona non disponibile' : 'Personale da indicare'),
         entries: entries.sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? '') || a.id.localeCompare(b.id)),
       };
     }).sort((a, b) => a.name.localeCompare(b.name, 'it') || a.personId.localeCompare(b.personId));
-  }, [date, entriesByDay, peopleById]);
+  }, [date, entriesByDay, peopleById, proposalsByPerson]);
+
+  useEffect(() => {
+    if (!requestedAbsence) { seenAbsence.current = ''; return; }
+    if (!canManage || date !== requestedDay || seenAbsence.current === requestedAbsence || dayPending || dayError) return;
+    const entry = entriesByDay.get(date)?.find(row => row.id === requestedAbsence && row.kind !== 'work');
+    if (!entry || peopleById.get(entry.person_id)?.archived) return;
+    seenAbsence.current = requestedAbsence;
+    setEditor({ date, entry });
+  }, [canManage, date, dayError, dayPending, entriesByDay, peopleById, requestedAbsence, requestedDay]);
 
   function chooseDate(day: string, revealDetails: boolean) {
     if (day !== date) setDaily(null);
@@ -222,30 +257,42 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
 
   function closeEditor() {
     setEditor(null);
+    setReviewAction(null);
     requestAnimationFrame(() => {
       if (openTrigger.current?.isConnected) openTrigger.current.focus();
-      else detail.current?.focus();
+      else (reviewMonth ? monthReview.current : detail.current)?.focus();
     });
   }
 
-  async function save(action: AttendanceMutation) {
+  function openReview(action: ReviewAction) {
+    openTrigger.current = document.activeElement as HTMLElement;
+    setNotice('');
+    setReviewAction(action);
+  }
+
+  function reloadAfterWrite(saved: AttendanceEntry[], removed?: string) {
+    const replaced = new Set(removed ? [removed] : saved.map(entry => entry.id));
+    setData(current => ({ ...current, entries: [...current.entries.filter(item => !replaced.has(item.id)),
+      ...saved.filter(entry => entry.work_date.startsWith(month))] }));
+    if (!identity.demo) {
+      setProposalRevision(value => value + 1);
+      if (counts !== null) { setDaily(null); setDayRevision(value => value + 1); }
+      router.refresh();
+    }
+  }
+
+  async function save(action: AttendanceMutation, medicalAcknowledged = false) {
     let saved: AttendanceEntry[];
-    if (!identity.demo) saved = await saveCloud(identity, action, peopleById);
+    if (!identity.demo) saved = await saveCloud(identity, action, peopleById, medicalAcknowledged);
     else if (action.action === 'create_batch') saved = writeLocalAttendanceBatch(today, action);
     else {
       const entry = writeLocalAttendance(today, action);
       saved = entry ? [entry] : [];
     }
-    const replaced = new Set(action.action === 'remove' ? [action.id] : saved.map(entry => entry.id));
-    setData(current => ({ ...current, entries: [...current.entries.filter(item => !replaced.has(item.id)),
-      ...saved.filter(entry => entry.work_date.startsWith(month))] }));
+    reloadAfterWrite(saved, action.action === 'remove' ? action.id : undefined);
     closeEditor();
     const date = saved[0]?.work_date;
     if (date && !date.startsWith(month)) goTo(date.slice(0, 7), person, date);
-    else if (!identity.demo) {
-      if (counts !== null) { setDaily(null); setDayRevision(value => value + 1); }
-      router.refresh();
-    }
     if (date) setSelected(date);
     const visible = person ? saved.filter(entry => entry.person_id === person).length : saved.length;
     let message = action.action === 'remove' ? 'Registrazione rimossa.' : saved.length === 1 ? 'Registrazione salvata.' : `${saved.length} registrazioni salvate.`;
@@ -260,14 +307,17 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
     <div className="page-header"><div>
       <h1>Presenze</h1>
       <p>{onlyPerson ? <>{onlyPerson.name}{onlyPerson.archived && ' · Profilo archiviato'}</> : 'Registra presenze e assenze di dipendenti e operai.'}</p>
-    </div>
+    </div><div className={styles.reviewActions}>
+      {!identity.demo && <button className={`button ${reviewMonth ? 'primary' : 'secondary'}`} type="button" aria-controls="attendance-view"
+        onClick={() => setReviewMonth(value => !value)}><ClipboardCheck size={17} aria-hidden="true"/>{reviewMonth ? 'Torna al calendario' : 'Verifica mese'}</button>}
       <Link className="button secondary" prefetch={false}
         href={orgLink(timesheetHref({ period: 'mese', date, person, place: '' }), identity)}>
         <FileSpreadsheet size={16} aria-hidden="true"/> Esporta o stampa presenze
-      </Link>
+      </Link></div>
     </div>
     {syncError && <p className="form-error" role="alert">{syncError}</p>}
-    <div className={styles.workspace} aria-busy={pending || undefined}
+    <StatusToast text={notice} onClose={() => setNotice('')}/>
+    <div className={styles.workspace} data-review={reviewMonth || undefined} aria-busy={pending || undefined}
       data-performance-ready={!pending && !dayPending && !dayError && !syncError && (!identity.demo || data !== fallback) ? 'presenze' : undefined}>
       <section className={`panel ${styles.calendar}`} aria-labelledby="attendance-month-title">
         <header className={styles.calendarHeader}>
@@ -281,14 +331,20 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
             {next && <Link href={monthLink(identity, next.slice(0, 7), person)} className="icon-button" scroll={false} aria-label="Mese successivo"><ChevronRight size={19}/></Link>}
           </nav>
         </header>
-        <label className={styles.personFilter}>Persona
-          <select aria-label="Persona" value={person} disabled={pending} onChange={event => goTo(month, event.target.value)}>
-            <option value="">Tutte le persone</option>
-            {person && !onlyPerson && <option value={person}>Persona non disponibile</option>}
-            <PersonOptions people={orderedPeople}/>
-          </select>
-        </label>
-        <div className={styles.monthGrid}>
+        <div className={styles.reviewFilters}>
+          <label className={styles.personFilter}>Persona
+            <select aria-label="Persona" value={person} disabled={pending} onChange={event => goTo(month, event.target.value)}>
+              <option value="">Tutte le persone</option>
+              {person && !onlyPerson && <option value={person}>Persona non disponibile</option>}
+              <PersonOptions people={orderedPeople}/>
+            </select>
+          </label>
+          {reviewMonth && <label className={styles.personFilter}>Cantiere<select value={reviewSite} onChange={event => setReviewSite(event.target.value)}>
+            <option value="">Tutti i cantieri</option>
+            {data.sites.map(option => <option key={option.id} value={option.id}>{siteLabel(option)}</option>)}
+          </select></label>}
+        </div>
+        {!reviewMonth && <><div className={styles.monthGrid}>
           <p id="attendance-calendar-tip" className="sr-only">Usa le frecce per spostarti fra i giorni del mese.</p>
           <table ref={monthGrid} aria-labelledby="attendance-month-title" aria-describedby="attendance-calendar-tip">
             <thead><tr>{weekdays.map(([short, full]) => <th key={short} scope="col"><abbr title={full}>{short}</abbr></th>)}</tr></thead>
@@ -300,37 +356,52 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
               const dayEntries = entriesByDay.get(day) ?? [];
               const work = totals ? totals.get(day)?.work ?? 0 : dayEntries.filter(item => item.kind === 'work').length;
               const absent = totals ? totals.get(day)?.absent ?? 0 : dayEntries.length - work;
+              const proposalCounts = proposal.feed?.counts[day];
+              const planned = proposalCounts?.planned ?? 0;
+              const unconfirmed = (proposalCounts?.pending ?? 0) + (proposalCounts?.issue ?? 0);
               const daySummary = [registrationCount(work + absent), work && (work === 1 ? '1 presenza' : `${work} presenze`),
-                absent && (absent === 1 ? '1 assenza' : `${absent} assenze`)].filter(Boolean).join(', ');
+                absent && (absent === 1 ? '1 assenza' : `${absent} assenze`), planned && `${planned} fasce previste`,
+                unconfirmed && `${unconfirmed} fasce da verificare`].filter(Boolean).join(', ');
               return <td key={day}><button type="button" data-date={day} data-selected={day === date}
                 aria-current={day === today ? 'date' : undefined}
                 aria-pressed={day === date} tabIndex={day === date ? 0 : -1} onKeyDown={event => moveDay(event, day)}
                 onClick={event => chooseDate(day, event.detail > 0)} className={styles.day}>
                 <time dateTime={day}>{number}<span className="sr-only"> {calendarLabel(selection)}</span></time>
                 <span className="sr-only">, {daySummary}</span>
-                {(work > 0 || absent > 0) && <span className={styles.dayCounts} aria-hidden="true">
+                {(work > 0 || absent > 0 || planned > 0 || unconfirmed > 0) && <span className={styles.dayCounts} aria-hidden="true">
                   {work > 0 && <span className={styles.workCount}>{work}<span> {work === 1 ? 'presenza' : 'presenze'}</span></span>}
                   {absent > 0 && <span className={styles.absenceCount}>{absent}<span> {absent === 1 ? 'assenza' : 'assenze'}</span></span>}
+                  {planned > 0 && <span className={styles.plannedCount}>{planned}<span> previste</span></span>}
+                  {unconfirmed > 0 && <span className={styles.pendingCount}>{unconfirmed}<span> da verificare</span></span>}
                 </span>}
               </button></td>;
             })}</tr>)}</tbody>
           </table>
         </div>
-        {(totals?.size ?? entriesByDay.size) > 0 && <p className={styles.mobileKey} aria-hidden="true"><span>P · Presenze</span><span>A · Assenze</span></p>}
+        {((totals?.size ?? entriesByDay.size) > 0 || Object.keys(proposal.feed?.counts ?? {}).length > 0)
+          && <p className={styles.mobileKey} aria-hidden="true"><span>P · Presenze</span><span>A · Assenze</span><span>Pr · Previste</span><span>V · Da verificare</span></p>}</>}
       </section>
 
-      <section ref={detail} tabIndex={-1} className={`panel ${styles.detail}`} aria-labelledby="attendance-day-title">
+      {reviewMonth ? <section id="attendance-view" ref={monthReview} tabIndex={-1} className={styles.detail} aria-label="Verifica del mese di presenze">
+        <ProposalStatus loading={proposal.loading} failed={proposal.failed} disabled={proposal.feed?.reviewEnabled === false} retry={proposal.retry}/>
+        {proposal.feed?.reviewEnabled && <AttendanceMonthReview key={`${month}:${person}:${reviewSite}`} identity={identity} feed={proposal.feed}
+          people={peopleById} sites={data.sites} onAction={openReview} onOpenDay={day => {
+            chooseDate(day, false);
+            setReviewMonth(false);
+            requestAnimationFrame(() => detail.current?.focus());
+          }}/>}
+      </section> : <section id="attendance-view" ref={detail} tabIndex={-1} className={`panel ${styles.detail}`} aria-labelledby="attendance-day-title">
         <header className={styles.detailHeader}>
           <div><h2 id="attendance-day-title">{formatDate(date, dayOptions)}</h2>
             <p>{registrationCount(totals ? (totals.get(date)?.work ?? 0) + (totals.get(date)?.absent ?? 0) : selectedEntries.length)}</p></div>
           {canCreate && <button type="button" className="button primary" disabled={Boolean(syncError)} onClick={() => openEditor()}><Plus size={17}/> Nuova registrazione</button>}
         </header>
-        <StatusToast text={notice} onClose={() => setNotice('')}/>
+        <ProposalStatus loading={proposal.loading} failed={proposal.failed} retry={proposal.retry}/>
         {dayPending ? <p role="status">Caricamento presenze…</p> : dayError ? <div role="alert">
           Impossibile caricare le presenze del giorno. <button type="button" className="button secondary" onClick={() => {
             setDaily(null); setDayRevision(value => value + 1);
           }}>Riprova</button></div> : personGroups.length ? <ul className={styles.entries} role="list">{personGroups.map(({ personId, participant, name, entries }) => {
-          const sharedKind = entries.every(entry => entry.kind === entries[0].kind) ? entries[0].kind : null;
+          const sharedKind = entries[0] && entries.every(entry => entry.kind === entries[0].kind) ? entries[0].kind : null;
           return <li className={styles.personGroup} key={personId}>
             <div className={styles.personHeading}>
               <h3>{name}</h3>
@@ -347,26 +418,34 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
                     {start && end ? <span><time dateTime={start}>{start}</time>–<time dateTime={end}>{end}</time></span> : 'Giornata intera'}
                   </span>
                   {place && <span className={styles.slotMeta}><MapPin size={15} aria-hidden="true"/>
-                    {site ? <Link href={orgLink(`/cantieri/${site.id}`, identity)}>{place}</Link> : place}
+                    {site && canAccessSection(identity.org.role, 'cantieri') ? <Link href={orgLink(`/cantieri/${site.id}`, identity)}>{place}</Link> : place}
                   </span>}
                   {!sharedKind && <AttendanceBadge kind={entry.kind}/>}
                 </div>
-                {participant && !participant.archived && <button className="icon-button" type="button" disabled={Boolean(syncError)}
+                {canManage && participant && !participant.archived && <button className="icon-button" type="button" disabled={Boolean(syncError)}
                   onClick={() => openEditor(entry)} title="Modifica registrazione"
                   aria-label={`Modifica ${attendanceKindLabels[entry.kind].toLowerCase()} di ${name}${start ? ` alle ${start}` : ''}`}>
                   <Pencil size={17} aria-hidden="true"/>
                 </button>}
               </li>;
-            })}</ul>
+            })}{(proposalsByPerson.get(personId) ?? []).map(row => <AttendanceProposalRow key={row.id} row={row} identity={identity}
+              site={row.site_id ? siteById.get(row.site_id) : undefined} name={name}
+              owned={Boolean(proposal.feed?.canReview && participant && !participant.archived)} onAction={openReview}/>)}</ul>
           </li>;
         })}</ul> : <div className={`empty ${styles.empty}`}><CalendarDays size={25}/><strong>Nessuna registrazione per questo giorno</strong></div>}
         {onlyPerson?.archived && <p className={styles.readOnly}>Il profilo è archiviato. Puoi consultare le registrazioni salvate.</p>}
         {!onlyPerson?.archived && !person && !orderedPeople.length && <p className={styles.readOnly}>Aggiungi un dipendente o un operaio in Personale e squadre per iniziare.</p>}
-      </section>
+      </section>}
     </div>
-    {editor && (editor.entry
+    {canManage && editor && (editor.entry
       ? <AttendanceEditor entry={editor.entry} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>
       : <AttendanceBatchEditor date={editor.date} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>)}
+    {reviewAction && <AttendanceProposalEditor selection={reviewAction} identity={identity} people={peopleById} sites={data.sites}
+      onClose={closeEditor} onSuccess={(entries, message) => {
+        reloadAfterWrite(entries);
+        closeEditor();
+        setNotice(message);
+      }}/>}
   </>;
 }
 
@@ -520,7 +599,7 @@ function AttendanceBatchEditor({ date, people, sites, filterPerson, onClose, onS
 
 function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave }: {
   entry: AttendanceEntry; people: AttendancePerson[]; sites: SiteOption[]; filterPerson?: AttendancePerson;
-  onClose: () => void; onSave: (action: AttendanceAction) => Promise<void>;
+  onClose: () => void; onSave: (action: AttendanceAction, medicalAcknowledged: boolean) => Promise<void>;
 }) {
   const id = entry.id;
   const [draft, setDraft] = useState<AttendanceDraft>({
@@ -528,6 +607,7 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
     endTime: entry.end_time?.slice(0, 5) ?? '', workplace: entry.workplace ?? '', siteId: entry.site_id ?? '', allDay: !entry.start_time,
   });
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmMedical, setConfirmMedical] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const inFlight = useRef(false);
@@ -536,13 +616,14 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
   const work = draft.kind === 'work';
   const timed = work || !draft.allDay;
   const personName = people.find(person => person.id === entry.person_id)?.name;
+  const changesMedical = entry.kind === 'sick' || (!confirmRemove && draft.kind === 'sick');
 
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (confirmRemove) back.current?.focus(); }, [confirmRemove]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (inFlight.current) return;
+    if (inFlight.current || (changesMedical && !confirmMedical)) return;
     inFlight.current = true;
     setBusy(true);
     setError('');
@@ -552,10 +633,15 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
         start_time: timed ? draft.startTime : null, end_time: timed ? draft.endTime : null,
         workplace: work ? draft.workplace : null, site_id: work && draft.workplace === 'site' ? draft.siteId : null,
       });
-      await onSave(action);
+      await onSave(action, changesMedical && confirmMedical);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Operazione non riuscita. Riprova.');
     } finally { inFlight.current = false; setBusy(false); }
+  }
+
+  function updateDraft(patch: Partial<AttendanceDraft>) {
+    setConfirmMedical(false);
+    setDraft(current => ({ ...current, ...patch }));
   }
 
   return <Drawer title={confirmRemove ? 'Rimuovi registrazione' : 'Modifica registrazione'} onClose={onClose} busy={busy}>
@@ -563,29 +649,35 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
       <fieldset className="drawer-fields form-grid" disabled={busy}>
         {confirmRemove ? <p className={styles.hint}>Vuoi rimuovere la registrazione di {personName ?? 'questa persona'} del {formatDate(entry.work_date, dayOptions)}?</p> : <>
           {filterPerson ? <p className="editor-context">{filterPerson.name}</p> : <label>Persona<select autoFocus aria-label="Persona" required value={draft.person_id}
-            onChange={event => setDraft({ ...draft, person_id: event.target.value })}>
+            onChange={event => updateDraft({ person_id: event.target.value })}>
             <option value="">Seleziona una persona</option><PersonOptions people={people}/>
           </select></label>}
           <label>Data<input autoFocus={Boolean(filterPerson)} type="date" required value={draft.work_date} min="0001-01-01" max="9999-12-31"
-            onChange={event => setDraft({ ...draft, work_date: event.target.value })}/></label>
+            onChange={event => updateDraft({ work_date: event.target.value })}/></label>
           <label>Tipo<select aria-label="Tipo" value={draft.kind} onChange={event => {
             const kind = event.target.value as AttendanceEntry['kind'];
-            setDraft({ ...draft, kind, allDay: kind !== 'work' && (work || draft.allDay) });
+            updateDraft({ kind, allDay: kind !== 'work' && (work || draft.allDay) });
           }}>{Object.entries(attendanceKindLabels).map(([kind, label]) => <option value={kind} key={kind}>{label}</option>)}</select></label>
           {!work && <label className={styles.allDay}><input type="checkbox" checked={draft.allDay}
-            onChange={event => setDraft({ ...draft, allDay: event.target.checked })}/>Giornata intera</label>}
-          {timed && <TimePlaceFields slot={draft} work={work} sites={sites} onChange={patch => setDraft({ ...draft, ...patch })}/>}
+            onChange={event => updateDraft({ allDay: event.target.checked })}/>Giornata intera</label>}
+          {timed && <TimePlaceFields slot={draft} work={work} sites={sites} onChange={updateDraft}/>}
         </>}
+        {changesMedical && <div className={styles.medicalWarning}>
+          <strong>Modifica di una registrazione di malattia</strong>
+          <p>Verifica la data e le ore interessate. Questa operazione può cambiare la disponibilità nel Programma e il resoconto delle presenze.</p>
+          <label className={styles.allDay}><input type="checkbox" required checked={confirmMedical}
+            onChange={event => setConfirmMedical(event.target.checked)}/>{confirmRemove ? 'Confermo di voler rimuovere la malattia' : 'Confermo i dati della rettifica'}</label>
+        </div>}
         {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error}</p>}
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>
         {!confirmRemove && <button type="button" className="button secondary drawer-delete" disabled={busy} onClick={() => {
-          setError(''); setConfirmRemove(true);
+          setError(''); setConfirmMedical(false); setConfirmRemove(true);
         }}><Trash2 size={16}/> Rimuovi</button>}
         <button ref={back} type="button" className="button secondary" disabled={busy} onClick={confirmRemove ? () => {
-          setError(''); setConfirmRemove(false);
+          setError(''); setConfirmMedical(false); setConfirmRemove(false);
         } : onClose}>{confirmRemove ? 'Indietro' : 'Annulla'}</button>
-        <button type="submit" className={`button ${confirmRemove ? styles.danger : 'primary'}`} disabled={busy}>
+        <button type="submit" className={`button ${confirmRemove ? styles.danger : 'primary'}`} disabled={busy || (changesMedical && !confirmMedical)}>
           {busy ? 'Attendi…' : confirmRemove ? 'Conferma rimozione' : 'Salva registrazione'}</button>
       </footer>
     </form>

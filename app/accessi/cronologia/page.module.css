@@ -1,0 +1,25 @@
+.filters, .pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+
+.pages { padding: .8rem 1rem; margin-bottom: 0; }
+.events { list-style: none; padding: 0; margin: 0; }
+.events li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding: .8rem 1rem; }
+.events li + li { border-top: 1px solid var(--line); }
+.record { display: grid; gap: .25rem; overflow-wrap: anywhere; }
+.record small, .changes dd span { color: var(--muted); }
+.detail { margin-top: 1rem; scroll-margin-top: 1rem; }
+.detail header { flex-wrap: wrap; }
+.detail header p { overflow-wrap: anywhere; }
+.changes { padding: 0 1rem; }
+.changes > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1rem; padding: .8rem 0; border-top: 1px solid var(--line); }
+.changes dt { grid-column: 1 / -1; font-weight: 650; }
+.changes dd { margin: 0; display: grid; gap: .25rem; min-width: 0; }
+.changes code { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+  .changes > div { grid-template-columns: minmax(0, 1fr); }
+}

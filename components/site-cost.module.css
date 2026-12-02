@@ -1,0 +1,85 @@
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3, 12px);
+}
+
+.form label {
+  display: grid;
+  gap: 5px;
+  min-width: min(100%, 9rem);
+  max-width: 100%;
+}
+
+.form input, .form select {
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.form p {
+  flex-basis: 100%;
+}
+
+.section {
+  padding: clamp(16px, 3vw, 24px);
+  margin-block: 1rem;
+}
+
+.section h2 {
+  margin: 0 0 .65rem;
+}
+
+.amounts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.amounts dt {
+  font-weight: 600;
+}
+
+.amounts dd {
+  margin: .25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.amounts strong {
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.people, .rates {
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: .75rem;
+}
+
+.people > li {
+  border-block-start: 1px solid var(--line);
+  padding-top: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.summary {
+  cursor: pointer;
+  min-height: 40px;
+  align-content: center;
+  font-weight: 600;
+}
+
+.rates li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  align-items: center;
+}

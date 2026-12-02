@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { readAccess, readClientOptions, readWorkspace, session, write } from '@/lib/backend';
+import { canAccessSection, canManageSites } from '@/lib/organization-roles';
 import { actionSchema, parseWorkspaceParams } from '@/lib/domain';
 
 export async function GET(request: NextRequest) {
@@ -29,7 +30,11 @@ export async function POST(request: NextRequest) {
     const parsed = actionSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: 'Controlla i dati inseriti.' }, { status: 400 });
     const { action } = parsed.data;
-    if ((action === 'invite' || action === 'member' || action === 'memberProfile') && identity.org.role !== 'admin') {
+    if ((action === 'invite' || action === 'member' || action === 'memberProfile' || action === 'memberRole') && identity.org.role !== 'admin') {
+      return NextResponse.json({ error: 'Accesso riservato.' }, { status: 403 });
+    }
+    if ((action === 'site' && !canManageSites(identity.org.role)) ||
+      ((action === 'job' || action === 'jobStatus') && !canAccessSection(identity.org.role, 'cantieri'))) {
       return NextResponse.json({ error: 'Accesso riservato.' }, { status: 403 });
     }
     const error = await write(db, identity.org, parsed.data);

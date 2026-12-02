@@ -13,7 +13,7 @@ export default async function InternalDocumentPage({ searchParams }: { searchPar
   const parsed = internalDocumentQuery.safeParse(await searchParams);
   if (!parsed.success) notFound();
   const target = parsed.data;
-  const { db, identity, signedIn } = await pageSession(target.azienda);
+  const { db, identity, signedIn } = await pageSession(target.azienda, 'archivio-documenti');
   if (!signedIn) redirect(`/login?${new URLSearchParams({ documento: internalDocumentPath(target) })}`);
   if (!identity || identity.org.id !== target.azienda) notFound();
   if (identity.demo) return <InternalDemoDocument identity={identity} target={target}/>;

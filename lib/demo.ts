@@ -106,7 +106,11 @@ export function updateDemo(store: Demo, action: Action): Demo {
       if (!next.sites.some(site => site.id === site_id) || isDemoTombstoned('site', site_id)
         || next.jobs.some(job => job.id === id && job.site_id !== site_id))
         throw new Error('L’intervento o il cantiere collegato non è più disponibile.');
-      const value = { id, site_id, kind, zone, due_date, time, notes, status };
+      const previous = next.jobs.find(job => job.id === id);
+      const end_time = action.end_time !== undefined ? action.end_time
+        : time && previous?.end_time && time < previous.end_time.slice(0, 5) ? previous.end_time : null;
+      const value = { id, site_id, kind, zone, due_date, time, notes, status, end_time,
+        assignee_ids: action.assignee_ids ? [...new Set(action.assignee_ids)] : previous?.assignee_ids };
       next.jobs = next.jobs.some(job => job.id === id)
         ? next.jobs.map(job => job.id === id && job.site_id === site_id ? value : job) : [...next.jobs, value];
       break;
@@ -119,11 +123,16 @@ export function updateDemo(store: Demo, action: Action): Demo {
     case 'invite':
       if (next.access.members.some(item => item.email === action.email)) throw new Error('Questa persona ha già accesso all’azienda.');
       if (!next.access.invitations.some(item => item.email === action.email)) {
-        next.access.invitations.push({ email: action.email, created_at: new Date().toISOString() });
+        next.access.invitations.push({ email: action.email, created_at: new Date().toISOString(), role: action.role,
+          all_sites: action.all_sites, site_ids: action.site_ids });
       }
       break;
     case 'member':
-      next.access.members = next.access.members.map(member => member.user_id === action.id && member.role === 'coordinator' ? { ...member, active: action.active } : member);
+      next.access.members = next.access.members.map(member => member.user_id === action.id && member.role !== 'admin' ? { ...member, active: action.active } : member);
+      break;
+    case 'memberRole':
+      next.access.members = next.access.members.map(member => member.user_id === action.id && member.role !== 'admin'
+        ? { ...member, role: action.role, all_sites: action.all_sites, site_ids: action.site_ids } : member);
       break;
     case 'memberProfile': {
       const member = next.access.members.find(person => person.user_id === action.id);

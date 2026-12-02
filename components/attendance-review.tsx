@@ -1,0 +1,340 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Clock3, MapPin, Pencil } from 'lucide-react';
+import { attendanceMinutes, maxAttendanceBatchEntries, type AttendanceEntry, type AttendancePerson } from '@/lib/attendance';
+import { attendanceProposalReasons, type AttendanceProposal, type AttendanceProposalPage } from '@/lib/attendance-proposals';
+import { formatDate, romeDate, type Identity } from '@/lib/domain';
+import type { SiteOption } from '@/lib/operation-types';
+import { canAccessSection } from '@/lib/organization-roles';
+import { Drawer, focusOnDialogOpen } from './editor';
+import { orgLink } from './shell';
+import styles from './attendance-calendar.module.css';
+
+const statusLabels = {
+  planned: 'Prevista · non confermata', pending: 'Da confermare', incomplete: 'Da completare', conflict: 'Da verificare',
+} satisfies Record<AttendanceProposal['status'], string>;
+const siteLabel = (site: SiteOption) => [site.name, site.city, site.client].filter(Boolean).join(' · ');
+const dateOptions = { weekday: 'short', day: 'numeric', month: 'long' } as const;
+const reviewPageSize = 50;
+
+type ProposalFeed = AttendanceProposalPage & { reviewEnabled: boolean; canReview: boolean };
+
+type ReviewAction = { rows: AttendanceProposal[]; action: 'confirm' | 'dismiss'; edit?: boolean };
+
+type Replacement = { start_time: string; end_time: string; site_id: string };
+
+function isActionable(row: AttendanceProposal) {
+  return row.status === 'pending' || row.status === 'conflict';
+}
+
+function minutesLabel(minutes: number) {
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+}
+
+export function useAttendanceProposals({ identity, month, day, person, site, revision }: {
+  identity: Identity; month: string; day?: string; person: string; site: string; revision: number;
+}) {
+  const query = new URLSearchParams({ azienda: identity.org.id, mese: month });
+  if (day) query.set('giorno', day);
+  if (person) query.set('persona', person);
+  if (site) query.set('cantiere', site);
+  const endpoint = '/api/presenze/proposte?' + query;
+  const key = `${endpoint}|${revision}`;
+  const [snapshot, setSnapshot] = useState<{ key: string; feed?: ProposalFeed; failed?: boolean } | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const current = snapshot?.key === key ? snapshot : null;
+  const hasTodayPlans = current?.feed?.proposals.some(row => row.status === 'planned' && row.work_date === romeDate()) ?? false;
+
+  useEffect(() => {
+    if (identity.demo) return;
+    const controller = new AbortController();
+    async function read() {
+      async function readPage(url: string) {
+        const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error();
+        return await response.json() as ProposalFeed;
+      }
+      let feed = await readPage(endpoint);
+      if (!controller.signal.aborted) setSnapshot({ key, feed });
+      while (feed.next && !controller.signal.aborted) {
+        const page = await readPage(`${endpoint}&dopo=${encodeURIComponent(feed.next)}`);
+        if (page.next === feed.next) throw new Error();
+        const rows = new Map(feed.proposals.map(row => [row.id, row]));
+        for (const row of page.proposals) rows.set(row.id, row);
+        feed = { ...feed, proposals: [...rows.values()], next: page.next };
+        if (!controller.signal.aborted) setSnapshot({ key, feed });
+      }
+    }
+    void read().catch(() => {
+      if (!controller.signal.aborted) setSnapshot(previous => ({
+        key, feed: previous?.key === key ? previous.feed : undefined, failed: true,
+      }));
+    });
+    return () => controller.abort();
+  }, [identity.demo, endpoint, key, refresh]);
+
+  useEffect(() => {
+    if (identity.demo) return;
+    function reload() {
+      if (!document.hidden) setRefresh(value => value + 1);
+    }
+    const timer = hasTodayPlans ? window.setInterval(reload, 60_000) : undefined;
+    window.addEventListener('online', reload);
+    document.addEventListener('visibilitychange', reload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', reload);
+      document.removeEventListener('visibilitychange', reload);
+    };
+  }, [identity.demo, hasTodayPlans]);
+
+  return {
+    feed: current?.feed,
+    loading: !identity.demo && !current,
+    failed: current?.failed,
+    retry: () => { setSnapshot(null); setRefresh(value => value + 1); },
+  };
+}
+
+export function ProposalStatus({ loading, failed, disabled, retry }: {
+  loading: boolean; failed?: boolean; disabled?: boolean; retry: () => void;
+}) {
+  if (loading) return <p className={styles.reviewStatus} role="status">Caricamento delle fasce pianificate…</p>;
+  if (failed) return <p className={styles.reviewStatus} role="status">Proposte temporaneamente non disponibili. <button className="button secondary" type="button" onClick={retry}>Riprova</button></p>;
+  if (disabled) return <p className={styles.reviewStatus}>La verifica automatica delle presenze non è ancora attiva per questa azienda.</p>;
+  return null;
+}
+
+export function AttendanceProposalRow({ row, identity, site, owned, name, onAction, selected, onSelect }: {
+  row: AttendanceProposal; identity: Identity; site?: SiteOption; owned: boolean; name: string;
+  onAction: (action: ReviewAction) => void; selected?: boolean; onSelect?: (checked: boolean) => void;
+}) {
+  const originLinks = [...new Map(row.sources.map(source => [`${source.kind}:${source.id}`, source])).values()];
+  return <li className={styles.proposal}>
+    <div className={styles.proposalHeading}>
+      {onSelect && row.status === 'pending' && owned && <label className={styles.reviewCheck}>
+        <input type="checkbox" checked={selected} onChange={event => onSelect(event.target.checked)}/>
+        <span className="sr-only">Seleziona {name}, {row.work_date}, {row.start_time}–{row.end_time}</span>
+      </label>}
+      <span className={styles.proposalBadge} data-state={row.status}>{row.reason === 'source_changed' ? 'Da confrontare' : statusLabels[row.status]}</span>
+      {row.start_time && row.end_time ? <span className={`${styles.slotMeta} ${styles.slotTime}`}>
+        <Clock3 size={15} aria-hidden="true"/>
+        <span><time dateTime={row.start_time}>{row.start_time}</time>–<time dateTime={row.end_time}>{row.end_time}</time></span>
+      </span> : <span className={styles.slotMeta}>Orari da completare</span>}
+      {site && <span className={styles.slotMeta}><MapPin size={15} aria-hidden="true"/>
+        {canAccessSection(identity.org.role, 'cantieri') ? <Link href={orgLink(`/cantieri/${site.id}`, identity)}>{site.name}</Link> : site.name}
+      </span>}
+    </div>
+    {row.reason && <p className={styles.hint}>{attendanceProposalReasons[row.reason]}</p>}
+    <div className={styles.proposalFooter}>
+      <div className={styles.proposalOrigins}>
+        {originLinks.map((source, index) => {
+          const programme = source.kind === 'programme';
+          const params = new URLSearchParams({ data: row.work_date, [programme ? 'cantiere' : 'intervento']: programme ? source.site_id : source.id });
+          const label = programme ? 'Programma' : 'Intervento';
+          const sourceNumber = originLinks.slice(0, index + 1).filter(item => item.kind === source.kind).length;
+          const text = sourceNumber > 1 ? `${label} ${sourceNumber}` : label;
+          const key = `${source.kind}:${source.id}`;
+          return canAccessSection(identity.org.role, programme ? 'programma' : 'agenda')
+            ? <Link key={key} prefetch={false} href={orgLink(`${programme ? '/programma' : '/agenda'}?${params}`, identity)}>{text}</Link>
+            : <span key={key} className={styles.slotMeta}>{text}</span>;
+        })}
+      </div>
+      {owned && isActionable(row) && <div className={styles.proposalActions}>
+        <button type="button" className="button secondary" onClick={() => onAction({ rows: [row], action: 'confirm', edit: true })}>
+          <Pencil size={14} aria-hidden="true"/> {row.status === 'conflict' ? 'Risolvi' : 'Correggi'}
+        </button>
+        {!onSelect && row.status === 'pending' && <button type="button" className="button primary" onClick={() => onAction({ rows: [row], action: 'confirm' })}>Conferma</button>}
+        <button type="button" className="button text-button" onClick={() => onAction({ rows: [row], action: 'dismiss' })}>Scarta</button>
+      </div>}
+    </div>
+  </li>;
+}
+
+const stateFilters = [
+  ['all', 'Tutti gli stati'], ['pending', 'Da confermare'], ['issues', 'Anomalie'], ['planned', 'Previste'],
+] as const;
+type StateFilter = typeof stateFilters[number][0];
+
+export function AttendanceMonthReview({ identity, feed, people, sites, onAction, onOpenDay }: {
+  identity: Identity; feed: ProposalFeed; people: Map<string, AttendancePerson>; sites: SiteOption[];
+  onAction: (action: ReviewAction) => void; onOpenDay: (day: string) => void;
+}) {
+  const [status, setStatus] = useState<StateFilter>('all');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const siteById = useMemo(() => new Map(sites.map(item => [item.id, item])), [sites]);
+  const rows = useMemo(() => feed.proposals.filter(row => status === 'all' || (status === 'issues'
+    ? row.reason !== null || row.status === 'conflict' || row.status === 'incomplete' : row.status === status)).sort((first, second) =>
+    first.work_date.localeCompare(second.work_date)
+    || (people.get(first.person_id)?.name ?? '').localeCompare(people.get(second.person_id)?.name ?? '', 'it')
+    || first.person_id.localeCompare(second.person_id) || (first.start_time ?? '').localeCompare(second.start_time ?? '')
+    || first.id.localeCompare(second.id)), [feed.proposals, people, status]);
+  const lastPage = Math.max(0, Math.ceil(rows.length / reviewPageSize) - 1);
+  const activePage = Math.min(lastPage, page);
+  const visible = rows.slice(activePage * reviewPageSize, (activePage + 1) * reviewPageSize);
+  const groupedDays = new Map<string, Map<string, AttendanceProposal[]>>();
+  for (const row of visible) {
+    const peopleOnDay = groupedDays.get(row.work_date) ?? new Map<string, AttendanceProposal[]>();
+    const personRows = peopleOnDay.get(row.person_id) ?? [];
+    personRows.push(row);
+    peopleOnDay.set(row.person_id, personRows);
+    groupedDays.set(row.work_date, peopleOnDay);
+  }
+  const pendingRows = feed.proposals.filter(row => row.status === 'pending');
+  const pendingMinutes = pendingRows.reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
+  const futureMinutes = feed.proposals.filter(row => row.status === 'planned' && !row.reason)
+    .reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
+  const canReviewPerson = (id: string) => feed.canReview && people.get(id)?.archived === false;
+  const selectedRows = rows.filter(row => row.status === 'pending' && selected.has(row.id) && canReviewPerson(row.person_id));
+  const selectableIds = visible.filter(row => row.status === 'pending' && canReviewPerson(row.person_id)).map(row => row.id);
+  const pageSelected = selectableIds.length > 0 && selectableIds.every(id => selected.has(id));
+
+  function select(ids: string[], checked: boolean) {
+    setSelected(current => {
+      const next = new Set(current);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+
+  return <section className={`panel ${styles.monthReview}`} aria-labelledby="attendance-review-title">
+    <div className={styles.reviewHeader}>
+      <div>
+        <h2 id="attendance-review-title" ref={heading} tabIndex={-1}>Verifica mese</h2>
+        <p className={styles.hint}>Controlla le fasce di lavoro proposte prima di registrarle.</p>
+      </div>
+      <dl className={styles.reviewMetrics}>
+        {feed.confirmedMinutes !== null && <div><dt>Ore confermate</dt><dd>{minutesLabel(feed.confirmedMinutes)}</dd></div>}
+        <div><dt>Ore da confermare</dt><dd>{feed.next ? '—' : minutesLabel(pendingMinutes)}</dd></div>
+        <div><dt>Ore previste</dt><dd>{feed.next ? '—' : minutesLabel(futureMinutes)}</dd></div>
+      </dl>
+      <div className={styles.reviewFilters}>
+        <label className={styles.personFilter}>Stato<select value={status} onChange={event => {
+          setStatus(event.target.value as StateFilter);
+          setSelected(new Set());
+          setPage(0);
+        }}>{stateFilters.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+      </div>
+      {feed.canReview && (selectableIds.length > 0 || selectedRows.length > 0) && <div className={styles.monthActions}>
+        {selectableIds.length > 0 && <label className={styles.reviewCheck}><input type="checkbox" checked={pageSelected}
+          onChange={event => select(selectableIds, event.target.checked)}/>Seleziona le fasce verificabili in questa pagina</label>}
+        <button type="button" className="button primary" disabled={!selectedRows.length || selectedRows.length > maxAttendanceBatchEntries}
+          onClick={() => onAction({ rows: selectedRows, action: 'confirm' })}>
+          {selectedRows.length ? `Rivedi ${selectedRows.length} ${selectedRows.length === 1 ? 'fascia' : 'fasce'}` : 'Rivedi selezione'}
+        </button>
+        {selectedRows.length > maxAttendanceBatchEntries && <p className={styles.hint} role="status">Seleziona al massimo {maxAttendanceBatchEntries} fasce per conferma.</p>}
+      </div>}
+    </div>
+    {!rows.length && !feed.next && <div className={`empty ${styles.empty}`}><strong>Nessuna proposta con questi filtri</strong></div>}
+    {Array.from(groupedDays, ([day, groups]) => <section key={day} className={styles.reviewDay}>
+      <header className={styles.reviewDayHeader}>
+        <h3>{formatDate(day, dateOptions)}</h3>
+        <button type="button" className="button text-button" onClick={() => onOpenDay(day)}>
+          Registrazioni del giorno<span className="sr-only"> · {formatDate(day, dateOptions)}</span>
+        </button>
+      </header>
+      <ul className={styles.entries} role="list">{Array.from(groups, ([id, group]) => {
+        const name = id ? people.get(id)?.name ?? 'Persona non disponibile' : 'Personale da indicare';
+        return <li key={id} className={styles.personGroup}>
+          <div className={styles.personHeading}><h4>{name}</h4></div>
+          <ul className={styles.slots} role="list">{group.map(row => <AttendanceProposalRow key={row.id} row={row}
+            identity={identity} site={row.site_id ? siteById.get(row.site_id) : undefined} name={name} onAction={onAction}
+            owned={canReviewPerson(id)} selected={selected.has(row.id)}
+            onSelect={checked => select([row.id], checked)}/>)}</ul>
+        </li>;
+      })}</ul>
+    </section>)}
+    {lastPage > 0 && <nav aria-label="Pagine delle proposte" className={styles.reviewPagination}>
+      <button type="button" className="button secondary" disabled={!activePage} onClick={() => { setPage(activePage - 1); heading.current?.focus(); }}>Precedente</button>
+      <span>Pagina {activePage + 1} di {lastPage + 1}</span>
+      <button type="button" className="button secondary" disabled={activePage >= lastPage} onClick={() => { setPage(activePage + 1); heading.current?.focus(); }}>Successiva</button>
+    </nav>}
+  </section>;
+}
+
+export function AttendanceProposalEditor({ selection, identity, people, sites, onClose, onSuccess }: {
+  selection: ReviewAction; identity: Identity; people: Map<string, AttendancePerson>; sites: SiteOption[];
+  onClose: () => void; onSuccess: (entries: AttendanceEntry[], message: string) => void;
+}) {
+  const row = selection.rows[0];
+  const [replacement, setReplacement] = useState<Replacement>({ start_time: row.start_time ?? '', end_time: row.end_time ?? '',
+    site_id: row.status === 'conflict' ? '' : row.site_id ?? '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const locked = useRef(false);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const dismiss = selection.action === 'dismiss';
+  const count = selection.rows.length;
+  const plannedMinutes = selection.rows.reduce((sum, item) => sum + (attendanceMinutes(item) ?? 0), 0);
+  const personCount = new Set(selection.rows.map(item => item.person_id)).size;
+  const dayCount = new Set(selection.rows.map(item => item.work_date)).size;
+  const title = dismiss ? 'Scarta proposta' : selection.edit ? 'Verifica fascia oraria' : count === 1 ? 'Conferma fascia' : 'Conferma fasce selezionate';
+  const name = people.get(row.person_id)?.name ?? 'Persona non disponibile';
+
+  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (locked.current) return;
+    if (selection.edit && replacement.start_time >= replacement.end_time) {
+      setError('L’ora di fine deve essere successiva all’inizio.');
+      return;
+    }
+    locked.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const items = selection.rows.map(item => ({ id: item.id, work_date: item.work_date, person_id: item.person_id,
+        replacement: selection.edit ? replacement : undefined }));
+      const response = await fetch('/api/presenze/proposte?' + new URLSearchParams({ azienda: identity.org.id }), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: selection.action, items }),
+      });
+      const result = await response.json().catch(() => null) as { error?: string; entries?: AttendanceEntry[] } | null;
+      if (!response.ok || !result?.entries) throw new Error(result?.error ?? 'Impossibile salvare la verifica. Riprova.');
+      onSuccess(result.entries, dismiss ? 'Proposta scartata.' : count === 1 ? 'Fascia confermata.' : `${count} fasce confermate.`);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Impossibile salvare la verifica. Riprova.');
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <Drawer title={title} busy={busy} onClose={onClose}>
+    <form className="editor-form" onSubmit={submit}>
+      <fieldset className="drawer-fields form-grid" disabled={busy}>
+        {count === 1 ? <p className="editor-context">{name} · {formatDate(row.work_date, dateOptions)}
+          {!selection.edit && row.start_time && row.end_time ? ` · ${row.start_time}–${row.end_time}` : ''}</p>
+          : <p className="editor-context">{count} fasce · {personCount} {personCount === 1 ? 'persona' : 'persone'} · {dayCount} {dayCount === 1 ? 'giorno' : 'giorni'} · {minutesLabel(plannedMinutes)}</p>}
+        {row.reason && <p className={styles.hint}>{attendanceProposalReasons[row.reason]}</p>}
+        {selection.edit && <>
+          <div className={`form-pair ${styles.times}`}>
+            <label>Ora di inizio<input ref={focusOnDialogOpen} type="time" required value={replacement.start_time} onChange={event => setReplacement({ ...replacement, start_time: event.target.value })}/></label>
+            <label>Ora di fine<input type="time" required value={replacement.end_time} onChange={event => setReplacement({ ...replacement, end_time: event.target.value })}/></label>
+          </div>
+          <label>Cantiere<select required value={replacement.site_id} onChange={event => setReplacement({ ...replacement, site_id: event.target.value })}>
+            <option value="">Scegli il cantiere effettivo</option>
+            {sites.map(site => <option key={site.id} value={site.id}>{siteLabel(site)}</option>)}
+          </select></label>
+        </>}
+        {!dismiss && !selection.edit && count > 1 && <ul className={styles.selectedReviewRows} aria-label="Fasce da confermare">{selection.rows.map(item => <li key={item.id}>
+          {people.get(item.person_id)?.name ?? 'Persona non disponibile'} · {formatDate(item.work_date, dateOptions)} · {item.start_time}–{item.end_time}
+        </li>)}</ul>}
+        {error && <p ref={errorRef} tabIndex={-1} role="alert" className="form-error">{error}</p>}
+      </fieldset>
+      <footer className="drawer-footer">
+        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>Annulla</button>
+        <button type="submit" className={`button ${dismiss ? styles.danger : 'primary'}`} disabled={busy}>{busy ? 'Salvataggio…' : dismiss ? 'Scarta proposta' : 'Conferma presenza' + (count > 1 ? ' multipla' : '')}</button>
+      </footer>
+    </form>
+  </Drawer>;
+}
+
+export type { ReviewAction };

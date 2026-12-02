@@ -1,0 +1,18 @@
+.title { min-width: 0; overflow-wrap: anywhere; }
+.title > a { display: inline-block; margin-block-end: 6px; }
+.notice { margin-block-end: 12px; color: var(--ink); }
+.roster { margin: 0; padding: 0; list-style: none; }
+.entry { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; }
+.entry + .entry { border-block-start: 1px solid var(--line); }
+.entryInfo { min-width: 0; overflow-wrap: anywhere; }
+.entryInfo h2 { font-size: 1rem; }
+.entryInfo p { margin: 4px 0; font-size: .875rem; }
+.state { color: var(--muted); font-size: .8125rem; }
+.actions { display: flex; flex-wrap: wrap; flex-shrink: 0; gap: 6px; }
+.actions :global(.text-button) { color: #8b2a24; }
+.dates label { min-width: 0; }
+
+@media (max-width: 600px) {
+  .entry { flex-direction: column; }
+  .dates { grid-template-columns: minmax(0, 1fr); }
+}

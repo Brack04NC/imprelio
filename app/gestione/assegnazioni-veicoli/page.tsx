@@ -19,7 +19,7 @@ export default async function VehicleAssignmentsPage({ searchParams }: {
 }) {
   const query = await searchParams;
   const requestedAssignment = z.uuid().toLowerCase().safeParse(query.assegnazione).data;
-  const { identity, db, signedIn } = await pageSession(query.azienda);
+  const { identity, db, signedIn } = await pageSession(query.azienda, 'magazzino');
   if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
   const now = new Date();
   const today = romeDate(now);
