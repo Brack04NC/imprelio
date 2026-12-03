@@ -4,11 +4,28 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 import { actionSchema } from '../lib/domain.ts';
+import { interventionAssignmentHoursError } from '../lib/agenda.ts';
 import { demoAgenda, demoSeed, updateDemo } from '../lib/demo.ts';
 import { buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, summarizeIncompleteInterventions } from '../lib/notifications.ts';
 
 const today = '2026-12-02';
 const blankSources = { agenda: [], operations: [], quotes: [], pendingPdfs: [], workerDeadlines: [] };
+
+test('Le assegnazioni di un intervento richiedono entrambi gli orari e il promemoria resta disponibile', () => {
+  const site = demoSeed(today).sites[0];
+  const payload = { action: 'job', id: randomUUID(), site_id: site.id, kind: 'assembly', due_date: today,
+    time: '10:00', notes: '', status: 'scheduled', zone: '' };
+  assert.equal(interventionAssignmentHoursError(payload), null);
+  assert.match(interventionAssignmentHoursError({ ...payload, assignee_ids: [randomUUID()] }), /inizio e di fine/);
+  assert.match(interventionAssignmentHoursError({ ...payload, vehicle_ids: [randomUUID()] }), /inizio e di fine/);
+  assert.match(interventionAssignmentHoursError({ ...payload, equipment_ids: [randomUUID()] }), /inizio e di fine/);
+  const assigned = { ...payload, end_time: '11:00', equipment_ids: [randomUUID()], vehicle_ids: [randomUUID()] };
+  assert.equal(interventionAssignmentHoursError(assigned), null);
+  const action = actionSchema.parse({ ...assigned, confirm_conflicts: 'a'.repeat(32) });
+  assert.deepEqual(action.equipment_ids, assigned.equipment_ids);
+  assert.deepEqual(action.vehicle_ids, assigned.vehicle_ids);
+  assert.equal(actionSchema.safeParse({ ...assigned, confirm_conflicts: 'confirmed' }).success, false);
+});
 
 test('Un intervento può essere un promemoria e il relativo avviso passa in cronologia dopo il completamento', () => {
   const demo = demoSeed(today);

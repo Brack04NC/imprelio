@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { canAccessSection } from '@/lib/organization-roles';
 import { session } from '@/lib/backend';
 import { calendarRange } from '@/lib/calendar';
+import { scheduleBlockFailure, scheduleBlockFromStaffAvailability, scheduleBlockMessage } from '@/lib/schedule-block';
+import { scheduleConflictFailure, scheduleConflictMessage } from '@/lib/schedule-conflicts';
 import { staffAvailabilityFailure, staffAvailabilityMessage } from '@/lib/staff-availability';
 import { validateWeeklyProgramAction, weeklyProgramData } from '@/lib/weekly-program';
 
@@ -23,8 +25,14 @@ async function access(request: NextRequest) {
   return { db, org };
 }
 
-function databaseFailure(error: unknown, writing = false, addingResources = false, multipleEquipment = false) {
+function databaseFailure(error: unknown, writing = false) {
   const availability = staffAvailabilityFailure(error);
+  const scheduleBlock = scheduleBlockFailure(error) ??
+    (availability?.conflict ? scheduleBlockFromStaffAvailability(availability.conflict) : null);
+  if (scheduleBlock) return NextResponse.json({ error: scheduleBlockMessage, code: 'schedule_blocked',
+    scheduleBlock, conflict: availability?.conflict }, { status: 409, headers });
+  const scheduleConflict = scheduleConflictFailure(error);
+  if (scheduleConflict) return NextResponse.json({ error: scheduleConflictMessage, code: 'schedule_confirmation_required', scheduleConflict }, { status: 409, headers });
   if (availability) return NextResponse.json({ error: staffAvailabilityMessage, code: 'staff_unavailable', ...availability }, { status: 409, headers });
   const detail = error as { code?: string; message?: string } | null;
   switch (detail?.code) {
@@ -32,8 +40,7 @@ function databaseFailure(error: unknown, writing = false, addingResources = fals
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure(multipleEquipment ? 'Per salvare più attrezzature insieme applica le migrazioni Supabase fino alla 064.' : addingResources
-        ? 'Per salvare personale e risorse insieme applica le migrazioni Supabase fino alla 054.'
+      return failure(writing ? 'Per verificare la disponibilità e le sovrapposizioni con il Calendario, applica le migrazioni Supabase fino alla 068.'
         : 'Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
     case 'PT409':
       return failure(detail.message || 'L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');
@@ -86,16 +93,13 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return failure(error instanceof Error && !(error instanceof SyntaxError) ? error.message : 'Controlla i dati dell’assegnazione.', 400);
   }
-  const addingResources = action.action === 'staff_with_resources';
-  const multipleEquipment = action.action === 'staff_with_resources' && Boolean(action.equipment_items);
   try {
     const context = await access(request);
     if (context.response) return context.response;
-    const write = multipleEquipment ? 'imprelio_programme_write_v5' : addingResources ? 'imprelio_programme_write_v4' : 'imprelio_programme_write_v3';
-    const { error } = await context.db.rpc(write, { org: context.org, payload: action });
-    if (error) return databaseFailure(error, true, addingResources, multipleEquipment);
+    const { error } = await context.db.rpc('imprelio_programme_write_v6', { org: context.org, payload: action });
+    if (error) return databaseFailure(error, true);
     return NextResponse.json({ ok: true }, { headers });
   } catch (error) {
-    return databaseFailure(error, true, addingResources, multipleEquipment);
+    return databaseFailure(error, true);
   }
 }

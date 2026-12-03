@@ -34,3 +34,10 @@ export function inAgenda(job: Pick<Job, 'due_date' | 'status'>, range: AgendaRan
 export function incompleteIntervention(job: Pick<Job, 'time' | 'end_time' | 'assignee_ids'>) {
   return !job.time || !job.end_time || !job.assignee_ids?.length;
 }
+
+export function interventionAssignmentHoursError(job: Pick<Job, 'time' | 'end_time' | 'assignee_ids' | 'equipment_ids' | 'vehicle_ids'>) {
+  if ((job.assignee_ids?.length || job.equipment_ids?.length || job.vehicle_ids?.length) && (!job.time || !job.end_time)) {
+    return 'Indica l’ora di inizio e di fine per assegnare persone o dotazioni.';
+  }
+  return null;
+}

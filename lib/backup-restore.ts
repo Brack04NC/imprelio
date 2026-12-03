@@ -71,11 +71,14 @@ export const backupDatasetLabels: Record<string, string> = {
 const [siteSchema, interventionSchema] = actionSchema.options;
 // Old exports include sites created before the customer was mandatory. The database previews them as blocked.
 const backupSiteSchema = z.object(siteSchema.shape);
+// Existing archives can contain an assignee on a reminder with no complete time window.
+const backupInterventionSchema = z.object(interventionSchema.shape).omit({ confirm_conflicts: true })
+  .refine(job => !job.end_time || Boolean(job.time && job.time < job.end_time));
 const id = z.uuid().toLowerCase();
 const submissionSchema = z.strictObject({
   source_org: id, operation: z.enum(['preview', 'restore']),
   clients: z.array(clientSchema).max(restoreDataLimits.rowsPerGroup), sites: z.array(backupSiteSchema).max(restoreDataLimits.rowsPerGroup),
-  interventions: z.array(interventionSchema).max(restoreDataLimits.rowsPerGroup),
+  interventions: z.array(backupInterventionSchema).max(restoreDataLimits.rowsPerGroup),
 });
 
 export type RestoreSubmission = z.infer<typeof submissionSchema>;
@@ -103,7 +106,7 @@ export function buildRestoreSubmission(inspection: BackupInspection, operation: 
     interventions: (datasets.interventions ?? []).map(row => ({ ...row, action: 'job',
       time: typeof row.time === 'string' ? row.time.slice(0, 5) : null,
       end_time: typeof row.end_time === 'string' ? row.end_time.slice(0, 5) : null,
-      assignee_ids: row.assignee_ids ?? [] })),
+      assignee_ids: row.assignee_ids ?? [], equipment_ids: row.equipment_ids ?? [], vehicle_ids: row.vehicle_ids ?? [] })),
   };
   return parseRestoreSubmission(value);
 }

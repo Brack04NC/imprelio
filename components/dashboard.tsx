@@ -5,10 +5,9 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Building2, CalendarCheck, CalendarDays, ChartNoAxesCombined, ChevronLeft, ChevronRight, CircleAlert, Clock3, HardHat, MapPin, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Trash2, UserRound, X, Check } from 'lucide-react';
-import { demoKey, demoWorkspace, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
+import { demoKey, demoWorkspace, getDemo } from '@/lib/demo';
 import { formatDate, jobLabels, kindLabels, PAGE_SIZE, parseWorkspaceParams, siteLabels, siteStates, type Action, type Identity, type Job, type Row, type Site, type Workspace } from '@/lib/domain';
 import { requestWorkspace } from '@/lib/client-api';
-import { isDemoTrashed } from '@/lib/trash-demo';
 import { demoTrashKey } from '@/lib/trash-storage';
 import { Shell, orgLink } from './shell';
 import { Editor } from './editor';
@@ -216,11 +215,8 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
 
   async function persist(action: Action) {
     if (identity.demo) {
-      if ((action.action === 'job' || action.action === 'jobStatus') && isDemoTrashed('intervention', action.id)) {
-        throw new Error('L’intervento è nel cestino. Ripristinalo prima di modificarlo.');
-      }
-      const next = updateDemo(getDemoBacking(today), action);
-      localStorage.setItem(demoKey, JSON.stringify(next));
+      const { writeLocalWorkspaceAction } = await import('@/lib/demo-program-conflicts');
+      await writeLocalWorkspaceAction(today, action);
       setWorkspace(demoWorkspace(getDemo(today), filters, today));
     } else {
       await requestWorkspace(new URLSearchParams({ azienda: identity.org.id }), undefined, action);

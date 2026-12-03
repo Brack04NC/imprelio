@@ -3,6 +3,7 @@ import { calendarDays, calendarLabel, calendarRange, calendarSelection } from '.
 import { siteStates } from './domain.ts';
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 import { parseStockQuantity } from './operation-resources.ts';
+import { scheduleConflictToken } from './schedule-conflicts.ts';
 import { siteStaffAssignmentSchema, type SiteStaffPeriod } from './site-staff-assignments.ts';
 import { validateVehiclePeriod, vehiclePeriodSchema, periodsOverlap, type VehiclePeriod } from './vehicle-periods.ts';
 
@@ -21,6 +22,7 @@ const quantity = z.string().trim().transform(value => value.replace(',', '.')).r
 const dayTarget = { work_date: date, site_id: id, assignee_id: id };
 const equipment = z.object({ id, ...dayTarget, ...hours, article_id: id, quantity, updated_at: version }).refine(validWeeklyHours);
 const expected = { expected_updated_at: version.nullable() };
+const confirmation = { confirm_conflicts: scheduleConflictToken.optional() };
 
 const staffSave = z.strictObject({ action: z.literal('staff_save'), ...dayTarget, ...hours, ...expected });
 export const maxWeeklyStaffEntries = 100;
@@ -28,21 +30,21 @@ export const maxWeeklyEquipmentItems = 20;
 const staffEntries = z.array(staffSave).min(1).max(maxWeeklyStaffEntries);
 const staffEquipment = z.strictObject({ id, assignee_id: id, article_id: id, quantity });
 const weeklyProgramActions = z.discriminatedUnion('action', [
-  staffSave,
+  staffSave.extend(confirmation),
   z.strictObject({ action: z.literal('staff_remove'), ...dayTarget, ...expected }),
-  z.strictObject({ action: z.literal('staff_edit'), ...dayTarget, ...hours, ...expected,
+  z.strictObject({ action: z.literal('staff_edit'), ...dayTarget, ...hours, ...expected, ...confirmation,
     previous_site_id: id, previous_assignee_id: id, previous_work_date: date }),
-  z.strictObject({ action: z.literal('staff_batch'), entries: staffEntries }),
+  z.strictObject({ action: z.literal('staff_batch'), entries: staffEntries, ...confirmation }),
   z.strictObject({
-    action: z.literal('staff_with_resources'), entries: staffEntries,
+    action: z.literal('staff_with_resources'), entries: staffEntries, ...confirmation,
     equipment: staffEquipment.optional(),
     equipment_items: z.array(staffEquipment).min(1).max(maxWeeklyEquipmentItems).optional(),
     vehicle: z.strictObject({ id, assignee_id: id, vehicle_id: id }).optional(),
   }),
-  z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, ...hours, article_id: id, quantity, ...expected }),
+  z.strictObject({ action: z.literal('equipment_save'), id, ...dayTarget, ...hours, article_id: id, quantity, ...expected, ...confirmation }),
   z.strictObject({ action: z.literal('equipment_remove'), id, ...expected }),
   z.strictObject({ action: z.literal('vehicle_save'), id, work_date: date, site_id: id, assignee_id: id.nullable(), vehicle_id: id,
-    ...hours, ...expected, previous_work_date: date.optional(), add_staff: z.boolean().optional() }),
+    ...hours, ...expected, ...confirmation, previous_work_date: date.optional(), add_staff: z.boolean().optional() }),
   z.strictObject({ action: z.literal('vehicle_remove'), id, work_date: date, ...expected }),
 ]);
 export type WeeklyProgramAction = z.infer<typeof weeklyProgramActions>;

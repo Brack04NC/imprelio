@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180064.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180068.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180064. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180068. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -220,7 +220,11 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180061', '202611180061_consuntivo_cantieri.sql', 1057, 'b26819877ec18ef38a486a6587ca3220'),
   ('202611180062', '202611180062_backup_ripristino.sql', 1058, 'ae710bdbd5e48bbd5edf56578aef60bb'),
   ('202611180063', '202611180063_cronologia_modifiche.sql', 1095, 'c4af5a9194a368b924cc5aa35dc18378'),
-  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5')
+  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5'),
+  ('202611180065', '202611180065_sovrapposizioni_calendario_programma.sql', 1106, 'af96cf9d6b7d8a6109119dc9b0476624'),
+  ('202611180066', '202611180066_priorita_interventi_presenze.sql', 1106, '855439fa88029564d571f79696fa609c'),
+  ('202611180067', '202611180067_ripristino_risorse_interventi.sql', 1106, 'f27d805e0192371023a2bdfb27ccc15a'),
+  ('202611180068', '202611180068_blocchi_disponibilita_operativa.sql', 1110, 'd66d5df84a292aa1e0c23b1a917b1679')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -240,7 +244,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180064' then
+  if partenza = '202611180068' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -8349,9 +8353,912 @@ grant execute on function public.imprelio_programme_write_v5(uuid,jsonb) to auth
 $imprelio_m202611180064$;
   end if;
 
+  if partenza < '202611180065' then
+    raise notice 'Applico %', '202611180065_sovrapposizioni_calendario_programma.sql';
+    execute $imprelio_m202611180065$
+alter table public.interventions
+  add column equipment_ids uuid[] check (cardinality(equipment_ids) <= 100 and array_position(equipment_ids, null) is null),
+  add column vehicle_ids uuid[] check (cardinality(vehicle_ids) <= 100 and array_position(vehicle_ids, null) is null);
+
+create function public.imprelio_intervention_resources(org uuid, site uuid)
+returns table (id uuid, title text, kind text)
+language sql stable security definer set search_path = '' as $$
+  select r.id, r.title, case r.fields->>'category' when 'vehicles' then 'vehicle' else 'equipment' end
+  from public.operation_records r
+  where r.organization_id = org and r.kind = 'article' and r.status = 'active' and not r.archived
+    and r.fields->>'category' in ('equipment', 'vehicles')
+    and not imprelio_private.is_trashed(org, 'operation', r.id)
+    and imprelio_private.can_plan_site(org, site) and exists (
+      select from public.sites s where s.organization_id = org and s.id = site
+        and not imprelio_private.is_trashed(org, 'site', s.id)
+    )
+$$;
+
+-- A crew reserves both its own identity and the time of its members on that date.
+create function imprelio_private.schedule_resource_ids(org uuid, work_day date, staff uuid[], equipment uuid[], vehicles uuid[])
+returns table (resource_kind text, resource_id uuid)
+language sql stable set search_path = '' as $$
+  select case a.kind when 'crew' then 'crew' else 'person' end, a.id
+  from public.operation_records a
+  where a.organization_id = org and a.id = any(staff) and a.kind in ('crew','worker','employee')
+    and not imprelio_private.is_trashed(org, 'operation', a.id)
+  union
+  select 'person', p.id
+  from public.operation_records a
+  cross join lateral imprelio_private.crew_members_on(org, a.id, work_day) member
+  join public.operation_records p on p.organization_id = org and p.id = member.person_id
+  where a.organization_id = org and a.id = any(staff) and a.kind = 'crew'
+    and not imprelio_private.is_trashed(org, 'operation', a.id)
+    and not imprelio_private.is_trashed(org, 'operation', p.id)
+  union
+  select 'equipment', id from unnest(equipment) ids(id)
+  union
+  select 'vehicle', id from unnest(vehicles) ids(id)
+$$;
+
+create function imprelio_private.check_schedule_conflicts(org uuid, requests jsonb, mutation jsonb, intervention uuid default null)
+returns void language plpgsql stable set search_path = '' as $$
+declare
+  submitted text := mutation->>'confirm_conflicts';
+  token text;
+  details jsonb;
+  total integer;
+begin
+  if mutation ? 'confirm_conflicts' and (jsonb_typeof(mutation->'confirm_conflicts') is distinct from 'string'
+    or submitted !~ '^[0-9a-f]{32}$') then
+    raise exception 'Conferma delle sovrapposizioni non valida.' using errcode = '22023';
+  end if;
+  if requests is null or requests = '[]'::jsonb then return; end if;
+
+  with requested as materialized (
+    select item.site_id, item.work_date, r.resource_kind, r.resource_id,
+      tsrange(item.work_date + coalesce(slot.start_time, time '00:00'),
+        item.work_date + coalesce(slot.end_time, time '24:00'), '[)') as span
+    from jsonb_to_recordset(requests) item(site_id uuid, work_date date, periods jsonb,
+      assignee_ids uuid[], equipment_ids uuid[], vehicle_ids uuid[])
+    cross join lateral jsonb_to_recordset(item.periods) slot(start_time time, end_time time)
+    cross join lateral imprelio_private.schedule_resource_ids(org, item.work_date,
+      item.assignee_ids, item.equipment_ids, item.vehicle_ids) r
+  ), days as (
+    select distinct work_date from requested
+  ), calendar_slots as (
+    select 'intervention'::text as source, j.id, j.site_id, j.due_date as work_date,
+      tsrange(j.due_date + j.time, j.due_date + j.end_time, '[)') as span, r.resource_kind, r.resource_id
+    from days d
+    join public.interventions j on j.organization_id = org and j.due_date = d.work_date
+    cross join lateral imprelio_private.schedule_resource_ids(org, j.due_date,
+      j.assignee_ids, j.equipment_ids, j.vehicle_ids) r
+    where j.id is distinct from intervention and j.time is not null and j.end_time is not null
+      and not imprelio_private.is_trashed(org, 'site', j.site_id)
+      and not imprelio_private.is_trashed(org, 'intervention', j.id)
+  ), programme_staff_slots as (
+    select 'programme'::text, a.id, a.site_id, d.work_date,
+      tsrange(d.work_date + coalesce(slot.start_time, time '00:00'),
+        d.work_date + coalesce(slot.end_time, time '24:00'), '[)'), r.resource_kind, r.resource_id
+    from public.site_staff_assignments a
+    cross join lateral jsonb_to_recordset(a.periods) slot(start_date date, end_date date, start_time time, end_time time)
+    join days d on d.work_date between slot.start_date and slot.end_date
+    cross join lateral imprelio_private.schedule_resource_ids(org, d.work_date, array[a.assignee_id], null, null) r
+    where intervention is not null and a.organization_id = org
+      and not imprelio_private.is_trashed(org, 'site', a.site_id)
+  ), programme_equipment_slots as (
+    select 'programme'::text, a.id, a.site_id, a.work_date,
+      tsrange(a.work_date + coalesce(slot.start_time, time '00:00'),
+        a.work_date + coalesce(slot.end_time, time '24:00'), '[)'), 'equipment'::text, a.article_id
+    from days d
+    join public.programme_equipment_assignments a on a.organization_id = org and a.work_date = d.work_date
+    cross join lateral jsonb_to_recordset(coalesce(a.time_slots,
+      jsonb_build_array(jsonb_build_object('start_time', a.start_time, 'end_time', a.end_time)))) slot(start_time time, end_time time)
+    where intervention is not null
+      and not imprelio_private.is_trashed(org, 'site', a.site_id)
+      and not imprelio_private.is_trashed(org, 'operation', a.assignee_id)
+  ), programme_vehicle_slots as (
+    select 'programme'::text, a.id, a.site_id, d.work_date,
+      imprelio_private.vehicle_booking_window(p.value) * tsrange(d.work_date::timestamp, (d.work_date + 1)::timestamp, '[)'),
+      'vehicle'::text, a.vehicle_id
+    from public.vehicle_assignments a
+    cross join lateral jsonb_array_elements(a.periods) p(value)
+    join days d on d.work_date between (p.value->>'start_date')::date and (p.value->>'end_date')::date
+    where intervention is not null and a.organization_id = org
+      and not imprelio_private.is_trashed(org, 'site', a.site_id)
+  ), scheduled as (
+    select * from calendar_slots union all select * from programme_staff_slots
+    union all select * from programme_equipment_slots union all select * from programme_vehicle_slots
+  ), matches as (
+    select distinct s.*
+    from scheduled s join requested r using (work_date, resource_kind, resource_id)
+    where s.span && r.span and s.site_id is distinct from r.site_id
+  ), ordered as (
+    select m.*, row_number() over (order by m.work_date, lower(m.span), upper(m.span),
+      m.source, m.id, m.resource_kind, m.resource_id) as position
+    from matches m
+  )
+  select md5(jsonb_build_array(org, auth.uid(), mutation - 'confirm_conflicts', jsonb_agg(
+      jsonb_build_array(m.source, m.id, m.site_id, m.work_date, m.span, m.resource_kind, m.resource_id) order by m.position))::text),
+    jsonb_agg(jsonb_build_object(
+      'source', m.source, 'source_id', case when access.permitted then m.id end,
+      'resource_kind', m.resource_kind, 'resource_id', m.resource_id, 'resource_title', reference.title,
+      'site_id', case when access.permitted then m.site_id end,
+      'site_title', case when m.site_id is null then 'Senza cantiere' when access.permitted then s.name else 'Altro cantiere' end,
+      'date', m.work_date,
+      'start_time', case when m.span <> tsrange(m.work_date::timestamp, (m.work_date + 1)::timestamp, '[)')
+        then to_char(lower(m.span), 'HH24:MI') end,
+      'end_time', case when m.span = tsrange(m.work_date::timestamp, (m.work_date + 1)::timestamp, '[)') then null
+        when upper(m.span)::date > m.work_date then '24:00' else to_char(upper(m.span), 'HH24:MI') end
+    ) order by m.position) filter (where m.position <= 100), count(*)::integer
+    into token, details, total
+  from ordered m
+  join public.operation_records reference on reference.organization_id = org and reference.id = m.resource_id
+  left join public.sites s on s.organization_id = org and s.id = m.site_id
+  cross join lateral (select case when m.site_id is null then imprelio_private.can_use_stock(org)
+    else imprelio_private.can_plan_site(org, m.site_id) end as permitted) access;
+
+  if total > 0 and submitted is distinct from token then
+    raise exception 'Alcune risorse sono già impegnate nella fascia scelta.' using errcode = 'P0420',
+      detail = jsonb_build_object('token', token, 'conflicts', details, 'total', total)::text;
+  end if;
+end;
+$$;
+
+create function imprelio_private.intervention_resources(org uuid, incoming jsonb, previous uuid[], category text)
+returns uuid[] language plpgsql stable set search_path = '' as $$
+declare selected uuid[];
+begin
+  if incoming is null then return previous; end if;
+  if jsonb_typeof(incoming) is distinct from 'array' or jsonb_array_length(incoming) > 100 then
+    raise exception 'Seleziona al massimo 100 risorse per tipo.' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct value::uuid order by value::uuid), '{}'::uuid[]) into selected
+  from jsonb_array_elements_text(incoming);
+  if array_position(selected, null) is not null or exists (
+    select from unnest(selected) choice(id)
+    where not coalesce(choice.id = any(previous), false) and not exists (
+      select from public.operation_records r where r.organization_id = org and r.id = choice.id
+        and r.kind = 'article' and r.fields->>'category' = category and r.status = 'active'
+        and not r.archived and not imprelio_private.is_trashed(org, 'operation', r.id)
+    )
+  ) then raise exception 'L’attrezzatura o il veicolo selezionato non è disponibile.' using errcode = 'P0002'; end if;
+  return selected;
+end;
+$$;
+
+create or replace function imprelio_private.write_intervention(org uuid, payload jsonb)
+returns void language plpgsql set search_path = '' as $$
+declare
+  target uuid := (payload->>'id')::uuid;
+  site uuid := (payload->>'site_id')::uuid;
+  work_day date := (payload->>'due_date')::date;
+  begins_at time := (payload->>'time')::time;
+  ends_at time := (payload->>'end_time')::time;
+  selected uuid[];
+  equipment uuid[];
+  vehicles uuid[];
+  maintained text;
+  previous public.interventions%rowtype;
+begin
+  select j.* into previous from public.interventions j
+    where j.organization_id = org and j.id = target and j.site_id = site;
+
+  if payload ? 'assignee_ids' then
+    if jsonb_typeof(payload->'assignee_ids') is distinct from 'array'
+      or jsonb_array_length(payload->'assignee_ids') > 100 then
+      raise exception 'Seleziona al massimo 100 persone o squadre.' using errcode = '22023';
+    end if;
+    select coalesce(array_agg(distinct value::uuid order by value::uuid), '{}'::uuid[])
+      into selected from jsonb_array_elements_text(payload->'assignee_ids');
+    if array_position(selected, null) is not null or exists (
+      select 1 from unnest(selected) as choice(id)
+      where not coalesce(choice.id = any(previous.assignee_ids), false) and not exists (
+        select 1 from public.operation_records r where r.organization_id = org and r.id = choice.id
+          and r.kind in ('employee', 'worker', 'crew') and not r.archived
+          and not imprelio_private.is_trashed(org, 'operation', r.id)
+      )
+    ) then
+      raise exception 'La persona o la squadra selezionata non è disponibile.' using errcode = 'P0002';
+    end if;
+  else
+    selected := previous.assignee_ids;
+  end if;
+
+  if not (payload ? 'end_time') and begins_at < previous.end_time
+    and extract(second from begins_at) = 0 then
+    ends_at := previous.end_time;
+  end if;
+  if ends_at is not null and (begins_at is null or begins_at >= ends_at or ends_at >= time '24:00'
+    or extract(second from begins_at) <> 0 or extract(second from ends_at) <> 0) then
+    raise exception 'L’ora di fine deve seguire l’ora di inizio.' using errcode = '22023';
+  end if;
+
+  equipment := imprelio_private.intervention_resources(org, payload->'equipment_ids', previous.equipment_ids, 'equipment');
+  vehicles := imprelio_private.intervention_resources(org, payload->'vehicle_ids', previous.vehicle_ids, 'vehicles');
+
+  if (work_day, begins_at, ends_at, coalesce(selected, '{}'::uuid[]), coalesce(equipment, '{}'::uuid[]), coalesce(vehicles, '{}'::uuid[]))
+    is distinct from (previous.due_date, previous.time, previous.end_time, coalesce(previous.assignee_ids, '{}'::uuid[]),
+      coalesce(previous.equipment_ids, '{}'::uuid[]), coalesce(previous.vehicle_ids, '{}'::uuid[])) then
+    select r.title into maintained from public.operation_records r
+    where r.organization_id = org and r.id = any(vehicles)
+      and imprelio_private.vehicle_maintenance_period(r.fields) @> work_day
+    order by r.id limit 1;
+    if maintained is not null then
+      raise exception 'Veicolo in manutenzione nel giorno scelto. %', maintained using errcode = '23P01';
+    end if;
+    if begins_at is not null and ends_at is not null then
+      perform imprelio_private.check_schedule_conflicts(org, jsonb_build_array(jsonb_build_object(
+        'site_id', site, 'work_date', work_day, 'periods', jsonb_build_array(jsonb_build_object('start_time', begins_at, 'end_time', ends_at)),
+        'assignee_ids', selected, 'equipment_ids', equipment, 'vehicle_ids', vehicles)), payload, target);
+    end if;
+  end if;
+
+  insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time,
+    assignee_ids, equipment_ids, vehicle_ids)
+    values (target, org, site, payload->>'kind', payload->>'zone', work_day, begins_at, payload->>'notes',
+      payload->>'status', ends_at, selected, equipment, vehicles)
+    on conflict (id) do update set kind = excluded.kind, zone = excluded.zone, due_date = excluded.due_date,
+      time = excluded.time, notes = excluded.notes, status = excluded.status, end_time = excluded.end_time,
+      assignee_ids = excluded.assignee_ids, equipment_ids = excluded.equipment_ids, vehicle_ids = excluded.vehicle_ids
+    where interventions.organization_id = org and interventions.site_id = excluded.site_id;
+  if not found then raise exception 'Intervento non disponibile.' using errcode = 'P0002'; end if;
+end;
+$$;
+
+create function imprelio_private.programme_conflict_requests(payload jsonb)
+returns jsonb language sql stable set search_path = '' as $$
+  with subjects as (
+    select row.value as item, jsonb_build_array(row.value->'assignee_id') as staff, null::jsonb as equipment, null::jsonb as vehicles
+    from jsonb_array_elements(case payload->>'action'
+      when 'staff_with_resources' then payload->'entries' when 'staff_batch' then payload->'entries'
+      when 'staff_save' then jsonb_build_array(payload) when 'staff_edit' then jsonb_build_array(payload)
+      else '[]'::jsonb end) row(value)
+    union all
+    select payload, null, jsonb_build_array(payload->'article_id'), null where payload->>'action' = 'equipment_save'
+    union all
+    select payload, case when (payload->>'add_staff')::boolean then jsonb_build_array(payload->'assignee_id') end,
+      null, jsonb_build_array(payload->'vehicle_id') where payload->>'action' = 'vehicle_save'
+    union all
+    select payload #> '{entries,0}', null,
+      case when payload ? 'equipment_items' then (select jsonb_agg(e.value->'article_id')
+        from jsonb_array_elements(payload->'equipment_items') e(value))
+        when payload ? 'equipment' then jsonb_build_array(payload #> '{equipment,article_id}') end,
+      case when payload ? 'vehicle' then jsonb_build_array(payload #> '{vehicle,vehicle_id}') end
+    where payload->>'action' = 'staff_with_resources'
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'site_id', item->>'site_id', 'work_date', item->>'work_date',
+    'periods', imprelio_private.programme_day_periods(item, (item->>'work_date')::date),
+    'assignee_ids', staff, 'equipment_ids', equipment, 'vehicle_ids', vehicles)), '[]'::jsonb)
+  from subjects
+$$;
+
+create function public.imprelio_programme_write_v6(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  unconfirmed jsonb := payload - 'confirm_conflicts';
+  saved jsonb;
+begin
+  if not imprelio_private.can_plan(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if operation = 'staff_with_resources' then
+    if payload ? 'equipment_items' then
+      saved := public.imprelio_programme_write_v5(org, unconfirmed);
+    else
+      saved := public.imprelio_programme_write_v4(org, unconfirmed);
+    end if;
+  else
+    saved := public.imprelio_programme_write_v3(org, unconfirmed);
+  end if;
+  -- The existing writers validate maintenance, absences, permissions and stock first.
+  -- A warning aborts this transaction, including all writes in a resource bundle.
+  perform imprelio_private.check_schedule_conflicts(org, imprelio_private.programme_conflict_requests(unconfirmed), payload);
+  return saved;
+end;
+$$;
+
+revoke all on function imprelio_private.schedule_resource_ids(uuid,date,uuid[],uuid[],uuid[]),
+  imprelio_private.check_schedule_conflicts(uuid,jsonb,jsonb,uuid), imprelio_private.intervention_resources(uuid,jsonb,uuid[],text),
+  imprelio_private.write_intervention(uuid,jsonb), imprelio_private.programme_conflict_requests(jsonb)
+  from public, anon, authenticated;
+revoke all on function public.imprelio_intervention_resources(uuid,uuid), public.imprelio_programme_write_v6(uuid,jsonb)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_intervention_resources(uuid,uuid), public.imprelio_programme_write_v6(uuid,jsonb)
+  to authenticated;
+$imprelio_m202611180065$;
+  end if;
+
+  if partenza < '202611180066' then
+    raise notice 'Applico %', '202611180066_priorita_interventi_presenze.sql';
+    execute $imprelio_m202611180066$
+create or replace function imprelio_private.attendance_proposals(org uuid, first_day date, last_day date,
+  only_person uuid, local_now timestamp)
+returns table (item jsonb, signatures text[])
+language sql stable set search_path = '' as $$
+  with sources as materialized (
+    select * from imprelio_private.attendance_sources(org, first_day, last_day, only_person)
+  ), timed as materialized (
+    select * from sources where issue is null
+  ), official as materialized (
+    select a.person_id, a.work_date, a.kind, a.site_id,
+      coalesce((extract(epoch from a.start_time) / 60)::integer, 0) as starts,
+      coalesce((extract(epoch from a.end_time) / 60)::integer, 1440) as ends
+    from public.attendance_entries a where a.organization_id = org
+      and a.work_date between first_day and last_day
+      and (only_person is null or a.person_id = only_person)
+  ), reviewed_ranges as materialized (
+    select r.person_id, r.work_date,
+      (extract(epoch from (c.item->>'start_time')::time) / 60)::integer as starts,
+      (extract(epoch from (c.item->>'end_time')::time) / 60)::integer as ends
+    from imprelio_private.attendance_reviews r
+    cross join lateral (select r.sources->'proposal' as item) c
+    where r.organization_id = org and r.work_date between first_day and last_day
+      and (only_person is null or r.person_id = only_person)
+  ), boundaries as (
+    select t.person_id, t.work_date, t.starts as minute from timed t
+    union select t.person_id, t.work_date, t.ends from timed t
+    union select a.person_id, a.work_date, a.starts from official a
+    union select a.person_id, a.work_date, a.ends from official a
+    union select r.person_id, r.work_date, r.starts from reviewed_ranges r
+    union select r.person_id, r.work_date, r.ends from reviewed_ranges r
+  ), segments as (
+    select b.person_id, b.work_date, b.minute as starts,
+      lead(b.minute) over (partition by b.person_id, b.work_date order by b.minute) as ends
+    from boundaries b
+  ), slot_sources as (
+    select x.person_id, x.work_date, t.site_id, x.starts, x.ends, t.ends as source_end, t.source, t.signature,
+      min(t.site_id::text) filter (where t.source->>'kind' = 'intervention') over slot as first_intervention_site,
+      max(t.site_id::text) filter (where t.source->>'kind' = 'intervention') over slot as last_intervention_site
+    from segments x
+    join timed t on (t.person_id, t.work_date) = (x.person_id, x.work_date)
+      and t.starts <= x.starts and t.ends >= x.ends
+    window slot as (partition by x.person_id, x.work_date, x.starts, x.ends)
+  ), contributions as materialized (
+    select x.person_id, x.work_date, x.site_id, x.starts, x.ends, x.source_end, x.source, x.signature
+    from slot_sources x
+    -- Give the intervention priority only in shared minutes. Compare with all intervention sources
+    -- before excluding reviewed entries, so confirming a shift cannot restore lower-priority hours.
+    where (x.source->>'kind' = 'intervention' or x.first_intervention_site is null
+      or (x.first_intervention_site = x.site_id::text and x.last_intervention_site = x.site_id::text))
+      and not exists (select 1 from imprelio_private.attendance_reviews r
+      where r.organization_id = org and r.person_id = x.person_id and r.work_date = x.work_date
+        and (r.sources->'proposal'->>'site_id')::uuid = x.site_id
+        and (extract(epoch from (r.sources->'proposal'->>'start_time')::time) / 60)::integer <= x.starts
+        and (extract(epoch from (r.sources->'proposal'->>'end_time')::time) / 60)::integer >= x.ends
+        and (r.sources->'signatures') ? x.signature)
+  ), with_competition as (
+    select c.*, min(c.site_id::text) over slot <> max(c.site_id::text) over slot as conflicts
+    from contributions c
+    window slot as (partition by c.person_id, c.work_date, c.starts, c.ends)
+  ), covered as (
+    select x.person_id, x.work_date, x.site_id, x.starts, x.ends,
+      case
+        when not bool_or(x.work_date + make_interval(mins => x.source_end) <= local_now) then 'planned'
+        when a.kind is not null or x.conflicts then 'conflict'
+        else 'pending'
+      end as status,
+      case when a.kind = 'work' then 'confirmed_elsewhere'
+        when a.kind is not null then 'registered_absence'
+        when x.conflicts then 'multiple_sites' end as reason,
+      jsonb_agg(distinct jsonb_build_object('ref', x.source, 'signature', x.signature)) as refs
+    from with_competition x
+    left join lateral (
+      select a.kind, a.site_id from public.attendance_entries a
+      where a.organization_id = org and a.person_id = x.person_id and a.work_date = x.work_date
+        and coalesce((extract(epoch from a.start_time) / 60)::integer, 0) <= x.starts
+        and coalesce((extract(epoch from a.end_time) / 60)::integer, 1440) >= x.ends
+      limit 1
+    ) a on true
+    where x.ends is not null
+      and not (a.kind is not distinct from 'work' and a.site_id is not distinct from x.site_id)
+    group by x.person_id, x.work_date, x.site_id, x.starts, x.ends, x.conflicts, a.kind
+  ), islands as (
+    select c.*, sum(gap) over (
+      partition by person_id, work_date, site_id, status, reason order by starts) as island
+    from (
+      select c.*, case when lag(ends) over
+        (partition by person_id, work_date, site_id, status, reason order by starts) = starts then 0 else 1 end as gap
+      from covered c
+    ) c
+  ), candidates as (
+    select c.person_id, c.work_date, c.site_id, min(c.starts) as starts, max(c.ends) as ends, c.status, c.reason,
+      jsonb_agg(distinct t.value->'ref' order by t.value->'ref') as refs,
+      array_agg(distinct t.value->>'signature' order by t.value->>'signature') as fingerprints
+    from islands c cross join lateral jsonb_array_elements(c.refs) t(value)
+    group by c.person_id, c.work_date, c.site_id, c.status, c.reason, c.island
+    union all
+    select s.person_id, s.work_date, s.site_id, s.starts, s.ends, 'incomplete', s.issue,
+      jsonb_build_array(s.source), array[s.signature]
+    from sources s where s.issue is not null
+  ), identified as (
+    select c.*, md5(jsonb_build_array(org, c.person_id, c.work_date, c.site_id, c.starts, c.ends,
+      c.fingerprints, c.reason)::text) as proposal_id
+    from candidates c
+  ), current_signatures as (
+    select t.person_id, t.work_date, jsonb_agg(t.signature) as signatures
+    from timed t group by t.person_id, t.work_date
+  ), changed as (
+    select r.proposal_id, r.person_id, r.work_date, r.site_id, r.sources
+    from imprelio_private.attendance_reviews r
+    join public.attendance_entries a on a.organization_id = org and a.id = r.attendance_id
+    left join current_signatures s on s.person_id = r.person_id and s.work_date = r.work_date
+    where r.organization_id = org and r.decision = 'confirm' and r.work_date between first_day and last_day
+      and (only_person is null or r.person_id = only_person)
+      and (imprelio_private.can_read_attendance(org) or imprelio_private.can_plan_site(org, r.site_id))
+      and not (coalesce(s.signatures, '[]'::jsonb) @> (r.sources->'signatures'))
+  )
+  select jsonb_build_object('id', p.proposal_id, 'person_id', coalesce(p.person_id::text, ''),
+    'work_date', p.work_date, 'site_id', p.site_id, 'start_time', imprelio_private.attendance_hhmm(p.starts),
+    'end_time', imprelio_private.attendance_hhmm(p.ends), 'status', p.status, 'reason', p.reason, 'sources', p.refs),
+    p.fingerprints
+  from identified p
+  where not exists (select 1 from imprelio_private.attendance_reviews r
+    where r.organization_id = org and r.proposal_id = p.proposal_id)
+  union all
+  select jsonb_build_object('id', md5(c.proposal_id || ':changed'), 'person_id', c.person_id,
+    'work_date', c.work_date, 'site_id', c.site_id, 'start_time', null, 'end_time', null,
+    'status', 'incomplete', 'reason', 'source_changed', 'sources', c.sources->'refs'), array[]::text[]
+  from changed c
+$$;
+$imprelio_m202611180066$;
+  end if;
+
+  if partenza < '202611180067' then
+    raise notice 'Applico %', '202611180067_ripristino_risorse_interventi.sql';
+    execute $imprelio_m202611180067$
+create or replace function public.imprelio_restore_backup(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  dataset text;
+  entry jsonb;
+  result jsonb := '{}';
+  target uuid;
+  linked uuid;
+  written uuid;
+  selected uuid[];
+  equipment uuid[];
+  vehicles uuid[];
+  name_key text;
+  processed_ids uuid[];
+  client_ids uuid[] := '{}';
+  client_names text[] := '{}';
+  site_ids uuid[] := '{}';
+  ready integer;
+  duplicates integer;
+  blocked integer;
+  apply_restore boolean;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Il ripristino è riservato agli amministratori' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 2500000
+    or ((payload->>'source_org')::uuid) is distinct from org
+    or coalesce(payload->>'operation', '') not in ('preview', 'restore') then
+    raise exception 'Backup incompatibile con questa azienda' using errcode = '22023';
+  end if;
+  apply_restore := payload->>'operation' = 'restore';
+  if apply_restore then perform imprelio_private.lock_live_records(org); end if;
+
+  foreach dataset in array array['clients', 'sites', 'interventions'] loop
+    if jsonb_typeof(payload->dataset) is distinct from 'array' or jsonb_array_length(payload->dataset) > 1000 then
+      raise exception 'Dati del ripristino non validi' using errcode = '22023';
+    end if;
+    ready := 0;
+    duplicates := 0;
+    blocked := 0;
+    processed_ids := '{}';
+    for entry in select value from jsonb_array_elements(payload->dataset) loop
+      target := (entry->>'id')::uuid;
+      if target is null or target = any(processed_ids) then
+        raise exception 'Identificativi del ripristino non validi' using errcode = '22023';
+      end if;
+      processed_ids := array_append(processed_ids, target);
+
+      if dataset = 'clients' then
+        if exists (select 1 from public.clients c where c.organization_id = org and c.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        name_key := lower(btrim(entry->>'name'));
+        if name_key = any(client_names) or exists (select 1 from public.clients c where c.organization_id = org and lower(c.name) = name_key) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.clients (id, organization_id, name, contact_name, email, phone, address, notes)
+          values (target, org, btrim(entry->>'name'), coalesce(entry->>'contact_name', ''), lower(coalesce(entry->>'email', '')),
+            coalesce(entry->>'phone', ''), coalesce(entry->>'address', ''), coalesce(entry->>'notes', ''))
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        client_names := array_append(client_names, name_key);
+        client_ids := array_append(client_ids, target);
+      elsif dataset = 'sites' then
+        if exists (select 1 from public.sites s where s.organization_id = org and s.id = target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'client_id')::uuid;
+        if linked is null or imprelio_private.is_trashed(org, 'client', linked)
+          or (not (linked = any(client_ids)) and not exists (select 1 from public.clients c where c.organization_id = org and c.id = linked)) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.sites (id, organization_id, client_id, name, city, address, manager, status, region_code)
+          values (target, org, linked, btrim(entry->>'name'), btrim(entry->>'city'), coalesce(entry->>'address', ''),
+            coalesce(entry->>'manager', ''), entry->>'status', entry->>'region_code')
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+        site_ids := array_append(site_ids, target);
+      else
+        if exists (select 1 from public.interventions j where j.organization_id = org and j.id = target)
+          or imprelio_private.is_trashed(org, 'intervention', target) then
+          duplicates := duplicates + 1;
+          continue;
+        end if;
+        linked := (entry->>'site_id')::uuid;
+        select coalesce(array_agg(distinct value::uuid), '{}'::uuid[])
+          into selected from jsonb_array_elements_text(coalesce(entry->'assignee_ids', '[]'::jsonb));
+        select coalesce(array_agg(distinct value::uuid), '{}'::uuid[])
+          into equipment from jsonb_array_elements_text(coalesce(entry->'equipment_ids', '[]'::jsonb));
+        select coalesce(array_agg(distinct value::uuid), '{}'::uuid[])
+          into vehicles from jsonb_array_elements_text(coalesce(entry->'vehicle_ids', '[]'::jsonb));
+        if linked is null or imprelio_private.is_trashed(org, 'site', linked)
+          or (not (linked = any(site_ids)) and not exists (select 1 from public.sites s where s.organization_id = org and s.id = linked))
+          or exists (select 1 from unnest(selected) p(id) where not exists (
+            select 1 from public.operation_records r where r.organization_id = org and r.id = p.id
+              and r.kind in ('crew', 'employee', 'worker') and not imprelio_private.is_trashed(org, 'operation', r.id)
+          ))
+          or exists (
+            select 1
+            from (select id, 'equipment' as category from unnest(equipment) ids(id)
+                  union all select id, 'vehicles' from unnest(vehicles) ids(id)) resource
+            where not exists (select 1 from public.operation_records r
+              where r.organization_id = org and r.id = resource.id and r.kind = 'article'
+                and r.fields->>'category' = resource.category and not imprelio_private.is_trashed(org, 'operation', r.id))
+          ) then
+          blocked := blocked + 1;
+          continue;
+        end if;
+        if apply_restore then
+          written := null;
+          insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time, assignee_ids, equipment_ids, vehicle_ids)
+          values (target, org, linked, entry->>'kind', coalesce(entry->>'zone', ''), (entry->>'due_date')::date,
+            (entry->>'time')::time, coalesce(entry->>'notes', ''), entry->>'status', (entry->>'end_time')::time, selected, equipment, vehicles)
+          on conflict do nothing returning id into written;
+          if written is null then blocked := blocked + 1; continue; end if;
+        end if;
+      end if;
+      ready := ready + 1;
+    end loop;
+    result := result || jsonb_build_object(dataset, jsonb_build_object('ready', ready, 'duplicates', duplicates, 'blocked', blocked));
+  end loop;
+  return result;
+exception
+  when invalid_text_representation or invalid_datetime_format or datetime_field_overflow or check_violation or not_null_violation then
+    raise exception 'Controlla i dati del ripristino' using errcode = '22023';
+end;
+$$;
+$imprelio_m202611180067$;
+  end if;
+
+  if partenza < '202611180068' then
+    raise notice 'Applico %', '202611180068_blocchi_disponibilita_operativa.sql';
+    execute $imprelio_m202611180068$
+create function imprelio_private.raise_schedule_block(problem jsonb)
+returns void language plpgsql set search_path = '' as $$
+begin
+  raise exception 'La risorsa non è disponibile nella fascia scelta.' using errcode = 'PZ068',
+    detail = jsonb_strip_nulls(problem)::text;
+end;
+$$;
+
+create function imprelio_private.check_scheduling_availability(org uuid, requests jsonb)
+returns void language plpgsql stable set search_path = '' as $$
+declare problem jsonb;
+begin
+  with requested as materialized (
+    select item.work_date, item.assignee_ids, item.equipment_ids, item.vehicle_ids,
+      tsrange(item.work_date + coalesce(slot.start_time, time '00:00'),
+        item.work_date + coalesce(slot.end_time, time '24:00'), '[)') as span
+    from jsonb_to_recordset(requests) item(work_date date, periods jsonb,
+      assignee_ids uuid[], equipment_ids uuid[], vehicle_ids uuid[])
+    cross join lateral jsonb_to_recordset(item.periods) slot(start_time time, end_time time)
+  ), absences as (
+    select jsonb_build_object('resource_kind', 'person', 'reason', 'absence',
+      'resource_name', person.title, 'work_date', a.work_date,
+      'start_time', to_char(a.start_time, 'HH24:MI'), 'end_time', to_char(a.end_time, 'HH24:MI'),
+      'absence_kind', case when imprelio_private.can_manage_attendance(org) then a.kind end) as value,
+      a.work_date, a.start_time, person.title
+    from requested r
+    cross join lateral imprelio_private.schedule_resource_ids(org, r.work_date, r.assignee_ids, null, null) s
+    join public.attendance_entries a on a.organization_id = org and a.person_id = s.resource_id
+      and a.work_date = r.work_date and a.kind in ('vacation', 'leave', 'sick', 'rest', 'other')
+      and r.span && tsrange(a.work_date + coalesce(a.start_time, time '00:00'),
+        a.work_date + coalesce(a.end_time, time '24:00'), '[)')
+    join public.operation_records person on person.organization_id = org and person.id = s.resource_id and not person.archived
+    where s.resource_kind = 'person'
+  ), blocked_staff as (
+    select jsonb_build_object('resource_kind', 'person', 'reason', 'unavailable',
+      'resource_name', coalesce(person.title, 'Persona o squadra selezionata'), 'work_date', r.work_date) as value,
+      r.work_date, person.title
+    from requested r cross join lateral unnest(r.assignee_ids) selected(id)
+    left join public.operation_records person on person.organization_id = org and person.id = selected.id
+      and person.kind in ('employee', 'worker', 'crew')
+      and not imprelio_private.is_trashed(org, 'operation', person.id)
+    where selected.id is not null and (person.id is null or person.archived
+      or (person.kind = 'crew' and person.status = 'unavailable')
+      or (person.kind in ('worker', 'employee') and person.status <> 'active'))
+  ), assets as (
+    select distinct r.work_date, choice.id, choice.kind
+    from requested r
+    cross join lateral (select e as id, 'equipment'::text as kind from unnest(r.equipment_ids) e
+      union all select v, 'vehicle' from unnest(r.vehicle_ids) v) choice
+    where choice.id is not null
+  ), asset_state as (
+    select a.*, r.title, r.status, r.archived,
+      case when a.kind = 'vehicle' then imprelio_private.vehicle_maintenance_period(r.fields) end as maintenance
+    from assets a left join public.operation_records r on r.organization_id = org and r.id = a.id
+      and r.kind = 'article' and r.fields->>'category' = case when a.kind = 'vehicle' then 'vehicles' else 'equipment' end
+      and not imprelio_private.is_trashed(org, 'operation', r.id)
+  ), blocked_assets as (
+    select jsonb_build_object('resource_kind', asset.kind,
+      'resource_name', coalesce(asset.title, case when asset.kind = 'vehicle' then 'Veicolo selezionato' else 'Attrezzatura selezionata' end),
+      'reason', case when asset.maintenance @> asset.work_date then 'maintenance' else 'unavailable' end,
+      'work_date', asset.work_date,
+      'maintenance_from', case when asset.maintenance @> asset.work_date then lower(asset.maintenance) end,
+      'maintenance_to', case when asset.maintenance @> asset.work_date then upper(asset.maintenance) - 1 end) as value,
+      asset.work_date, asset.title
+    from asset_state asset
+    where asset.maintenance @> asset.work_date or asset.status is distinct from 'active' or asset.archived
+  )
+  select value into problem
+  from (select value, work_date, start_time, title, 0 as priority from absences
+    union all select value, work_date, null, title, 1 from blocked_staff
+    union all select value, work_date, null, title, 1 from blocked_assets) blocks
+  order by work_date, priority, start_time nulls first, title, value
+  limit 1;
+  if problem is not null then perform imprelio_private.raise_schedule_block(problem); end if;
+end;
+$$;
+
+-- Check the saved rows in this transaction. Looking at every reservation start
+-- within a requested slot captures the actual peak, including disjoint periods.
+create function imprelio_private.check_scheduling_stock(org uuid, requests jsonb, intervention uuid default null)
+returns void language plpgsql set search_path = '' as $$
+declare problem jsonb;
+begin
+  with wanted as materialized (
+    select distinct item.work_date, article.id as article_id,
+      tsrange(item.work_date + coalesce(slot.start_time, time '00:00'),
+        item.work_date + coalesce(slot.end_time, time '24:00'), '[)') as span
+    from jsonb_to_recordset(requests) item(work_date date, periods jsonb, equipment_ids uuid[])
+    cross join lateral jsonb_to_recordset(item.periods) slot(start_time time, end_time time)
+    cross join lateral unnest(item.equipment_ids) article(id)
+    where article.id is not null
+  ), article_days as (
+    select distinct work_date, article_id from wanted
+  ), programme as (
+    select a.article_id, a.work_date, a.site_id, a.quantity,
+      tsrange(a.work_date + coalesce(slot.start_time, time '00:00'),
+        a.work_date + coalesce(slot.end_time, time '24:00'), '[)') as span
+    from article_days d join public.programme_equipment_assignments a
+      on a.organization_id = org and a.article_id = d.article_id and a.work_date = d.work_date
+    cross join lateral jsonb_to_recordset(coalesce(a.time_slots,
+      jsonb_build_array(jsonb_build_object('start_time', a.start_time, 'end_time', a.end_time)))) slot(start_time time, end_time time)
+    where not imprelio_private.is_trashed(org, 'site', a.site_id)
+      and not imprelio_private.is_trashed(org, 'operation', a.assignee_id)
+  ), calendar as (
+    select d.article_id, j.due_date as work_date, j.site_id, 1::numeric as quantity,
+      case when j.time is not null and j.end_time is not null
+        then tsrange(j.due_date + j.time, j.due_date + j.end_time, '[)')
+        else tsrange(j.due_date::timestamp, (j.due_date + 1)::timestamp, '[)') end as span
+    from article_days d join public.interventions j
+      on j.organization_id = org and j.due_date = d.work_date and d.article_id = any(j.equipment_ids)
+    where (j.id = intervention or (j.time is not null and j.end_time is not null))
+      and not imprelio_private.is_trashed(org, 'site', j.site_id)
+      and not imprelio_private.is_trashed(org, 'intervention', j.id)
+  ), reservations as materialized (
+    select p.*, true as planned from programme p union all select c.*, false from calendar c
+  ), boundaries as (
+    select article_id, work_date, lower(span) as instant from reservations
+    union select article_id, work_date, upper(span) from reservations
+    union select article_id, work_date, lower(span) from wanted
+    union select article_id, work_date, upper(span) from wanted
+  ), points as (
+    select b.*
+    from boundaries b where exists (
+      select from wanted w where (w.article_id, w.work_date) = (b.article_id, b.work_date) and w.span @> b.instant
+    )
+  ), sites as (
+    -- Calendar and Programme may describe the same allocation at one worksite.
+    select p.article_id, p.work_date, p.instant, r.site_id, greatest(
+      coalesce(sum(r.quantity) filter (where r.planned), 0),
+      coalesce(sum(r.quantity) filter (where not r.planned), 0)) as demand
+    from points p join reservations r on r.article_id = p.article_id and r.work_date = p.work_date and r.span @> p.instant
+    group by p.article_id, p.work_date, p.instant, r.site_id
+  ), totals as (
+    select article_id, work_date, instant, sum(demand) as demand from sites group by article_id, work_date, instant
+  ), stock as (
+    select * from public.imprelio_stock_millis(org, array(select distinct article_id from wanted))
+  )
+  select jsonb_build_object('resource_name', item.title, 'resource_kind', 'equipment',
+    'reason', 'insufficient_stock', 'work_date', t.work_date, 'start_time', to_char(t.instant, 'HH24:MI'),
+    'end_time', case when next_boundary.instant::date > t.work_date then '24:00' else to_char(next_boundary.instant, 'HH24:MI') end)
+    into problem
+  from totals t join stock using (article_id)
+  join public.operation_records item on item.organization_id = org and item.id = t.article_id
+  cross join lateral (select min(b.instant) as instant from boundaries b
+    where (b.article_id, b.work_date) = (t.article_id, t.work_date) and b.instant > t.instant) next_boundary
+  where t.demand * 1000 > stock.millis::numeric
+  order by t.work_date, t.instant, item.title, item.id
+  limit 1;
+  if problem is not null then perform imprelio_private.raise_schedule_block(problem); end if;
+end;
+$$;
+
+create or replace function imprelio_private.intervention_resources(org uuid, incoming jsonb, previous uuid[], category text)
+returns uuid[] language plpgsql stable set search_path = '' as $$
+declare selected uuid[];
+begin
+  if incoming is null then return previous; end if;
+  if jsonb_typeof(incoming) is distinct from 'array' or jsonb_array_length(incoming) > 100 then
+    raise exception 'Seleziona al massimo 100 risorse per tipo.' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(distinct value::uuid order by value::uuid), '{}'::uuid[]) into selected
+  from jsonb_array_elements_text(incoming);
+  if array_position(selected, null) is not null or exists (
+    select from unnest(selected) choice(id)
+    where not coalesce(choice.id = any(previous), false) and not exists (
+      select from public.operation_records r where r.organization_id = org and r.id = choice.id
+        and r.kind = 'article' and r.fields->>'category' = category
+    )
+  ) then raise exception 'L’attrezzatura o il veicolo selezionato non è disponibile.' using errcode = 'P0002'; end if;
+  return selected;
+end;
+$$;
+
+create or replace function imprelio_private.write_intervention(org uuid, payload jsonb)
+returns void language plpgsql set search_path = '' as $$
+declare
+  target uuid := (payload->>'id')::uuid;
+  site uuid := (payload->>'site_id')::uuid;
+  work_day date := (payload->>'due_date')::date;
+  begins_at time := (payload->>'time')::time;
+  ends_at time := (payload->>'end_time')::time;
+  selected uuid[];
+  equipment uuid[];
+  vehicles uuid[];
+  requests jsonb;
+  previous public.interventions%rowtype;
+begin
+  select j.* into previous from public.interventions j
+    where j.organization_id = org and j.id = target and j.site_id = site;
+
+  if payload ? 'assignee_ids' then
+    if jsonb_typeof(payload->'assignee_ids') is distinct from 'array'
+      or jsonb_array_length(payload->'assignee_ids') > 100 then
+      raise exception 'Seleziona al massimo 100 persone o squadre.' using errcode = '22023';
+    end if;
+    select coalesce(array_agg(distinct value::uuid order by value::uuid), '{}'::uuid[])
+      into selected from jsonb_array_elements_text(payload->'assignee_ids');
+    if array_position(selected, null) is not null then
+      raise exception 'La persona o la squadra selezionata non è disponibile.' using errcode = 'P0002';
+    end if;
+  else
+    selected := previous.assignee_ids;
+  end if;
+
+  if not (payload ? 'end_time') and begins_at < previous.end_time
+    and extract(second from begins_at) = 0 then
+    ends_at := previous.end_time;
+  end if;
+  if ends_at is not null and (begins_at is null or begins_at >= ends_at or ends_at >= time '24:00'
+    or extract(second from begins_at) <> 0 or extract(second from ends_at) <> 0) then
+    raise exception 'L’ora di fine deve seguire l’ora di inizio.' using errcode = '22023';
+  end if;
+
+  equipment := imprelio_private.intervention_resources(org, payload->'equipment_ids', previous.equipment_ids, 'equipment');
+  vehicles := imprelio_private.intervention_resources(org, payload->'vehicle_ids', previous.vehicle_ids, 'vehicles');
+
+  if (work_day, begins_at, ends_at, coalesce(selected, '{}'::uuid[]), coalesce(equipment, '{}'::uuid[]), coalesce(vehicles, '{}'::uuid[]))
+    is distinct from (previous.due_date, previous.time, previous.end_time, coalesce(previous.assignee_ids, '{}'::uuid[]),
+      coalesce(previous.equipment_ids, '{}'::uuid[]), coalesce(previous.vehicle_ids, '{}'::uuid[])) then
+    requests := jsonb_build_array(jsonb_build_object(
+      'site_id', site, 'work_date', work_day, 'periods', jsonb_build_array(case when ends_at is null then '{}'::jsonb
+        else jsonb_build_object('start_time', begins_at, 'end_time', ends_at) end),
+      'assignee_ids', selected, 'equipment_ids', equipment, 'vehicle_ids', vehicles));
+    perform imprelio_private.check_scheduling_availability(org, requests);
+  end if;
+
+  insert into public.interventions (id, organization_id, site_id, kind, zone, due_date, time, notes, status, end_time,
+    assignee_ids, equipment_ids, vehicle_ids)
+    values (target, org, site, payload->>'kind', payload->>'zone', work_day, begins_at, payload->>'notes',
+      payload->>'status', ends_at, selected, equipment, vehicles)
+    on conflict (id) do update set kind = excluded.kind, zone = excluded.zone, due_date = excluded.due_date,
+      time = excluded.time, notes = excluded.notes, status = excluded.status, end_time = excluded.end_time,
+      assignee_ids = excluded.assignee_ids, equipment_ids = excluded.equipment_ids, vehicle_ids = excluded.vehicle_ids
+    where interventions.organization_id = org and interventions.site_id = excluded.site_id;
+  if not found then raise exception 'Intervento non disponibile.' using errcode = 'P0002'; end if;
+  if requests is not null then
+    perform imprelio_private.check_scheduling_stock(org, requests, target);
+    if ends_at is not null then perform imprelio_private.check_schedule_conflicts(org, requests, payload, target); end if;
+  end if;
+end;
+$$;
+
+create function imprelio_private.programme_availability_requests(payload jsonb, saved jsonb, requests jsonb)
+returns jsonb language sql stable set search_path = '' as $$
+  select case when payload->>'action' in ('equipment_save', 'vehicle_save') then
+    requests || jsonb_build_array((requests->0) || jsonb_build_object(
+      'assignee_ids', jsonb_build_array(coalesce(nullif(saved->'assignee_id', 'null'), payload->'assignee_id')),
+      'equipment_ids', null, 'vehicle_ids', null))
+    else requests end
+$$;
+
+create or replace function public.imprelio_programme_write_v6(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  operation text := payload->>'action';
+  unconfirmed jsonb := payload - 'confirm_conflicts';
+  saved jsonb;
+  requests jsonb;
+  absence_detail text;
+  absence jsonb;
+begin
+  if not imprelio_private.can_plan(org) then
+    raise exception 'Azienda non accessibile.' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  begin
+    if operation = 'staff_with_resources' then
+      if payload ? 'equipment_items' then
+        saved := public.imprelio_programme_write_v5(org, unconfirmed);
+      else
+        saved := public.imprelio_programme_write_v4(org, unconfirmed);
+      end if;
+    else
+      saved := public.imprelio_programme_write_v3(org, unconfirmed);
+    end if;
+  exception
+    when sqlstate 'PZ059' then
+      get stacked diagnostics absence_detail = pg_exception_detail;
+      absence := absence_detail::jsonb;
+      perform imprelio_private.raise_schedule_block(jsonb_build_object(
+        'resource_kind', 'person', 'resource_name', absence->'person_name', 'reason', 'absence',
+        'work_date', absence->'work_date', 'start_time', absence->'start_time', 'end_time', absence->'end_time',
+        'absence_kind', absence#>'{absence,kind}'));
+    when sqlstate 'P0002' or exclusion_violation then
+      -- Translate existing maintenance and unavailable-resource failures into the
+      -- structured response. A conflicting warehouse booking retains its own guard.
+      if operation in ('staff_save', 'staff_edit', 'staff_batch', 'equipment_save', 'vehicle_save', 'staff_with_resources') then
+        requests := imprelio_private.programme_conflict_requests(unconfirmed);
+        perform imprelio_private.check_scheduling_availability(org,
+          imprelio_private.programme_availability_requests(unconfirmed, null, requests));
+      end if;
+      raise;
+  end;
+  requests := imprelio_private.programme_conflict_requests(unconfirmed);
+  perform imprelio_private.check_scheduling_availability(org,
+    imprelio_private.programme_availability_requests(unconfirmed, saved, requests));
+  perform imprelio_private.check_scheduling_stock(org, requests);
+  perform imprelio_private.check_schedule_conflicts(org, requests, payload);
+  return saved;
+end;
+$$;
+
+revoke all on function imprelio_private.raise_schedule_block(jsonb), imprelio_private.check_scheduling_availability(uuid,jsonb),
+  imprelio_private.check_scheduling_stock(uuid,jsonb,uuid), imprelio_private.programme_availability_requests(jsonb,jsonb,jsonb)
+  from public, anon, authenticated;
+$imprelio_m202611180068$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180064' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180064. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180068' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180068. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -8567,7 +9474,11 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180061', '202611180061_consuntivo_cantieri.sql', 1057, 'b26819877ec18ef38a486a6587ca3220'),
   ('202611180062', '202611180062_backup_ripristino.sql', 1058, 'ae710bdbd5e48bbd5edf56578aef60bb'),
   ('202611180063', '202611180063_cronologia_modifiche.sql', 1095, 'c4af5a9194a368b924cc5aa35dc18378'),
-  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5')
+  ('202611180064', '202611180064_attrezzature_multiple_programma.sql', 1096, 'c73c35c92e1a02db98d885eb0ed015e5'),
+  ('202611180065', '202611180065_sovrapposizioni_calendario_programma.sql', 1106, 'af96cf9d6b7d8a6109119dc9b0476624'),
+  ('202611180066', '202611180066_priorita_interventi_presenze.sql', 1106, '855439fa88029564d571f79696fa609c'),
+  ('202611180067', '202611180067_ripristino_risorse_interventi.sql', 1106, 'f27d805e0192371023a2bdfb27ccc15a'),
+  ('202611180068', '202611180068_blocchi_disponibilita_operativa.sql', 1110, 'd66d5df84a292aa1e0c23b1a917b1679')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -8575,6 +9486,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180064' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180064' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180068' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180068' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

@@ -110,7 +110,9 @@ export function updateDemo(store: Demo, action: Action): Demo {
       const end_time = action.end_time !== undefined ? action.end_time
         : time && previous?.end_time && time < previous.end_time.slice(0, 5) ? previous.end_time : null;
       const value = { id, site_id, kind, zone, due_date, time, notes, status, end_time,
-        assignee_ids: action.assignee_ids ? [...new Set(action.assignee_ids)] : previous?.assignee_ids };
+        assignee_ids: action.assignee_ids ? [...new Set(action.assignee_ids)] : previous?.assignee_ids,
+        equipment_ids: action.equipment_ids ? [...new Set(action.equipment_ids)] : previous?.equipment_ids,
+        vehicle_ids: action.vehicle_ids ? [...new Set(action.vehicle_ids)] : previous?.vehicle_ids };
       next.jobs = next.jobs.some(job => job.id === id)
         ? next.jobs.map(job => job.id === id && job.site_id === site_id ? value : job) : [...next.jobs, value];
       break;

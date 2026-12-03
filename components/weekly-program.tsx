@@ -9,13 +9,15 @@ import { attendanceKey } from '@/lib/attendance-demo';
 import { crewMembershipsKey } from '@/lib/crew-memberships-demo';
 import { demoKey } from '@/lib/demo';
 import { formatDate, type Identity } from '@/lib/domain';
-import { formatStockQuantity, parseStockQuantity } from '@/lib/operation-resources';
+import { formatStockQuantity, isVehicleArticle, parseStockQuantity } from '@/lib/operation-resources';
 import { operationsKey } from '@/lib/operations-demo';
 import { siteStaffAssignmentsKey } from '@/lib/site-staff-assignments-demo';
-import { parseStaffAvailabilityConflict, StaffAvailabilityError } from '@/lib/staff-availability';
+import { parseScheduleBlock, scheduleBlockFromStaffAvailability, ScheduleBlockError, type ScheduleBlock } from '@/lib/schedule-block';
+import { parseScheduleConflict, ScheduleConflictError, type ScheduleConflictPayload } from '@/lib/schedule-conflicts';
+import { parseStaffAvailabilityConflict, StaffAvailabilityError, type StaffAvailabilityConflict } from '@/lib/staff-availability';
 import { demoTrashKey } from '@/lib/trash-storage';
 import { assigneeGroups, describeVehiclePeriod, isSelectableVehicle, vehicleAssignmentsKey, type VehicleAssignment } from '@/lib/vehicle-assignments';
-import { overlapsVehicleMaintenance } from '@/lib/vehicle-maintenance';
+import { overlapsVehicleMaintenance, vehicleMaintenance } from '@/lib/vehicle-maintenance';
 import { periodsOverlap, type VehiclePeriod } from '@/lib/vehicle-periods';
 import {
   isWeeklyVehicleDay, maxWeeklyEquipmentItems, maxWeeklyStaffEntries, maxWeeklyTimeSlots, validateWeeklyProgramAction, weeklyDayPeriods, weeklyEquipmentAvailable, weeklyProgramSelection,
@@ -26,7 +28,9 @@ import { readLocalWeeklyProgram, weeklyEquipmentKey, writeLocalWeeklyProgram } f
 import { Drawer, focusOnDialogOpen } from './editor';
 import { StatusToast } from './feedback-toast';
 import { orgLink } from './shell';
-import { StaffAvailabilityNotice } from './staff-availability-notice';
+import { ScheduleBlockButtons, ScheduleBlockNotice } from './schedule-block-notice';
+import { ScheduleConflictNotice } from './schedule-conflict-notice';
+import { StaffAvailabilityActions } from './staff-availability-notice';
 import styles from './weekly-program.module.css';
 
 type Staff = WeeklyProgramData['staff'][number];
@@ -44,10 +48,11 @@ const typeLabels: Record<AssignmentType, string> = { staff: 'Personale e squadre
 const demoKeys = [null, demoKey, operationsKey, siteStaffAssignmentsKey, weeklyEquipmentKey, demoTrashKey, vehicleAssignmentsKey,
   attendanceKey, crewMembershipsKey];
 type EquipmentDraft = { id: string; articleId: string; quantity: string; assignee: string };
+type BlockNotice = { block: ScheduleBlock; reason?: string; details?: string[]; absence?: StaffAvailabilityConflict };
 const emptyStaffResources = { equipment: [] as EquipmentDraft[], vehicleId: '', vehicleAssignee: '' };
 
 class ProgramRequestError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -56,9 +61,13 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { cache: 'no-store', ...options });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result) {
-    const conflict = parseStaffAvailabilityConflict(result?.conflict);
-    if (conflict) throw new StaffAvailabilityError(conflict);
-    throw new ProgramRequestError(result?.error || 'Impossibile completare l’operazione. Riprova.', response.status);
+    const absence = parseStaffAvailabilityConflict(result?.conflict);
+    if (absence) throw new StaffAvailabilityError(absence);
+    const block = parseScheduleBlock(result?.scheduleBlock);
+    if (block) throw new ScheduleBlockError(block);
+    const scheduleConflict = parseScheduleConflict(result?.scheduleConflict);
+    if (scheduleConflict) throw new ScheduleConflictError(scheduleConflict);
+    throw new ProgramRequestError(result?.error || 'Impossibile completare l’operazione. Riprova.', response.status, result?.code);
   }
   return result;
 }
@@ -415,7 +424,9 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const [quantity, setQuantity] = useState(editor.mode === 'equipment' ? editor.row.quantity : '1');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | StaffAvailabilityError>('');
+  const [error, setError] = useState('');
+  const [blocking, setBlocking] = useState<BlockNotice | null>(null);
+  const [scheduleConfirmation, setScheduleConfirmation] = useState<{ action: WeeklyProgramAction; conflict: ScheduleConflictPayload } | null>(null);
   const [canRefresh, setCanRefresh] = useState(false);
   const [otherWeek, setOtherWeek] = useState<WeeklyProgramData | null>(null);
   const [weekFailure, setWeekFailure] = useState<{ weekStart: string; message: string } | null>(null);
@@ -465,6 +476,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const validHours = validPairs && !overlappingTimes;
   const times = { start_time: null, end_time: null, time_slots: sortedTimes.map(({ start_time, end_time }) => ({ start_time, end_time })) };
   const slots = validHours ? weeklyDayPeriods(day, times) : [];
+  const onlySlot = slots.length === 1 ? slots[0] : undefined;
+  const timing = { work_date: day, start_time: onlySlot?.start_time, end_time: onlySlot?.end_time };
   const lastTime = timeRows[timeRows.length - 1];
   const canAddTime = timeRows.length < maxWeeklyTimeSlots && validHours && Boolean(lastTime.start_time && lastTime.end_time);
   const dayStaff = current?.staff.filter(row => weeklyStaffCovers(row, day)) ?? [];
@@ -484,29 +497,31 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const addVehicleStaff = eligible.length === 0;
   const vehiclePeople = addVehicleStaff ? assignees : eligible;
   const vehiclePerson = eligible.length === 1 ? eligible[0].id : person;
-  const articles = current?.articles.filter(item => item.available !== false) ?? [];
+  const articles = current?.articles ?? [];
   const article = articles.find(item => item.id === articleId);
   const available = current && article && validHours
     ? weeklyEquipmentAvailable(article, current.equipment, day, editor.mode === 'equipment' ? editor.row.id : undefined, times)
     : null;
   const amount = parseStockQuantity(quantity);
   const shortage = available !== null && amount !== null ? amount - available : 0n;
-  const vehicleOptions = (type === 'vehicle' || showStaffResources) && current ? current.vehicles.filter(isSelectableVehicle).map(item => {
+  const vehicleOptions = (type === 'vehicle' || showStaffResources) && current ? current.vehicles.filter(item =>
+    isVehicleArticle(item) && (!item.archived || item.id === selectedVehicleId)).map(item => {
     const conflicts = validHours ? current.vehicleAssignments.flatMap(row => {
       if (row.vehicle_id !== item.id || row.id === stableId.current) return [];
       const periods = row.periods.filter(period => slots.some(slot => periodsOverlap(period, slot)));
       return periods.length ? [vehicleConflictDescription(row, periods, current)] : [];
     }) : [];
     const inMaintenance = validHours && overlapsVehicleMaintenance(item, slots);
-    return { item, conflicts, inMaintenance, unavailable: inMaintenance || conflicts.length > 0 };
+    const reason = inMaintenance ? 'In manutenzione' : conflicts.length > 0 ? 'Già assegnato' : !isSelectableVehicle(item) ? 'Non disponibile' : '';
+    return { item, conflicts, inMaintenance, reason };
   }) : [];
-  const blockedVehicles = vehicleOptions.filter(option => option.unavailable);
+  const blockedVehicles = vehicleOptions.filter(option => option.reason);
   const selectedVehicle = vehicleOptions.find(option => option.item.id === selectedVehicleId);
   const vehicleWarnings = validHours && blockedVehicles.length > 0 && <ul className={styles.vehicleConflicts}
     aria-label="Veicoli non disponibili" aria-live="polite">
-    {blockedVehicles.map(({ item, conflicts, inMaintenance }) => <li key={item.id}>
+    {blockedVehicles.map(({ item, conflicts, reason }) => <li key={item.id}>
       <strong>{item.title}</strong>
-      {inMaintenance && <p>In manutenzione</p>}
+      {reason !== 'Già assegnato' && <p>{reason}</p>}
       {conflicts.map((reason, index) => <p key={index}>Già assegnato · {reason}</p>)}
     </li>)}
   </ul>;
@@ -525,11 +540,11 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   }
   const staffResourcesReady = !duplicateEquipment && equipmentRows.every(row => row.article && row.amount !== null && row.amount > 0n
     && staffRecipients.some(item => item.id === row.recipient)) &&
-    (!staffResources.vehicleId || (selectedVehicle && !selectedVehicle.unavailable && staffRecipients.some(item => item.id === vehicleAssignee)));
-  const vehiclePicked = Boolean(selectedVehicle && !selectedVehicle.unavailable && vehiclePeople.some(item => item.id === vehiclePerson));
+    (!staffResources.vehicleId || staffRecipients.some(item => item.id === vehicleAssignee));
+  const vehiclePicked = Boolean(selectedVehicleId && vehiclePeople.some(item => item.id === vehiclePerson));
   const ready = Boolean(current && !lookupError && validDay && validHours && canSaveAtSite && (
     type === 'staff' ? staffPicked && staffResourcesReady : type === 'equipment' ? personAtSite && article && validQuantity : vehiclePicked));
-  const title = confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
+  const title = blocking ? 'Attenzione' : scheduleConfirmation ? 'Verifica assegnazione' : confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
 
   useEffect(() => {
     if (timeToFocus.current) document.getElementById(timeToFocus.current)?.focus();
@@ -621,60 +636,119 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     setError('');
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (inFlight.current) return;
+  function prepareAction() {
+    let action: WeeklyProgramAction;
+    if (confirm && editor.mode !== 'add') {
+      const expected_updated_at = editor.row.updated_at;
+      action = editor.mode === 'staff' ? {
+        action: 'staff_remove', work_date: editor.day, site_id: editor.siteId, assignee_id: editor.row.assignee_id, expected_updated_at,
+      } : editor.mode === 'equipment'
+        ? { action: 'equipment_remove', id: editor.row.id, expected_updated_at }
+        : { action: 'vehicle_remove', id: editor.row.id, work_date: editor.day, expected_updated_at };
+    } else {
+      if (!ready || !current) throw new Error('Controlla cantiere, data e risorsa prima di salvare.');
+      const schedule = { work_date: day, site_id: site, ...times };
+      if (editor.mode === 'staff') {
+        action = { action: 'staff_edit', ...schedule, assignee_id: person,
+          previous_site_id: editor.siteId, previous_assignee_id: editor.row.assignee_id, previous_work_date: editor.day,
+          expected_updated_at: editor.row.updated_at };
+      } else if (type === 'staff') {
+        const entries = people.map(assignee_id => ({
+          action: 'staff_save' as const, ...schedule, assignee_id,
+          expected_updated_at: current.staff.find(row => row.site_id === site && row.assignee_id === assignee_id)?.updated_at ?? null,
+        }));
+        const equipment = equipmentRows.map(row => ({ id: row.id, assignee_id: row.recipient,
+          article_id: row.articleId, quantity: row.quantity }));
+        const vehicle = staffResources.vehicleId ? {
+          id: staffVehicleId.current ||= crypto.randomUUID(), assignee_id: vehicleAssignee, vehicle_id: staffResources.vehicleId,
+        } : undefined;
+        action = equipment.length || vehicle ? { action: 'staff_with_resources', entries, vehicle,
+          ...(equipment.length > 1 ? { equipment_items: equipment } : { equipment: equipment[0] }) }
+          : { action: 'staff_batch', entries };
+      } else {
+        stableId.current ||= crypto.randomUUID();
+        const id = stableId.current;
+        const expected_updated_at = editor.mode === 'equipment' || editor.mode === 'vehicle' ? editor.row.updated_at : null;
+        action = type === 'equipment'
+          ? { action: 'equipment_save', ...schedule, id, assignee_id: person, article_id: articleId, quantity, expected_updated_at }
+          : { action: 'vehicle_save', ...schedule, id, assignee_id: vehiclePerson, vehicle_id: vehicleId,
+            expected_updated_at, add_staff: addVehicleStaff, ...(editor.mode === 'vehicle' ? { previous_work_date: editor.day } : {}) };
+      }
+    }
+    return validateWeeklyProgramAction(action);
+  }
+
+  function localBlock(): BlockNotice | null {
+    if (selectedVehicleId && (type === 'vehicle' || showStaffResources) && (!selectedVehicle || selectedVehicle.reason)) {
+      const maintenance = selectedVehicle?.inMaintenance ? vehicleMaintenance(selectedVehicle.item) : null;
+      return {
+        block: { ...timing, resource_name: selectedVehicle?.item.title ?? 'Veicolo selezionato', resource_kind: 'vehicle',
+          reason: maintenance ? 'maintenance' : 'unavailable',
+          maintenance_from: maintenance?.start_date, maintenance_to: maintenance?.end_date },
+        reason: selectedVehicle?.reason, details: selectedVehicle?.conflicts,
+      };
+    }
+    const inactiveArticle = type === 'equipment' ? article : equipmentRows.find(row => row.article?.available === false)?.article;
+    if (inactiveArticle?.available === false) return {
+      block: { ...timing, resource_name: inactiveArticle.title, resource_kind: 'equipment', reason: 'unavailable' },
+    };
+    return null;
+  }
+
+  function returnToEdit() {
+    setBlocking(null);
+    setScheduleConfirmation(null);
+    setError('');
+    requestAnimationFrame(() => {
+      const target = blocking?.block.resource_kind === 'vehicle' ? `${descriptionId}-vehicle` : `${hoursHintId}-start-${timeRows[0].key}`;
+      document.getElementById(target)?.focus();
+    });
+  }
+
+  async function save(confirmed?: { action: WeeklyProgramAction; conflict: ScheduleConflictPayload }) {
+    if (inFlight.current || blocking) return;
+    const knownBlock = !confirm && !confirmed ? localBlock() : null;
+    if (knownBlock) {
+      setError('');
+      setCanRefresh(false);
+      setBlocking(knownBlock);
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setError('');
     setCanRefresh(false);
+    let action: WeeklyProgramAction | undefined;
     try {
-      let action: WeeklyProgramAction;
-      if (confirm && editor.mode !== 'add') {
-        const expected_updated_at = editor.row.updated_at;
-        action = editor.mode === 'staff' ? {
-          action: 'staff_remove', work_date: editor.day, site_id: editor.siteId, assignee_id: editor.row.assignee_id, expected_updated_at,
-        } : editor.mode === 'equipment'
-          ? { action: 'equipment_remove', id: editor.row.id, expected_updated_at }
-          : { action: 'vehicle_remove', id: editor.row.id, work_date: editor.day, expected_updated_at };
-      } else {
-        if (!ready || !current) throw new Error('Controlla cantiere, data e risorsa prima di salvare.');
-        const schedule = { work_date: day, site_id: site, ...times };
-        if (editor.mode === 'staff') {
-          action = { action: 'staff_edit', ...schedule, assignee_id: person,
-            previous_site_id: editor.siteId, previous_assignee_id: editor.row.assignee_id, previous_work_date: editor.day,
-            expected_updated_at: editor.row.updated_at };
-        } else if (type === 'staff') {
-          const entries = people.map(assignee_id => ({
-            action: 'staff_save' as const, ...schedule, assignee_id,
-            expected_updated_at: current.staff.find(row => row.site_id === site && row.assignee_id === assignee_id)?.updated_at ?? null,
-          }));
-          const equipment = equipmentRows.map(row => ({ id: row.id, assignee_id: row.recipient,
-            article_id: row.articleId, quantity: row.quantity }));
-          const vehicle = staffResources.vehicleId ? {
-            id: staffVehicleId.current ||= crypto.randomUUID(), assignee_id: vehicleAssignee, vehicle_id: staffResources.vehicleId,
-          } : undefined;
-          action = equipment.length || vehicle ? { action: 'staff_with_resources', entries, vehicle,
-            ...(equipment.length > 1 ? { equipment_items: equipment } : { equipment: equipment[0] }) }
-            : { action: 'staff_batch', entries };
-        } else {
-          stableId.current ||= crypto.randomUUID();
-          const id = stableId.current;
-          const expected_updated_at = editor.mode === 'equipment' || editor.mode === 'vehicle' ? editor.row.updated_at : null;
-          action = type === 'equipment'
-            ? { action: 'equipment_save', ...schedule, id, assignee_id: person, article_id: articleId, quantity, expected_updated_at }
-            : { action: 'vehicle_save', ...schedule, id, assignee_id: vehiclePerson, vehicle_id: vehicleId,
-              expected_updated_at, add_staff: addVehicleStaff, ...(editor.mode === 'vehicle' ? { previous_work_date: editor.day } : {}) };
-        }
-      }
-      await onSave(validateWeeklyProgramAction(action));
+      action = confirmed?.action ?? prepareAction();
+      await onSave(confirmed ? validateWeeklyProgramAction({ ...action, confirm_conflicts: confirmed.conflict.token }) : action);
     } catch (failure) {
-      setError(failure instanceof StaffAvailabilityError ? failure : failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
-      if (!(failure instanceof StaffAvailabilityError) && ((failure instanceof ProgramRequestError && failure.status === 409) || identity.demo)) setCanRefresh(true);
+      if (action && failure instanceof ScheduleConflictError) {
+        setScheduleConfirmation({ action, conflict: failure.conflict });
+        return;
+      }
+      setScheduleConfirmation(null);
+      if (failure instanceof ScheduleBlockError || failure instanceof StaffAvailabilityError) {
+        setBlocking(failure instanceof StaffAvailabilityError ? { block: scheduleBlockFromStaffAvailability(failure.conflict), absence: failure.conflict }
+          : { block: failure.block });
+        return;
+      }
+      if (failure instanceof ProgramRequestError && failure.code === 'schedule_conflict' && selectedVehicleId && selectedVehicle) {
+        setBlocking({ block: { ...timing, resource_name: selectedVehicle.item.title, resource_kind: 'vehicle', reason: 'unavailable' },
+          details: [failure.message] });
+        return;
+      }
+      setError(failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
+      if ((failure instanceof ProgramRequestError && failure.status === 409) || identity.demo) setCanRefresh(true);
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!scheduleConfirmation && !blocking) void save();
   }
 
   let staffFields: ReactNode = null;
@@ -707,7 +781,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     <label>Attrezzatura <select value={articleId} required onChange={event => setArticleId(event.target.value)}>
       <option value="">Seleziona attrezzatura</option>
       {articleId && !article && <option value={articleId} disabled>Attrezzatura non disponibile</option>}
-      {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+      {articles.map(item => <option key={item.id} value={item.id}>{item.title}{item.available === false && ' · Non disponibile'}</option>)}
     </select></label>
     <label>Quantità {article?.unit ? `(${article.unit})` : ''}<input value={quantity}
       inputMode="decimal" maxLength={13} required onChange={event => setQuantity(event.target.value)}
@@ -731,7 +805,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             onChange={event => updateEquipment(row.id, { articleId: event.target.value })}>
             <option value="">Seleziona attrezzatura</option>
             {row.articleId && !row.article && <option value={row.articleId} disabled>Attrezzatura non disponibile</option>}
-            {articles.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+            {articles.map(item => <option key={item.id} value={item.id}>{item.title}{item.available === false && ' · Non disponibile'}</option>)}
           </select></label>
           <button type="button" className="icon-button" aria-label={`Rimuovi ${row.article?.title ?? 'attrezzatura'} dalla riga ${index + 1}`}
             onClick={() => removeEquipment(row.id, index)}>
@@ -759,19 +833,19 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   </>;
 
   const vehicleFields = <>
-    <label>Veicolo <select value={selectedVehicleId} required={!addingStaff} disabled={!validHours} onChange={event => {
+    <label>Veicolo <select id={`${descriptionId}-vehicle`} value={selectedVehicleId} required={!addingStaff} disabled={!validHours} onChange={event => {
       if (addingStaff) updateStaffResources({ vehicleId: event.target.value });
       else setVehicleId(event.target.value);
     }}>
       <option value="">{addingStaff ? 'Nessun veicolo' : 'Seleziona veicolo'}</option>
       {selectedVehicleId && !selectedVehicle && <option value={selectedVehicleId} disabled>Veicolo non disponibile</option>}
-      {vehicleOptions.map(({ item, unavailable, inMaintenance }) => <option value={item.id} key={item.id} disabled={unavailable}>
-        {item.title}{unavailable && ' · ' + (inMaintenance ? 'In manutenzione' : 'Già assegnato')}
+      {vehicleOptions.map(({ item, reason }) => <option value={item.id} key={item.id}>
+        {item.title}{reason && ` · ${reason}`}
       </option>)}
     </select></label>
     {!addingStaff && vehicleOptions.length === 0 && <p className={styles.fieldHint}>Aggiungi o riattiva un veicolo in Magazzino per assegnarlo.</p>}
     {vehicleWarnings && (addingStaff || blockedVehicles.length > 4
-      ? <details className={styles.vehicleConflictPanel} open={selectedVehicle?.unavailable || undefined}>
+      ? <details className={styles.vehicleConflictPanel} open={Boolean(selectedVehicle?.reason) || undefined}>
           <summary>{blockedVehicles.length === 1 ? '1 veicolo non disponibile' : `${blockedVehicles.length} veicoli non disponibili`}</summary>
           {vehicleWarnings}
         </details>
@@ -785,10 +859,13 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     </select></label>;
   }
 
-  return <Drawer title={title} onClose={onClose} busy={busy}>
+  return <Drawer title={title} onClose={blocking || scheduleConfirmation ? returnToEdit : onClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
       <fieldset disabled={busy} className={`form-grid drawer-fields ${styles.drawerFields}`}>
-        {confirm ? <>
+        {blocking ? <ScheduleBlockNotice block={blocking.block} reason={blocking.reason}>
+          {blocking.details?.length ? <ul>{blocking.details.map((detail, index) => <li key={`${detail}-${index}`}>{detail}</li>)}</ul> : null}
+          {blocking.absence && <StaffAvailabilityActions conflict={blocking.absence} orgId={identity.org.id}/>}
+        </ScheduleBlockNotice> : scheduleConfirmation ? <ScheduleConflictNotice conflict={scheduleConfirmation.conflict}/> : confirm ? <>
           <p className={styles.drawerContext}>{fullDay(editor.day)} · {data.sites.find(item => item.id === editor.siteId)?.name}</p>
           <p>{editor.mode === 'staff'
             ? `Rimuovere ${data.assignees.find(item => item.id === editor.row.assignee_id)?.title || 'questa risorsa'} dal cantiere per questo giorno? Le eventuali attrezzature e i veicoli assegnati restano da riassegnare.`
@@ -875,19 +952,25 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
             </Link>
           </>}
         </>}
-        {error instanceof StaffAvailabilityError ? <StaffAvailabilityNotice conflict={error.conflict} orgId={identity.org.id}/>
-          : error && <p className="form-error" role="alert">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
         {canRefresh && <button type="button" className="button secondary" onClick={() => { onClose(); onRefresh(); }}>Chiudi e aggiorna il programma</button>}
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>
-        {editor.mode !== 'add' && !confirm && <button type="button" className={`button text-button ${styles.remove}`}
-          disabled={busy} onClick={() => { setConfirm(true); setError(''); setCanRefresh(false); }}>Rimuovi</button>}
-        <button type="button" className="button secondary" disabled={busy} onClick={confirm ? () => {
-          setConfirm(false); setError(''); setCanRefresh(false);
-        } : onClose}>Annulla</button>
-        <button type="submit" className={`button ${confirm ? styles.danger : 'primary'}`} disabled={busy || (!confirm && !ready)}>
-          {busy ? 'Salvataggio…' : confirm ? 'Conferma rimozione' : 'Salva assegnazione'}
-        </button>
+        {blocking ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={onClose}/> : scheduleConfirmation ? <>
+          <button type="button" className="button secondary" disabled={busy} onClick={returnToEdit}>Torna alla modifica</button>
+          <button type="button" className="button primary" disabled={busy} onClick={() => void save(scheduleConfirmation)}>
+            {busy ? 'Salvataggio…' : 'Continua comunque'}
+          </button>
+        </> : <>
+          {editor.mode !== 'add' && !confirm && <button type="button" className={`button text-button ${styles.remove}`}
+            disabled={busy} onClick={() => { setConfirm(true); setError(''); setCanRefresh(false); }}>Rimuovi</button>}
+          <button type="button" className="button secondary" disabled={busy} onClick={confirm ? () => {
+            setConfirm(false); setError(''); setCanRefresh(false);
+          } : onClose}>Annulla</button>
+          <button type="submit" className={`button ${confirm ? styles.danger : 'primary'}`} disabled={busy || (!confirm && !ready)}>
+            {busy ? 'Salvataggio…' : confirm ? 'Conferma rimozione' : 'Salva assegnazione'}
+          </button>
+        </>}
       </footer>
     </form>
   </Drawer>;

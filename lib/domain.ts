@@ -3,6 +3,7 @@ import { managedRoles, type ManagedRole, type OrganizationRole } from './organiz
 import { isItalianRegion, type ItalianRegion } from './italian-regions.ts';
 import { memberProfileSchema, type MemberProfile } from './member-profile.ts';
 import type { OrganizationBranding } from './organization-branding.ts';
+import { scheduleConflictToken } from './schedule-conflicts.ts';
 
 export const siteStates = ['active', 'planned', 'paused', 'closed'] as const;
 export const jobStates = ['scheduled', 'progress', 'done'] as const;
@@ -32,6 +33,7 @@ export type Job = {
   id: string; site_id: string; kind: JobKind; zone: string; due_date: string;
   time: string | null; notes: string; status: JobState;
   end_time?: string | null; assignee_ids?: string[] | null;
+  equipment_ids?: string[] | null; vehicle_ids?: string[] | null;
 };
 export type Row = Site & { client: string; nextJob: Job | null };
 export type AgendaItem = Job & { site: Pick<Site, 'id' | 'name' | 'city'> };
@@ -53,6 +55,7 @@ const text = (max: number) => z.string().trim().max(max);
 const date = z.iso.date();
 const roleScope = { role: z.enum(managedRoles), all_sites: z.boolean().optional(), site_ids: z.array(id).max(500).optional() };
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable();
+const jobResourceIds = z.array(id.toLowerCase()).max(100).optional();
 
 export const actionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('site'), id, name: text(120).min(1), city: text(100).min(1),
@@ -60,7 +63,9 @@ export const actionSchema = z.discriminatedUnion('action', [
     new_client: text(140), region_code: z.custom<ItalianRegion>(value => typeof value === 'string' && isItalianRegion(value)).nullish(),
   }).refine(data => Boolean(data.client_id || data.new_client), { message: 'Seleziona il cliente.' }),
   z.object({ action: z.literal('job'), id, site_id: id, kind: z.enum(jobKinds), zone: text(120),
-    due_date: date, time, end_time: time.optional(), assignee_ids: z.array(id.toLowerCase()).max(100).optional(),
+    due_date: date, time, end_time: time.optional(), assignee_ids: jobResourceIds,
+    equipment_ids: jobResourceIds, vehicle_ids: jobResourceIds,
+    confirm_conflicts: scheduleConflictToken.optional(),
     notes: text(2000), status: z.enum(jobStates) }).refine(
       job => !job.end_time || Boolean(job.time && job.time < job.end_time),
       { path: ['end_time'], message: 'L’ora di fine deve seguire l’ora di inizio.' },

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali solo su conferma', async t => {
-  const db = await openReferenceSchema('202611180060');
+  const db = await openReferenceSchema('202611180066');
   t.after(() => db.close());
   const [org, otherOrg, admin, coordinator, client, site, otherSite, worker, colleague, crew, programme, intervention] =
     Array.from({ length: 12 }, randomUUID);
@@ -24,16 +24,19 @@ test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali so
   const slot = (day, start_time, end_time) => ({ start_date: day, end_date: day, start_time, end_time });
   const historic = '2025-11-12';
   const dateChanged = '2025-11-14';
-  const planning = [slot(historic, '08:00', '12:00'), slot(historic, '13:00', '17:00'), slot(dateChanged, '08:00', '11:00')];
+  const differentSite = '2025-11-11';
+  const planning = [slot(historic, '08:00', '12:00'), slot(historic, '13:00', '17:00'),
+    slot(dateChanged, '08:00', '11:00'), slot(differentSite, '08:00', '16:00')];
   await db.query(`insert into public.site_staff_assignments (organization_id,id,site_id,assignee_id,periods)
     values ($1,$2,$3,$4,$5)`, [org, programme, site, crew, JSON.stringify(planning)]);
   await db.query(`insert into public.interventions (organization_id,id,site_id,kind,due_date,time,end_time,status,assignee_ids)
     values ($1,$2,$3,'assembly',$4,'10:00','12:30','scheduled',array[$5]::uuid[]),
     ($1,gen_random_uuid(),$3,'other','2025-11-13','09:00',null,'done','{}'),
     ($1,gen_random_uuid(),$3,'assembly','2099-11-12','10:00','12:30','done',array[$5]::uuid[]),
+    ($1,gen_random_uuid(),$6,'other',$7,'10:00','12:00','done',array[$5]::uuid[]),
     ($1,gen_random_uuid(),$6,'assembly','2025-11-15','09:00','10:00','scheduled',array[$5]::uuid[]),
     ($1,gen_random_uuid(),$3,'assembly','2025-11-15','09:00','10:00','scheduled',array[$5]::uuid[])`,
-  [org, intervention, site, historic, worker, otherSite]);
+  [org, intervention, site, historic, worker, otherSite, differentSite]);
 
   const signIn = async user => {
     await db.exec('set role authenticated');
@@ -78,6 +81,11 @@ test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali so
   await assert.rejects(review([item(conflicts[0])]), { code: 'PT409' });
   await assert.rejects(review([item(afternoon), item(future)]), { code: 'PT409' });
   assert.equal((await page()).confirmedMinutes, 0);
+  const preferred = byTime((await page(undefined, undefined, worker, differentSite)).proposals);
+  assert.deepEqual(preferred.map(row => [row.status, row.site_id, row.start_time, row.end_time]), [
+    ['pending', site, '08:00', '10:00'], ['pending', otherSite, '10:00', '12:00'], ['pending', site, '12:00', '16:00'],
+  ]);
+  assert.equal((await page(undefined, undefined, worker, differentSite)).confirmedMinutes, 0);
 
   await signIn(coordinator);
   assert.equal((await page(undefined, undefined, worker, historic)).proposals.length, 2);
@@ -103,6 +111,12 @@ test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali so
   assert.ok(audit.rows.every(row => row.changed_by === admin && row.previous_entry === null && row.current_entry.kind === 'work'));
 
   await signIn(admin);
+  await review([item(preferred[1])]);
+  const afterPriorityReview = await page(undefined, undefined, worker, differentSite);
+  assert.equal(afterPriorityReview.confirmedMinutes, 570);
+  assert.deepEqual(byTime(afterPriorityReview.proposals).map(row => [row.site_id, row.start_time, row.end_time]), [
+    [site, '08:00', '10:00'], [site, '12:00', '16:00'],
+  ]);
   const write = payload => db.query('select public.imprelio_attendance_write($1,$2)', [org, JSON.stringify(payload)]);
   const absence = { id: randomUUID(), person_id: worker, work_date: dateChanged, kind: 'sick',
     action: 'save', start_time: '10:00', end_time: '12:00' };

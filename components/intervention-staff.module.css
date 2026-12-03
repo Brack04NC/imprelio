@@ -1,9 +1,13 @@
-.staff { display: grid; min-inline-size: 0; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; margin: 0; }
+.staff { display: grid; min-inline-size: 0; gap: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; margin: 0; }
 .staff legend { padding-inline: 5px; }
-.staff p { margin: 0; color: var(--muted); font-size: .875rem; }
-.add { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: end; gap: 8px; }
-.add label, .add select { min-inline-size: 0; }
-.selection { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
-.selection li { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding-inline-start: 10px; overflow-wrap: anywhere; }
+.staff p { margin: 0; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+.choiceList { display: grid; min-inline-size: 0; gap: 6px; }
+.choiceHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.choiceHeading span { color: var(--muted); font-size: .8125rem; }
+.choices { display: grid; min-inline-size: 0; max-height: 190px; overflow-y: auto; overscroll-behavior-y: contain; gap: 2px; margin: 0; padding: 3px; border: 1px solid var(--line); border-radius: 8px; list-style: none; }
+.choices .option { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 5px 7px; cursor: pointer; border-radius: 5px; overflow-wrap: anywhere; }
+.option:has(:checked) { background: var(--accent-tint, #edf3ff); }
+.option:focus-within { outline: 2px solid var(--focus); outline-offset: -2px; }
+.option input[type='checkbox'] { flex: none; width: 18px; height: 18px; min-height: 0; padding: 0; accent-color: var(--brand); }
+.option small { display: block; color: var(--muted); font-size: .75rem; font-weight: normal; }
 .error { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-@media (max-width: 380px) { .add { grid-template-columns: minmax(0, 1fr); } }

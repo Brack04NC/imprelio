@@ -51,7 +51,7 @@ export function writeLocalSiteStaffAssignment(today: string, input: SiteStaffAss
   return writeLocalSiteStaffAssignments(today, [input])[0];
 }
 
-export function writeLocalSiteStaffAssignments(today: string, inputs: readonly SiteStaffAssignmentAction[]) {
+export function writeLocalSiteStaffAssignments(today: string, inputs: readonly SiteStaffAssignmentAction[], beforeSave?: () => void) {
   const stored = readStorage();
   let rows = stored;
   const results = inputs.map(input => {
@@ -59,6 +59,7 @@ export function writeLocalSiteStaffAssignments(today: string, inputs: readonly S
     rows = changed.rows;
     return changed.assignment;
   });
+  beforeSave?.();
   if (rows !== stored) localStorage.setItem(siteStaffAssignmentsKey, JSON.stringify(rows));
   return results;
 }

@@ -1,7 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { readAccess, readClientOptions, readWorkspace, session, write } from '@/lib/backend';
 import { canAccessSection, canManageSites } from '@/lib/organization-roles';
+import { interventionAssignmentHoursError } from '@/lib/agenda';
 import { actionSchema, parseWorkspaceParams } from '@/lib/domain';
+import { scheduleBlockFailure, scheduleBlockMessage } from '@/lib/schedule-block';
+import { scheduleConflictFailure } from '@/lib/schedule-conflicts';
 
 export async function GET(request: NextRequest) {
   try {
@@ -37,10 +40,20 @@ export async function POST(request: NextRequest) {
       ((action === 'job' || action === 'jobStatus') && !canAccessSection(identity.org.role, 'cantieri'))) {
       return NextResponse.json({ error: 'Accesso riservato.' }, { status: 403 });
     }
+    if (parsed.data.action === 'job') {
+      const error = interventionAssignmentHoursError(parsed.data);
+      if (error) return NextResponse.json({ error }, { status: 400 });
+    }
     const error = await write(db, identity.org, parsed.data);
     if (error) return NextResponse.json({ error }, { status: 400 });
     return NextResponse.json({ ok: true });
-  } catch {
+  } catch (error) {
+    const scheduleBlock = scheduleBlockFailure(error);
+    if (scheduleBlock) return NextResponse.json({ error: scheduleBlockMessage, code: 'schedule_blocked', scheduleBlock },
+      { status: 409, headers: { 'Cache-Control': 'private, no-store' } });
+    const scheduleConflict = scheduleConflictFailure(error);
+    if (scheduleConflict) return NextResponse.json({ error: 'Le assegnazioni si sovrappongono.',
+      code: 'schedule_confirmation_required', scheduleConflict }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } });
     return NextResponse.json({ error: 'Salvataggio non riuscito. Riprova.' }, { status: 500 });
   }
 }

@@ -4,8 +4,13 @@ import { italianRegionOptions } from '@/lib/italian-regions';
 
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Plus, X } from 'lucide-react';
+import { interventionAssignmentHoursError } from '@/lib/agenda';
 import { actionSchema, jobKinds, jobLabels, jobStates, kindLabels, siteLabels, siteStates, type Action, type Client, type Identity, type Job, type Site } from '@/lib/domain';
-import { InterventionStaff } from './intervention-staff';
+import { ScheduleBlockError, type ScheduleBlock } from '@/lib/schedule-block';
+import { ScheduleConflictError, type ScheduleConflictPayload } from '@/lib/schedule-conflicts';
+import { InterventionResources, InterventionStaff } from './intervention-staff';
+import { ScheduleBlockButtons, ScheduleBlockNotice } from './schedule-block-notice';
+import { ScheduleConflictNotice } from './schedule-conflict-notice';
 
 function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -51,6 +56,8 @@ type EditorProps = {
   identity: Identity;
   save: (action: Action) => Promise<void>;
 };
+type JobAction = Extract<Action, { action: 'job' }>;
+
 export function Editor({ editor, clients, today, defaultTime, onClose, onDelete, identity, save }: EditorProps) {
   const job = editor.type === 'job' && 'site' in editor ? editor.job : undefined;
   const site = editor.type === 'site' ? editor.site : undefined;
@@ -64,38 +71,78 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
   const [selectedSite, setSelectedSite] = useState(editor.type === 'job'
     ? 'site' in editor ? editor.site.id : editor.sites.length === 1 ? editor.sites[0].id : '' : '');
   const [selectedStaff, setSelectedStaff] = useState(job?.assignee_ids ?? []);
+  const [selectedEquipment, setSelectedEquipment] = useState(job?.equipment_ids ?? []);
+  const [selectedVehicles, setSelectedVehicles] = useState(job?.vehicle_ids ?? []);
   const stableId = useRef<string>(job?.id ?? site?.id ?? '');
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState('');
+  const [overlap, setOverlap] = useState<{ action: JobAction; conflict: ScheduleConflictPayload } | null>(null);
+  const [block, setBlock] = useState<ScheduleBlock | null>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const startTimeInput = useRef<HTMLInputElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
+  const needsHours = selectedStaff.length > 0 || selectedEquipment.length > 0 || selectedVehicles.length > 0;
   const title = editor.type === 'site' ? (site ? 'Modifica cantiere' : prefill ? 'Crea cantiere dal computo' : 'Nuovo cantiere') : (job ? 'Modifica intervento' : 'Aggiungi intervento');
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (inFlight.current) return;
-    const form = Object.fromEntries(new FormData(event.currentTarget));
+  useEffect(() => { if (error) errorMessage.current?.focus(); }, [error]);
+
+  function returnToEdit() {
+    setOverlap(null);
+    setBlock(null);
+    setError('');
+    requestAnimationFrame(() => (block ? startTimeInput.current : submitButton.current)?.focus());
+  }
+
+  function requestClose() {
+    if (overlap || block) returnToEdit();
+    else onClose();
+  }
+
+  function readForm(form: Record<string, FormDataEntryValue>) {
     stableId.current ||= crypto.randomUUID();
-    const raw = editor.type === 'site'
+    return editor.type === 'site'
       ? { ...form, action: 'site', id: stableId.current, client_id: newClient ? null : form.client_id || null,
         new_client: form.new_client || '', region_code: form.region_code || (site?.region_code ? null : undefined) }
       : { ...form, action: 'job', id: stableId.current, site_id: selectedSite, time: form.time || null,
-        end_time: form.end_time || null, assignee_ids: selectedStaff };
+        end_time: form.end_time || null, assignee_ids: selectedStaff,
+        equipment_ids: selectedEquipment.length || job?.equipment_ids ? selectedEquipment : undefined,
+        vehicle_ids: selectedVehicles.length || job?.vehicle_ids ? selectedVehicles : undefined };
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || block) return;
+    const raw = overlap ? { ...overlap.action, confirm_conflicts: overlap.conflict.token }
+      : readForm(Object.fromEntries(new FormData(event.currentTarget)));
     const result = actionSchema.safeParse(raw);
     if (!result.success) {
-      setError(result.error.issues.find(issue => issue.path[0] === 'end_time')?.message ?? 'Controlla i dati inseriti e riprova.');
+      setError(result.error.issues.find(issue => ['time', 'end_time'].includes(String(issue.path[0])))?.message ?? 'Controlla i dati inseriti e riprova.');
       return;
+    }
+    if (result.data.action === 'job') {
+      const validation = interventionAssignmentHoursError(result.data);
+      if (validation) { setError(validation); return; }
     }
     inFlight.current = true;
     setBusy(true);
     setError('');
     try { await save(result.data); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.'); }
+    catch (failure) {
+      if (result.data.action === 'job' && failure instanceof ScheduleBlockError) {
+        setOverlap(null);
+        setBlock(failure.block);
+      } else if (result.data.action === 'job' && failure instanceof ScheduleConflictError) {
+        setOverlap({ action: result.data, conflict: failure.conflict });
+      } else setError(failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
+    }
     finally { inFlight.current = false; setBusy(false); }
   }
 
-  return <Drawer title={title} onClose={onClose} busy={busy}>
-    <form className="editor-form" onSubmit={submit}>
-      <fieldset disabled={busy} className="form-grid drawer-fields">
+  const warning = overlap || block;
+  return <Drawer title={block ? 'Attenzione' : overlap ? 'Verifica le sovrapposizioni' : title} onClose={requestClose} busy={busy}>
+    <form className="editor-form" noValidate={Boolean(warning)} onSubmit={submit}>
+      <fieldset disabled={busy || Boolean(warning)} className="form-grid drawer-fields" style={warning ? { display: 'none' } : undefined}>
         {editor.type === 'site' ? <>
           {prefill && <p className="editor-context">Verifica i dati del computo e completa i campi mancanti. Il cantiere verrà selezionato nella scheda.</p>}
           <label>Nome cantiere <input ref={focusOnDialogOpen} name="name" required maxLength={120} defaultValue={site?.name ?? prefill?.name.slice(0, 120)} placeholder="Es. Palazzo Manzoni"/></label>
@@ -122,19 +169,28 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
           <label>Zona <input name="zone" maxLength={120} defaultValue={job?.zone} placeholder="Es. Facciata nord"/></label>
           <label>Data prevista <input name="due_date" type="date" required defaultValue={job?.due_date ?? today}/></label>
           <div className="form-pair">
-            <label>Ora di inizio <input name="time" type="time" defaultValue={job?.time?.slice(0, 5) ?? defaultTime ?? ''}/></label>
-            <label>Ora di fine <input name="end_time" type="time" defaultValue={job?.end_time?.slice(0, 5) ?? ''}/></label>
+            <label>Ora di inizio <input ref={startTimeInput} name="time" type="time" required={needsHours} defaultValue={job?.time?.slice(0, 5) ?? defaultTime ?? ''}/></label>
+            <label>Ora di fine <input name="end_time" type="time" required={needsHours} defaultValue={job?.end_time?.slice(0, 5) ?? ''}/></label>
           </div>
           <InterventionStaff site={selectedSite} identity={identity} today={today} selected={selectedStaff} onChange={setSelectedStaff}/>
+          <InterventionResources site={selectedSite} identity={identity} today={today} equipment={selectedEquipment} vehicles={selectedVehicles}
+            onEquipment={setSelectedEquipment} onVehicles={setSelectedVehicles}/>
           <label>Stato <select name="status" defaultValue={job?.status ?? 'scheduled'}>{jobStates.map(value => <option key={value} value={value}>{jobLabels[value]}</option>)}</select></label>
           <label>Note <textarea name="notes" rows={4} maxLength={2000} defaultValue={job?.notes} placeholder="Indicazioni per l’intervento"/></label>
         </>}
-        {error && <p className="form-error" role="alert">{error}</p>}
+        {!warning && error && <p ref={errorMessage} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
       </fieldset>
-      <footer className="drawer-footer">
-        {job && onDelete && <button type="button" className="button text-button drawer-delete" disabled={busy} onClick={onDelete}>Elimina intervento</button>}
-        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>Annulla</button>
-        <button type="submit" className="button primary" disabled={busy}>{busy ? 'Salvataggio…' : 'Salva ' + (editor.type === 'site' ? 'cantiere' : 'intervento')}</button>
+      {warning && <div className="drawer-fields form-grid">
+        {block ? <ScheduleBlockNotice block={block}/> : overlap && <ScheduleConflictNotice conflict={overlap.conflict}/>}
+        {error && <p ref={errorMessage} className="form-error" role="alert" tabIndex={-1}>{error}</p>}
+      </div>}
+      <footer className="drawer-footer" style={warning ? { flexWrap: 'wrap' } : undefined}>
+        {block ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={onClose}/> : <>
+        {job && onDelete && !overlap && <button type="button" className="button text-button drawer-delete" disabled={busy} onClick={onDelete}>Elimina intervento</button>}
+        <button type="button" className="button secondary" disabled={busy} onClick={requestClose}>{overlap ? 'Torna alla modifica' : 'Annulla'}</button>
+        <button ref={submitButton} type="submit" className="button primary" disabled={busy}>
+          {busy ? 'Salvataggio…' : overlap ? 'Continua comunque' : `Salva ${editor.type === 'site' ? 'cantiere' : 'intervento'}`}
+        </button></>}
       </footer>
     </form>
   </Drawer>;

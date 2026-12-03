@@ -155,11 +155,17 @@ export async function write(db: Database, org: Organization, action: Action) {
       ? 'Per salvare la regione del cantiere applica la migrazione 026 in Supabase.'
       : 'Impossibile verificare la regione del cantiere. Riprova.';
   }
-  if (action.action === 'job' && (action.end_time || action.assignee_ids?.length)) {
-    const { error } = await db.from('interventions').select('end_time,assignee_ids').eq('organization_id', org.id).limit(0);
-    if (error) return ['42703', 'PGRST204'].includes(error.code)
-      ? 'Per salvare gli orari e i nominativi applica la migrazione 056 in Supabase.'
-      : 'Impossibile verificare i dati dell’intervento. Riprova.';
+  if (action.action === 'job') {
+    const resources = Boolean(action.equipment_ids || action.vehicle_ids);
+    const hours = Boolean(action.end_time || action.assignee_ids?.length);
+    if (resources || hours) {
+      const { error } = await db.from('interventions').select(resources ? 'end_time,assignee_ids,equipment_ids,vehicle_ids' : 'end_time,assignee_ids')
+        .eq('organization_id', org.id).limit(0);
+      if (error) return ['42703', 'PGRST204'].includes(error.code)
+        ? resources ? 'Per salvare le dotazioni dell’intervento applica la migrazione 065 in Supabase.'
+          : 'Per salvare gli orari e i nominativi applica la migrazione 056 in Supabase.'
+        : 'Impossibile verificare i dati dell’intervento. Riprova.';
+    }
   }
   const manage = action.action === 'invite' || action.action === 'member' || action.action === 'memberRole';
   const args = { org: org.id, payload: action };
@@ -172,6 +178,8 @@ export async function write(db: Database, org: Organization, action: Action) {
     ({ error } = await db.rpc('imprelio_write', args));
   }
   if (error) {
+    if (action.action === 'job' && ['P0420', 'PZ068'].includes(error.code)) throw error;
+    if (action.action === 'job' && error.code === '23P01' && error.message.startsWith('Veicolo in manutenzione')) return error.message;
     if (action.action === 'job' && error.code === '22023') return 'Controlla orari e nominativi dell’intervento.';
     if (error.code === '23505' && action.action === 'invite') return 'Questa persona ha già accesso all’azienda.';
     if (error.code === 'P0002' || error.code === '23503') return 'Il dato collegato non è più disponibile.';

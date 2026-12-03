@@ -8,9 +8,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { agendaPeriods, agendaRange, inAgenda, incompleteIntervention, type AgendaView } from '@/lib/agenda';
 import { calendarPath, calendarRange, type CalendarSelection } from '@/lib/calendar';
 import { requestWorkspace } from '@/lib/client-api';
-import { demoAgenda, demoKey, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
+import { demoAgenda, demoKey, getDemo } from '@/lib/demo';
 import { formatDate, type Action, type AgendaItem, type Identity, type Site } from '@/lib/domain';
-import { isDemoTrashed } from '@/lib/trash-demo';
 import { demoTrashKey } from '@/lib/trash-storage';
 import { AgendaRow, interventionActions, interventionName } from './agenda-row';
 import { CalendarPanel } from './calendar-panel';
@@ -129,9 +128,8 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
   async function save(action: Action) {
     if (action.action !== 'job') return;
     if (identity.demo) {
-      if (isDemoTrashed('intervention', action.id)) throw new Error('L’intervento è nel cestino. Ripristinalo prima di modificarlo.');
-      const next = updateDemo(getDemoBacking(today), action);
-      localStorage.setItem(demoKey, JSON.stringify(next));
+      const { writeLocalWorkspaceAction } = await import('@/lib/demo-program-conflicts');
+      await writeLocalWorkspaceAction(today, action);
       setDemo(getDemo(today));
     } else {
       await requestWorkspace(new URLSearchParams({ azienda: identity.org.id }), undefined, action);
@@ -139,7 +137,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
     notifyUrgentChanges(identity.org.id);
     const staysInView = Boolean(incompleteSite) || inAgenda(action, range);
     closeEditor(!staysInView);
-    setNotice('Intervento salvato.');
+    setNotice(incompleteIntervention(action) ? 'Promemoria salvato.' : 'Intervento salvato.');
     if (!staysInView) router.push(calendar
       ? orgLink(calendarPath(calendar.view, action.due_date), identity) : dateHref(action.due_date), { scroll: false });
     else if (!identity.demo) router.refresh();
