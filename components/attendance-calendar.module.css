@@ -94,6 +94,9 @@
 .proposalBadge { width: fit-content; padding: 4px 7px; border-radius: 5px; color: #6b4810; background: #fff0cb; font-size: .75rem; line-height: 1.3; }
 .proposalBadge[data-state='planned'] { color: #274c91; background: #e9f1ff; }
 .proposalBadge[data-state='conflict'] { color: #8c2525; background: #fdecec; }
+.proposalPeriodDetail { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; color: var(--muted); font-size: .8125rem; }
+.proposalPeriods { display: flex; flex-wrap: wrap; gap: 4px 6px; list-style: none; margin: 0; padding: 0; }
+.proposalPeriods li { padding: 2px 6px; border-radius: 5px; background: var(--bg); color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .proposalFooter { justify-content: space-between; gap: 3px 10px; }
 .proposalOrigins { min-width: 0; gap: 0 12px; }
 .proposalOrigins a { display: inline-flex; align-items: center; min-height: 44px; color: var(--brand); font-size: .8125rem; text-decoration: underline; text-underline-offset: 2px; }
@@ -101,8 +104,10 @@
 .proposalActions button { min-height: 44px; font-size: .8125rem; }
 .monthActions { justify-content: space-between; }
 .reviewPagination { justify-content: center; padding: 10px; border-block-start: 1px solid var(--line); }
-.selectedReviewRows { max-height: 220px; overflow-y: auto; margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: .8125rem; }
-.selectedReviewRows li { padding-block: 4px; }
+.selectedReviewRows { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: .8125rem; }
+.selectedReviewRows > li { padding-block: 4px; }
+.selectedReviewRows .proposalPeriodDetail { margin-block-start: 3px; }
+.proposalEditorFields { border: 0; margin: 0; padding: 0; }
 .medicalWarning { display: grid; gap: 6px; padding: 10px 13px; border: 1px solid #deb575; border-radius: 8px; background: #fff6e6; color: #643b12; font-size: .875rem; }
 .medicalWarning p { margin: 0; }
 

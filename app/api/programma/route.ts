@@ -40,7 +40,7 @@ function databaseFailure(error: unknown, writing = false) {
     case 'PGRST205':
     case '42883':
     case '42P01':
-      return failure(writing ? 'Per verificare la disponibilità e le sovrapposizioni con il Calendario, applica le migrazioni Supabase fino alla 068.'
+      return failure(writing ? 'Per verificare la disponibilità e le sovrapposizioni con il Calendario, applica le migrazioni Supabase fino alla 070.'
         : 'Per usare le fasce multiple del Programma applica le migrazioni Supabase fino alla 053.', 503, 'migration_missing');
     case 'PT409':
       return failure(detail.message || 'L’assegnazione è cambiata. Aggiorna la settimana prima di riprovare.', 409, 'stale_assignment');

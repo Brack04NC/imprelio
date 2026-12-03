@@ -5,7 +5,7 @@ import { scheduleConflictFailure } from '../lib/schedule-conflicts.ts';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Calendario e Programma richiedono conferma esatta, conservando il perimetro del cantiere', async t => {
-  const db = await openReferenceSchema();
+  const db = await openReferenceSchema('202611180068');
   t.after(() => db.close());
   const [org, otherOrg, admin, foreman, outsider, client, site, otherSite, worker, colleague, crew, article, vehicle, maintained] =
     Array.from({ length: 14 }, randomUUID);

@@ -309,6 +309,9 @@ test('Il personale della demo salva insieme le risorse facoltative e ripristina 
   const existing = before.vehicleAssignments.find(row => row.id === existingBooking.id);
   await writeLocalWeeklyProgram(today, { action: 'vehicle_remove', id: existing.id, work_date: dayTwo,
     expected_updated_at: existing.updated_at });
+  const priorStaff = before.staff.find(row => row.site_id === otherSite.id && row.assignee_id === worker.id);
+  await writeLocalWeeklyProgram(today, { action: 'staff_remove', site_id: otherSite.id, assignee_id: worker.id,
+    work_date: dayTwo, expected_updated_at: priorStaff.updated_at });
   const available = readLocalWeeklyProgram(today, today);
   unwritable.add(vehicleAssignmentsKey);
   await assert.rejects(writeLocalWeeklyProgram(today, bundle, 'Anna'), /Spazio di prova esaurito/);
@@ -417,7 +420,7 @@ async function warning(attempt) {
   return payload;
 }
 
-test('La demo chiede conferma quando il Calendario incrocia risorse già impegnate nel Programma', async t => {
+test('La demo blocca gli impegni effettivi tra Calendario e Programma e tra interventi', async t => {
   localStorageForTest(t);
   const { sites: [site, destination, thirdSite], assignees, vehicles: [vehicle] } = readLocalWeeklyProgram(today, today);
   const crew = assignees.find(row => row.kind === 'crew');
@@ -433,26 +436,21 @@ test('La demo chiede conferma quando il Calendario incrocia risorse già impegna
   const job = calendarAction(destination.id, {
     assignee_ids: [worker.id], equipment_ids: [equipmentId], vehicle_ids: [vehicle.id],
   });
-  const first = await warning(writeLocalWorkspaceAction(today, job));
-  assert.deepEqual(first.conflicts.map(row => row.resource_kind).sort(), ['equipment', 'person', 'vehicle']);
-  assert.ok(first.conflicts.every(row => row.source === 'programme' && row.site_id === site.id
-    && row.start_time === '08:00' && row.end_time === '12:00'));
+  const occupied = error => error instanceof ScheduleBlockError && error.block.reason === 'occupied';
+  await assert.rejects(writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: 'a'.repeat(32) }),
+    error => occupied(error) && error.block.resource_name === worker.title && error.block.site_title === site.name);
   assert.equal(getDemo(today).jobs.some(row => row.id === job.id), false);
-
-  await writeLocalWeeklyProgram(today, { ...forCrew, assignee_id: worker.id, site_id: thirdSite.id });
-  const updated = await warning(writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: first.token }));
-  assert.notEqual(updated.token, first.token);
-  assert.equal(updated.conflicts.length, 4);
-  await writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: updated.token });
-  assert.deepEqual(getDemo(today).jobs.find(row => row.id === job.id).vehicle_ids, [vehicle.id]);
-  await writeLocalWorkspaceAction(today, { ...job, notes: 'Accesso dal retro' });
+  await assert.rejects(writeLocalWeeklyProgram(today, { ...forCrew, assignee_id: worker.id, site_id: thirdSite.id }), occupied);
+  await assert.rejects(writeLocalWeeklyProgram(today, { ...forCrew, assignee_id: worker.id }), occupied);
+  const sameSite = { ...job, site_id: site.id };
+  await writeLocalWorkspaceAction(today, sameSite);
+  await assert.rejects(writeLocalWorkspaceAction(today, { ...sameSite, id: randomUUID() }), occupied);
+  await writeLocalWorkspaceAction(today, { ...sameSite, notes: 'Accesso dal retro' });
   assert.equal(getDemo(today).jobs.find(row => row.id === job.id).notes, 'Accesso dal retro');
-  const otherJob = await warning(writeLocalWorkspaceAction(today, { ...job, id: randomUUID(), site_id: thirdSite.id }));
-  assert.ok(otherJob.conflicts.some(row => row.source === 'intervention' && row.source_id === job.id));
   await writeLocalWorkspaceAction(today, { ...job, id: randomUUID(), time: '12:00', end_time: '13:00' });
 });
 
-test('La demo chiede conferma nel Programma per gli impegni del Calendario in un altro cantiere', async t => {
+test('Le assegnazioni composte del Programma rispettano gli impegni del Calendario', async t => {
   localStorageForTest(t, { withLocks: false });
   const { sites: [origin, destination], assignees: [person], vehicles: [vehicle] } = readLocalWeeklyProgram(today, today);
   const equipmentId = demoEquipment(today);
@@ -464,12 +462,10 @@ test('La demo chiede conferma nel Programma per gli impegni del Calendario in un
     equipment: { id: randomUUID(), assignee_id: person.id, article_id: equipmentId, quantity: '1' },
     vehicle: { id: randomUUID(), assignee_id: person.id, vehicle_id: vehicle.id } };
   const before = readLocalWeeklyProgram(today, today);
-  const conflict = await warning(writeLocalWeeklyProgram(today, action));
-  assert.deepEqual(conflict.conflicts.map(row => row.resource_kind).sort(),
-    ['equipment', person.kind === 'crew' ? 'crew' : 'person', 'vehicle'].sort());
-  assert.ok(conflict.conflicts.every(row => row.source === 'intervention' && row.source_id === job.id));
+  await assert.rejects(writeLocalWeeklyProgram(today, { ...action, confirm_conflicts: 'a'.repeat(32) }),
+    error => error instanceof ScheduleBlockError && error.block.reason === 'occupied' && error.block.site_title === origin.name);
   assert.deepEqual(readLocalWeeklyProgram(today, today), before);
-  await writeLocalWeeklyProgram(today, { ...action, confirm_conflicts: conflict.token });
+  await writeLocalWeeklyProgram(today, { ...action, entries: [{ ...entry, start_time: '11:00', end_time: '12:00' }] });
   assert.equal(readLocalWeeklyProgram(today, today).equipment.length, 1);
   assert.equal(readLocalWeeklyEquipment()[0].confirm_conflicts, undefined);
 });
@@ -489,7 +485,7 @@ test('La manutenzione del veicolo blocca il Calendario anche con conferma e lasc
   assert.equal(getDemo(today).jobs.find(row => row.id === job.id).time, job.time);
 });
 
-test('La demo blocca tutti i tipi di assenza sui membri in squadra e sulle risorse già pianificate', async t => {
+test('La demo distingue le assenze totali e parziali anche per i membri di una squadra', async t => {
   localStorageForTest(t);
   const { sites: [site, destination], assignees, vehicles: [vehicle] } = readLocalWeeklyProgram(today, today);
   const crew = assignees.find(row => row.kind === 'crew');
@@ -507,8 +503,17 @@ test('La demo blocca tutti i tipi di assenza sui membri in squadra e sulle risor
       start_time: index % 2 === 0 ? null : '09:30', end_time: index % 2 === 0 ? null : '10:30',
       workplace: null, site_id: null });
     const job = calendarAction(destination.id, { due_date: work_date, assignee_ids: [crew.id], confirm_conflicts: 'a'.repeat(32) });
-    await assert.rejects(writeLocalWorkspaceAction(today, job), error => error instanceof ScheduleBlockError
-      && error.block.reason === 'absence' && error.block.absence_kind === kind && error.block.resource_name === worker.title);
+    if (index % 2 === 0) {
+      await assert.rejects(writeLocalWorkspaceAction(today, job), error => error instanceof ScheduleBlockError
+        && error.block.reason === 'absence' && error.block.absence_kind === kind && error.block.resource_name === worker.title);
+    } else {
+      const notice = await warning(writeLocalWorkspaceAction(today, job));
+      const [overlap] = notice.conflicts;
+      assert.deepEqual([overlap.source, overlap.resource_title, overlap.absence_kind, overlap.start_time, overlap.end_time],
+        ['absence', worker.title, kind, '10:00', '10:30']);
+      assert.deepEqual(overlap.available_slots, [{ start_time: '10:30', end_time: '11:00' }]);
+      await writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: notice.token });
+    }
   }
   const { action: _, ...target } = entry;
   for (const asset of [{ action: 'equipment_save', article_id: equipmentId, quantity: '1' },
@@ -518,6 +523,55 @@ test('La demo blocca tutti i tipi di assenza sui membri in squadra e sulle risor
   }
   await assert.rejects(writeLocalWeeklyProgram(today, { ...entry, site_id: destination.id }),
     error => error instanceof ScheduleBlockError && error.block.reason === 'absence' && error.block.absence_kind === 'vacation');
+});
+
+test('La conferma della demo conserva l’esclusione oraria della singola persona nel Calendario e nel Programma', async t => {
+  localStorageForTest(t);
+  const { sites: [site, destination], assignees } = readLocalWeeklyProgram(today, today);
+  const crew = assignees.find(row => row.kind === 'crew');
+  const worker = assignees.find(row => row.kind === 'worker');
+  const colleague = assignees.find(row => row.kind === 'employee');
+  writeLocalCrewMembership(today, { action: 'save', id: randomUUID(), crew_id: crew.id, person_id: worker.id,
+    start_date: today, end_date: null, expected_updated_at: null });
+  const absence = { action: 'save', id: randomUUID(), person_id: worker.id, work_date: dayTwo,
+    kind: 'leave', start_time: '10:00', end_time: '11:00', workplace: null, site_id: null };
+  writeLocalAttendance(today, absence);
+  const job = calendarAction(site.id, { time: '08:00', end_time: '12:00', assignee_ids: [crew.id, colleague.id] });
+  const first = await warning(writeLocalWorkspaceAction(today, job));
+  assert.equal(getDemo(today).jobs.some(row => row.id === job.id), false);
+  writeLocalAttendance(today, { ...absence, start_time: '10:30', end_time: '11:15' });
+  const changed = await warning(writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: first.token }));
+  assert.notEqual(changed.token, first.token);
+  assert.deepEqual(changed.conflicts[0].available_slots, [
+    { start_time: '08:00', end_time: '10:30' }, { start_time: '11:15', end_time: '12:00' },
+  ]);
+  await writeLocalWorkspaceAction(today, { ...job, confirm_conflicts: changed.token });
+  assert.deepEqual(getDemo(today).jobs.find(row => row.id === job.id).assignee_ids, [crew.id, colleague.id]);
+  writeLocalAttendance(today, { action: 'remove', id: absence.id });
+  await writeLocalWorkspaceAction(today, { ...job, notes: 'Il collega rimane sul posto' });
+
+  const openGap = calendarAction(destination.id, { time: '10:30', end_time: '11:15', assignee_ids: [worker.id] });
+  await writeLocalWorkspaceAction(today, openGap);
+  const occupied = error => error instanceof ScheduleBlockError && error.block.reason === 'occupied';
+  await assert.rejects(writeLocalWorkspaceAction(today, { ...openGap, id: randomUUID(), assignee_ids: [colleague.id] }), occupied);
+  await assert.rejects(writeLocalWorkspaceAction(today, { ...openGap, id: randomUUID(), time: '09:00', end_time: '10:00' }), occupied);
+
+  const nextAbsence = { ...absence, id: randomUUID(), work_date: dayThree, start_time: '09:00', end_time: '10:00' };
+  writeLocalAttendance(today, nextAbsence);
+  const staffing = { action: 'staff_save', site_id: site.id, assignee_id: worker.id, work_date: dayThree,
+    start_time: '08:00', end_time: '12:00', expected_updated_at: null };
+  const programmeNotice = await warning(writeLocalWeeklyProgram(today, staffing));
+  await writeLocalWeeklyProgram(today, { ...staffing, confirm_conflicts: programmeNotice.token });
+  const stored = readLocalWeeklyProgram(today, today).staff.find(row => row.assignee_id === worker.id && row.site_id === site.id);
+  assert.equal(stored.periods[0].start_time, '08:00');
+  assert.equal(stored.periods[0].end_time, '12:00');
+  writeLocalAttendance(today, { action: 'remove', id: nextAbsence.id });
+  await writeLocalWorkspaceAction(today, calendarAction(destination.id, {
+    due_date: dayThree, time: '09:00', end_time: '10:00', assignee_ids: [worker.id],
+  }));
+  await assert.rejects(writeLocalWorkspaceAction(today, calendarAction(destination.id, {
+    due_date: dayThree, time: '08:00', end_time: '09:00', assignee_ids: [worker.id],
+  })), occupied);
 });
 
 test('La demo calcola la disponibilità simultanea senza raddoppiare la stessa dotazione di cantiere', async t => {

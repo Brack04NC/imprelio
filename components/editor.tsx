@@ -10,7 +10,9 @@ import { ScheduleBlockError, type ScheduleBlock } from '@/lib/schedule-block';
 import { ScheduleConflictError, type ScheduleConflictPayload } from '@/lib/schedule-conflicts';
 import { InterventionResources, InterventionStaff } from './intervention-staff';
 import { ScheduleBlockButtons, ScheduleBlockNotice } from './schedule-block-notice';
-import { ScheduleConflictNotice } from './schedule-conflict-notice';
+import { occupiedBookingBlock, scheduleAbsenceConfirmLabel, ScheduleConflictNotice } from './schedule-conflict-notice';
+import scheduleStyles from './schedule-conflict-notice.module.css';
+import styles from './editor.module.css';
 
 function onBackdrop(event: MouseEvent<HTMLDialogElement>) {
   if (event.target !== event.currentTarget) return false;
@@ -23,14 +25,14 @@ export function focusOnDialogOpen(field: HTMLElement | null) {
   if (field) field.autofocus = true;
 }
 
-export function Drawer({ title, children, onClose, busy = false }: {
-  title: string; children: ReactNode; onClose: () => void; busy?: boolean;
+export function Drawer({ title, children, onClose, busy = false, presentation = 'drawer' }: {
+  title: string; children: ReactNode; onClose: () => void; busy?: boolean; presentation?: 'drawer' | 'popup';
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);
   const titleId = useId();
   useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog className="drawer" ref={dialog} aria-labelledby={titleId}
+  return <dialog className={presentation === 'popup' ? `drawer ${styles.popup}` : 'drawer'} ref={dialog} aria-labelledby={titleId}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
     onPointerDown={event => { pressedBackdrop.current = event.button === 0 && onBackdrop(event); }}
     onPointerCancel={() => { pressedBackdrop.current = false; }}
@@ -91,7 +93,7 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
     setOverlap(null);
     setBlock(null);
     setError('');
-    requestAnimationFrame(() => (block ? startTimeInput.current : submitButton.current)?.focus());
+    requestAnimationFrame(() => (startTimeInput.current ?? submitButton.current)?.focus());
   }
 
   function requestClose() {
@@ -133,14 +135,18 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
         setOverlap(null);
         setBlock(failure.block);
       } else if (result.data.action === 'job' && failure instanceof ScheduleConflictError) {
-        setOverlap({ action: result.data, conflict: failure.conflict });
+        const occupied = occupiedBookingBlock(failure.conflict);
+        if (occupied) {
+          setOverlap(null);
+          setBlock(occupied);
+        } else setOverlap({ action: result.data, conflict: failure.conflict });
       } else setError(failure instanceof Error ? failure.message : 'Salvataggio non riuscito. Riprova.');
     }
     finally { inFlight.current = false; setBusy(false); }
   }
 
   const warning = overlap || block;
-  return <Drawer title={block ? 'Attenzione' : overlap ? 'Verifica le sovrapposizioni' : title} onClose={requestClose} busy={busy}>
+  return <Drawer title={block ? 'Attenzione' : overlap ? 'Verifica assenza parziale' : title} onClose={requestClose} busy={busy}>
     <form className="editor-form" noValidate={Boolean(warning)} onSubmit={submit}>
       <fieldset disabled={busy || Boolean(warning)} className="form-grid drawer-fields" style={warning ? { display: 'none' } : undefined}>
         {editor.type === 'site' ? <>
@@ -187,9 +193,9 @@ export function Editor({ editor, clients, today, defaultTime, onClose, onDelete,
       <footer className="drawer-footer" style={warning ? { flexWrap: 'wrap' } : undefined}>
         {block ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={onClose}/> : <>
         {job && onDelete && !overlap && <button type="button" className="button text-button drawer-delete" disabled={busy} onClick={onDelete}>Elimina intervento</button>}
-        <button type="button" className="button secondary" disabled={busy} onClick={requestClose}>{overlap ? 'Torna alla modifica' : 'Annulla'}</button>
-        <button ref={submitButton} type="submit" className="button primary" disabled={busy}>
-          {busy ? 'Salvataggio…' : overlap ? 'Continua comunque' : `Salva ${editor.type === 'site' ? 'cantiere' : 'intervento'}`}
+        <button type="button" className="button secondary" disabled={busy} onClick={requestClose}>{overlap ? 'Vai alla modifica' : 'Annulla'}</button>
+        <button ref={submitButton} type="submit" className={`button primary ${overlap ? scheduleStyles.confirmButton : ''}`} disabled={busy}>
+          {busy ? 'Salvataggio…' : overlap ? scheduleAbsenceConfirmLabel : `Salva ${editor.type === 'site' ? 'cantiere' : 'intervento'}`}
         </button></>}
       </footer>
     </form>

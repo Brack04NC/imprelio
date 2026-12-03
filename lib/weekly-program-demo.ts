@@ -5,13 +5,11 @@ import { readLocalWeeklyEquipment, verifyLocalProgrammeConflicts, verifyLocalPro
 import { getDemo } from './demo.ts';
 import { getWarehouseAvailability, isVehicleArticle, parseStockQuantity } from './operation-resources.ts';
 import { demoSiteOptions, localOperations } from './operations-demo.ts';
-import { ScheduleBlockError, scheduleBlockFromStaffAvailability } from './schedule-block.ts';
 import { putSiteStaffDay, removeSiteStaffDay, type SiteStaffAssignment, type SiteStaffAssignmentAction,
   type SiteStaffPeriod } from './site-staff-assignments.ts';
 import {
   readLocalCompanySiteStaffAssignments, siteStaffAssignmentsKey, writeLocalSiteStaffAssignments,
 } from './site-staff-assignments-demo.ts';
-import { StaffAvailabilityError } from './staff-availability.ts';
 import { localVehicleAssignments, prepareLocalVehicleAssignment, updateLocalVehicleAssignment, validateVehicleAssignment,
   vehicleAssignmentsKey } from './vehicle-assignments.ts';
 import { periodsOverlap } from './vehicle-periods.ts';
@@ -148,7 +146,7 @@ function writeWeeklyStaff(today: string, actions: readonly StaffAction[], before
     }
     changes.push(staffChange(current, site_id, assignee_id, periods));
   }
-  writeLocalSiteStaffAssignments(today, changes, beforeSave);
+  writeLocalSiteStaffAssignments(today, changes, beforeSave, false);
 }
 
 function writeWeeklyStaffEdit(today: string, input: StaffEdit, beforeSave: () => void) {
@@ -174,7 +172,7 @@ function writeWeeklyStaffEdit(today: string, input: StaffEdit, beforeSave: () =>
   const destinationPeriods = putWeeklyStaffDay(sameEntry ? sourcePeriods : destination?.periods ?? [], input.work_date, input);
   const changes = [staffChange(destination, input.site_id, input.assignee_id, destinationPeriods)];
   if (!sameEntry) changes.unshift(staffChange(source, source.site_id, source.assignee_id, sourcePeriods));
-  writeLocalSiteStaffAssignments(today, changes, beforeSave);
+  writeLocalSiteStaffAssignments(today, changes, beforeSave, false);
 }
 
 function planningRoster(today: string, siteId: string, day: string) {
@@ -298,7 +296,8 @@ function writeWeeklyStaffWithResources(today: string, { entries, equipment, equi
 
 export async function writeLocalWeeklyProgram(today: string, input: unknown, actorName?: string): Promise<void> {
   const action = validateWeeklyProgramAction(input);
-  const checkSchedule = () => verifyLocalProgrammeConflicts(today, action);
+  let revertExclusions: (() => void) | undefined;
+  const checkSchedule = () => { revertExclusions = verifyLocalProgrammeConflicts(today, action); };
   let storageKey;
   let write: () => void;
   switch (action.action) {
@@ -330,21 +329,23 @@ export async function writeLocalWeeklyProgram(today: string, input: unknown, act
       write = () => writeWeeklyVehicle(today, action, actorName, checkSchedule);
       break;
   }
-  try {
-    await withLocalScheduleLock(async () => {
-      if (!globalThis.navigator?.locks) return write();
-      if (action.action === 'staff_with_resources') {
-        await navigator.locks.request(siteStaffAssignmentsKey, async () => {
-          await navigator.locks.request(weeklyEquipmentKey, async () => { await navigator.locks.request(vehicleAssignmentsKey, write); });
-        });
-      } else if (action.action === 'vehicle_save' || action.action === 'equipment_save') {
-        await navigator.locks.request(siteStaffAssignmentsKey, async () => { await navigator.locks.request(storageKey, write); });
-      } else {
-        await navigator.locks.request(storageKey, write);
-      }
-    });
-  } catch (error) {
-    if (error instanceof StaffAvailabilityError) throw new ScheduleBlockError(scheduleBlockFromStaffAvailability(error.conflict));
-    throw error;
-  }
+  const commit = () => {
+    try { write(); }
+    catch (error) {
+      revertExclusions?.();
+      throw error;
+    }
+  };
+  await withLocalScheduleLock(async () => {
+    if (!globalThis.navigator?.locks) return commit();
+    if (action.action === 'staff_with_resources') {
+      await navigator.locks.request(siteStaffAssignmentsKey, async () => {
+        await navigator.locks.request(weeklyEquipmentKey, async () => { await navigator.locks.request(vehicleAssignmentsKey, commit); });
+      });
+    } else if (action.action === 'vehicle_save' || action.action === 'equipment_save') {
+      await navigator.locks.request(siteStaffAssignmentsKey, async () => { await navigator.locks.request(storageKey, commit); });
+    } else {
+      await navigator.locks.request(storageKey, commit);
+    }
+  });
 }

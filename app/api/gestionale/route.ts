@@ -4,7 +4,7 @@ import { canAccessSection, canManageSites } from '@/lib/organization-roles';
 import { interventionAssignmentHoursError } from '@/lib/agenda';
 import { actionSchema, parseWorkspaceParams } from '@/lib/domain';
 import { scheduleBlockFailure, scheduleBlockMessage } from '@/lib/schedule-block';
-import { scheduleConflictFailure } from '@/lib/schedule-conflicts';
+import { scheduleConflictFailure, scheduleConflictMessage } from '@/lib/schedule-conflicts';
 
 export async function GET(request: NextRequest) {
   try {
@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
     if (scheduleBlock) return NextResponse.json({ error: scheduleBlockMessage, code: 'schedule_blocked', scheduleBlock },
       { status: 409, headers: { 'Cache-Control': 'private, no-store' } });
     const scheduleConflict = scheduleConflictFailure(error);
-    if (scheduleConflict) return NextResponse.json({ error: 'Le assegnazioni si sovrappongono.',
+    if (scheduleConflict) return NextResponse.json({ error: scheduleConflictMessage,
       code: 'schedule_confirmation_required', scheduleConflict }, { status: 409, headers: { 'Cache-Control': 'private, no-store' } });
     return NextResponse.json({ error: 'Salvataggio non riuscito. Riprova.' }, { status: 500 });
   }

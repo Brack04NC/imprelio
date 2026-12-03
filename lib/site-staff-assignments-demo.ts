@@ -51,11 +51,12 @@ export function writeLocalSiteStaffAssignment(today: string, input: SiteStaffAss
   return writeLocalSiteStaffAssignments(today, [input])[0];
 }
 
-export function writeLocalSiteStaffAssignments(today: string, inputs: readonly SiteStaffAssignmentAction[], beforeSave?: () => void) {
+export function writeLocalSiteStaffAssignments(today: string, inputs: readonly SiteStaffAssignmentAction[], beforeSave?: () => void,
+  requireFullAvailability = true) {
   const stored = readStorage();
   let rows = stored;
   const results = inputs.map(input => {
-    const changed = changeAssignment(today, rows, input);
+    const changed = changeAssignment(today, rows, input, requireFullAvailability);
     rows = changed.rows;
     return changed.assignment;
   });
@@ -97,7 +98,7 @@ function checkAvailability(today: string, action: Extract<SiteStaffAssignmentAct
   }
 }
 
-function changeAssignment(today: string, rows: SiteStaffAssignment[], input: SiteStaffAssignmentAction) {
+function changeAssignment(today: string, rows: SiteStaffAssignment[], input: SiteStaffAssignmentAction, requireFullAvailability: boolean) {
   const action = validateSiteStaffAssignment(input);
   requireSite(today, action.site_id);
   const previous = rows.find(row => row.id === action.id);
@@ -121,7 +122,7 @@ function changeAssignment(today: string, rows: SiteStaffAssignment[], input: Sit
   if (!assignee) throw new Error('La persona o la squadra selezionata non è più disponibile.');
   if (remaining.some(row => row.site_id === action.site_id && row.assignee_id === action.assignee_id))
     throw new Error('Questa persona o squadra è già assegnata al cantiere. Modifica l’assegnazione esistente.');
-  checkAvailability(today, action, previous, people, assignee.kind === 'crew');
+  if (requireFullAvailability) checkAvailability(today, action, previous, people, assignee.kind === 'crew');
   const { id, site_id, assignee_id, periods } = action;
   const nextTime = Math.max(Date.now(), previous ? Date.parse(previous.updated_at) + 1 : 0);
   const assignment = { id, site_id, assignee_id, periods, updated_at: new Date(nextTime).toISOString() };

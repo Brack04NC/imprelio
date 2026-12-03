@@ -4,7 +4,7 @@ import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali solo su conferma', async t => {
-  const db = await openReferenceSchema('202611180066');
+  const db = await openReferenceSchema('202611180070');
   t.after(() => db.close());
   const [org, otherOrg, admin, coordinator, client, site, otherSite, worker, colleague, crew, programme, intervention] =
     Array.from({ length: 12 }, randomUUID);
@@ -125,4 +125,53 @@ test('Le proposte uniscono fasce, rispettano lo storico e diventano ufficiali so
   await assert.rejects(write({ action: 'remove', id: absence.id }), { code: 'PT422' });
   await write({ ...absence, end_time: '11:00', acknowledged_medical_change: true });
   await write({ action: 'remove', id: absence.id, acknowledged_medical_change: true });
+
+  const partialDay = '2025-11-18';
+  const unavailable = { id: randomUUID(), person_id: worker, work_date: partialDay, kind: 'leave', action: 'save',
+    start_time: '11:00', end_time: '12:00' };
+  await write(unavailable);
+  const event = { action: 'job', id: randomUUID(), site_id: site, due_date: partialDay, kind: 'assembly',
+    time: '10:00', end_time: '13:00', assignee_ids: [worker, colleague], status: 'done', zone: '', notes: '' };
+  const saveEvent = payload => db.query('select public.imprelio_write($1,$2)', [org, JSON.stringify(payload)]);
+  let token;
+  await assert.rejects(saveEvent(event), error => {
+    assert.equal(error.code, 'P0420');
+    const warning = JSON.parse(error.detail);
+    token = warning.token;
+    assert.deepEqual(warning.conflicts.map(row => [row.source, row.resource_id, row.start_time, row.end_time]),
+      [['absence', worker, '11:00', '12:00']]);
+    return true;
+  });
+  assert.equal((await page(undefined, undefined, worker, partialDay)).proposals.length, 0);
+  await saveEvent({ ...event, confirm_conflicts: token });
+  const slotsFor = async person => byTime((await page(undefined, undefined, person, partialDay)).proposals)
+    .map(row => [row.start_time, row.end_time, row.status]);
+  const worked = [['10:00', '11:00', 'pending'], ['12:00', '13:00', 'pending']];
+  assert.deepEqual(await slotsFor(worker), worked);
+  assert.deepEqual(await slotsFor(colleague), [['10:00', '13:00', 'pending']]);
+
+  await write({ action: 'remove', id: unavailable.id });
+  await saveEvent({ ...event, notes: 'Aggiornamento delle note' });
+  assert.deepEqual(await slotsFor(worker), worked, 'L’esclusione confermata resta anche dopo la rimozione dell’assenza');
+  assert.deepEqual(await slotsFor(colleague), [['10:00', '13:00', 'pending']]);
+
+  const plannedDay = '2025-11-19';
+  const crewAbsence = { ...unavailable, id: randomUUID(), person_id: colleague, work_date: plannedDay };
+  await write(crewAbsence);
+  const assignment = { action: 'staff_save', site_id: site, assignee_id: crew, work_date: plannedDay,
+    start_time: '10:00', end_time: '13:00', expected_updated_at: null };
+  const saveProgramme = payload => db.query('select public.imprelio_programme_write_v6($1,$2)', [org, JSON.stringify(payload)]);
+  await assert.rejects(saveProgramme(assignment), error => {
+    assert.equal(error.code, 'P0420');
+    const warning = JSON.parse(error.detail);
+    token = warning.token;
+    assert.deepEqual(warning.conflicts.map(row => [row.source, row.resource_id, row.start_time, row.end_time]),
+      [['absence', colleague, '11:00', '12:00']]);
+    return true;
+  });
+  await saveProgramme({ ...assignment, confirm_conflicts: token });
+  await write({ action: 'remove', id: crewAbsence.id });
+  const crewHours = byTime((await page(undefined, undefined, colleague, plannedDay)).proposals)
+    .map(row => [row.start_time, row.end_time, row.status]);
+  assert.deepEqual(crewHours, worked, 'Le proposte del Programma rispettano l’esclusione registrata del componente');
 });

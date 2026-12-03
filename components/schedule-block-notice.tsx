@@ -14,6 +14,7 @@ const recovery = {
   maintenance: 'Scegli un altro veicolo o una data fuori dal periodo di manutenzione.',
   insufficient_stock: 'Riduci la quantità, scegli un’altra attrezzatura o modifica la fascia.',
   unavailable: 'Scegli un’altra risorsa o modifica la data e gli orari.',
+  occupied: 'Scegli un altro orario o una risorsa libera.',
 };
 
 function blockReason(block: ScheduleBlock) {
@@ -22,6 +23,7 @@ function blockReason(block: ScheduleBlock) {
     case 'maintenance': return 'In manutenzione';
     case 'insufficient_stock': return 'Quantità disponibile insufficiente';
     case 'unavailable': return 'Non disponibile';
+    case 'occupied': return 'Già assegnato';
   }
 }
 
@@ -39,6 +41,7 @@ export function ScheduleBlockNotice({ block, reason, children }: { block: Schedu
     </p>
     <p>{resourceLabels[block.resource_kind]} <strong>{block.resource_name}</strong></p>
     <p><strong>{reason ?? blockReason(block)}</strong> · {date}{times}</p>
+    {block.site_title && <p>Cantiere {block.site_title}</p>}
     {maintenance && <p>Periodo di manutenzione {maintenance}</p>}
     {children}
     <p>{recovery[block.reason]}</p>

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { attendanceReturnPath } from '../lib/attendance-navigation.ts';
 import { agendaRange, agendaView, inAgenda } from '../lib/agenda.ts';
 import { demoAgenda, demoSeed, updateDemo } from '../lib/demo.ts';
 
@@ -27,4 +28,17 @@ test('Gli interventi completati restano consultabili per data e non compaiono tr
   assert.ok(overdue.length > 0 && overdue.every(job => job.status !== 'done' && job.due_date < today));
   assert.deepEqual(demoAgenda(demo, agendaRange(agendaView(null, completed.due_date), today))
     .items.map(job => job.id), [completed.id]);
+});
+
+test('Il ritorno dall’intervento conserva solo i filtri di Presenze validi', () => {
+  const person = '30638ab7-70df-485d-81da-000000000007';
+  const site = '74b7f7a0-27a7-4cad-a670-000000000040';
+  const daily = '/gestione/presenze?mese=2026-12&giorno=2026-12-03&persona=' + person;
+  const monthly = daily + '&vista=mese&cantiere=' + site + '&stato=issues';
+  assert.equal(attendanceReturnPath(monthly + '&azienda=' + site + '&assenza=' + person), monthly);
+  assert.equal(attendanceReturnPath(daily + '&cantiere=' + site + '&stato=issues'), daily);
+  assert.equal(attendanceReturnPath('/agenda?ritorno=' + encodeURIComponent(daily)), undefined);
+  assert.equal(attendanceReturnPath('https://example.test' + daily), undefined);
+  assert.equal(attendanceReturnPath(daily.replace('giorno=2026-12', 'giorno=2026-11')), undefined);
+  assert.equal(attendanceReturnPath(daily.replaceAll('2026-', '0000-')), undefined);
 });

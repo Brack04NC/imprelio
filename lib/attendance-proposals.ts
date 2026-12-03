@@ -12,6 +12,8 @@ export const attendanceProposalReasons = {
   source_changed: 'Il Programma o l’intervento è cambiato dopo la conferma.',
 } as const;
 
+export type AttendanceProposalPeriod = { start_time: string; end_time: string };
+
 export type AttendanceProposal = {
   id: string;
   person_id: string;
@@ -20,6 +22,7 @@ export type AttendanceProposal = {
   start_time: string | null;
   end_time: string | null;
   status: 'planned' | 'pending' | 'incomplete' | 'conflict';
+  periods?: AttendanceProposalPeriod[];
   sources: { kind: 'programme' | 'intervention'; id: string; site_id: string }[];
   reason: keyof typeof attendanceProposalReasons | null;
 };

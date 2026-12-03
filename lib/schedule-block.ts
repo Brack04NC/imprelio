@@ -6,8 +6,9 @@ const endHour = z.union([hour, z.literal('24:00')]);
 const blockSchema = z.object({
   resource_name: z.string().trim().min(1),
   resource_kind: z.enum(['person', 'equipment', 'vehicle']),
-  reason: z.enum(['absence', 'maintenance', 'unavailable', 'insufficient_stock']),
+  reason: z.enum(['absence', 'maintenance', 'unavailable', 'insufficient_stock', 'occupied']),
   work_date: z.iso.date(),
+  site_title: z.string().trim().min(1).nullish(),
   start_time: hour.nullish(),
   end_time: endHour.nullish(),
   absence_kind: z.enum(['vacation', 'leave', 'sick', 'rest', 'other']).nullish(),

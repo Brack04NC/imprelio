@@ -11,7 +11,7 @@ import { readLocalCompanySiteStaffAssignments } from './site-staff-assignments-d
 import { isDemoTrashed } from './trash-demo.ts';
 import { localVehicleAssignments } from './vehicle-assignments.ts';
 import { vehicleMaintenance } from './vehicle-maintenance.ts';
-import { periodsOverlap, vehiclePeriodEnd, vehiclePeriodStart, type VehiclePeriod } from './vehicle-periods.ts';
+import { vehiclePeriodEnd, vehiclePeriodStart, type VehiclePeriod } from './vehicle-periods.ts';
 import { parseWeeklyProgramEquipment, weeklyDayPeriods, type WeeklyProgramAction, type WeeklyProgramEquipment,
   type WeeklyProgramHours } from './weekly-program.ts';
 
@@ -38,15 +38,61 @@ export async function withLocalScheduleLock(write: () => void | Promise<void>) {
 
 type ResourceKind = ScheduleConflict['resource_kind'];
 type Resource = { kind: ResourceKind; title: string; selectable: boolean; archived: boolean };
-type Source = ScheduleConflict['source'];
+type Source = 'programme' | 'intervention';
+type Slot = { start_time: string; end_time: string };
+type Exclusion = Slot & { person_id: string };
+type Exclusions = Record<string, Exclusion[]>;
 type Booking = {
   source: Source;
-  id: string;
+  id: string | null;
   site: string | null;
   resources: readonly string[];
   periods: readonly VehiclePeriod[];
+  assignee?: string;
+  date?: string;
+  key?: string;
+  pending?: Request;
 };
-type Request = Pick<Booking, 'site' | 'resources' | 'periods'> & { date: string };
+type Request = Pick<Booking, 'site' | 'resources' | 'periods' | 'source' | 'key'> & {
+  date: string;
+  assignees: readonly string[];
+  staffBooking?: string;
+  oldStaffKey?: string;
+  vehicleBooking?: string;
+};
+
+const exclusionsKey = 'imprelio-demo-schedule-exclusions-v1';
+const calendarKey = (id: string) => 'intervention:' + id;
+const staffKey = (site: string, assignee: string, day: string) => 'programme:' + site + ':' + assignee + ':' + day;
+
+function readExclusions(): Exclusions {
+  const raw = localStorage.getItem(exclusionsKey);
+  if (!raw) return {};
+  try {
+    const stored = JSON.parse(raw);
+    if (stored && typeof stored === 'object' && !Array.isArray(stored) && Object.values(stored).every(Array.isArray)) return stored;
+  } catch { /* Leave the stored value intact if exclusions cannot be read. */ }
+  throw new Error('Impossibile leggere le esclusioni orarie della demo.');
+}
+
+function saveExclusions(changes: Map<string, Exclusion[]>) {
+  if (!changes.size) return () => {};
+  const before = localStorage.getItem(exclusionsKey);
+  const state = readExclusions();
+  for (const [key, rows] of changes) {
+    if (rows.length) state[key] = rows;
+    else delete state[key];
+  }
+  const after = Object.keys(state).length ? JSON.stringify(state) : null;
+  if (before === after) return () => {};
+  if (after === null) localStorage.removeItem(exclusionsKey);
+  else localStorage.setItem(exclusionsKey, after);
+  return () => {
+    if (localStorage.getItem(exclusionsKey) !== after) return;
+    if (before === null) localStorage.removeItem(exclusionsKey);
+    else localStorage.setItem(exclusionsKey, before);
+  };
+}
 
 function context(today: string) {
   const store = getDemo(today);
@@ -54,6 +100,7 @@ function context(today: string) {
   const subjects = [...localOperations(today, 'personale'), ...localOperations(today, 'magazzino')];
   const resources = new Map<string, Resource>();
   const memberships = new Map<string, ReturnType<typeof readLocalCrewMemberships>>();
+  const absencesByDay = new Map<string, ReturnType<typeof localAttendanceRange>>();
   for (const row of subjects) {
     const { title, archived, status } = row;
     const subject = { title, archived, selectable: !archived && status === 'active' };
@@ -80,7 +127,15 @@ function context(today: string) {
     }
     return expanded;
   }
-  return { store, sites, resources, subjects, expand };
+  function absences(day: string) {
+    let rows = absencesByDay.get(day);
+    if (!rows) {
+      rows = localAttendanceRange(today, day, day).filter(row => row.kind !== 'work');
+      absencesByDay.set(day, rows);
+    }
+    return rows;
+  }
+  return { store, sites, resources, subjects, expand, absences };
 }
 type DemoSchedule = ReturnType<typeof context>;
 
@@ -97,7 +152,7 @@ function calendarBookings(schedule: DemoSchedule, dates: Set<string>, except?: s
     if (job.id === except || !dates.has(job.due_date)) return [];
     const period = calendarPeriod(job);
     if (!period) return [];
-    return [{ source: 'intervention', id: job.id, site: job.site_id, periods: [period],
+    return [{ source: 'intervention', id: job.id, site: job.site_id, periods: [period], key: calendarKey(job.id),
       resources: [...(job.assignee_ids ?? []), ...(job.equipment_ids ?? []), ...(job.vehicle_ids ?? [])] }];
   });
 }
@@ -107,7 +162,8 @@ function programmeBookings(today: string, schedule: DemoSchedule, day: string): 
   const equipment = readLocalWeeklyEquipment();
   const vehicles = localVehicleAssignments(today);
   return [
-    ...assignments.map(row => ({ source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.assignee_id], periods: row.periods })),
+    ...assignments.map(row => ({ source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.assignee_id], periods: row.periods,
+      assignee: row.assignee_id, date: day, key: staffKey(row.site_id, row.assignee_id, day) })),
     ...equipment.filter(row => row.work_date === day && schedule.sites.has(row.site_id) && schedule.resources.has(row.assignee_id)).map(row => ({
       source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.article_id], periods: weeklyDayPeriods(day, row),
     })),
@@ -128,28 +184,81 @@ function displayHours(period: VehiclePeriod, date: string) {
   return start_time === '00:00' && end_time === '24:00' ? { start_time: null, end_time: null } : { start_time, end_time };
 }
 
-function findConflicts(schedule: DemoSchedule, requests: readonly Request[], bookings: readonly Booking[]) {
-  const distinct = new Map<string, ScheduleConflict>();
+function clockSlots(periods: readonly VehiclePeriod[], day: string) {
+  return periods.flatMap(period => {
+    if (day < period.start_date || day > period.end_date) return [];
+    const start_time = day === period.start_date ? period.start_time ?? '00:00' : '00:00';
+    const end_time = day === period.end_date ? period.end_time ?? '24:00' : '24:00';
+    return start_time < end_time ? [{ start_time, end_time }] : [];
+  });
+}
+
+function intersection(a: Slot, b: Slot) {
+  const start_time = a.start_time > b.start_time ? a.start_time : b.start_time;
+  const end_time = a.end_time < b.end_time ? a.end_time : b.end_time;
+  return start_time < end_time ? { start_time, end_time } : null;
+}
+
+function mergeSlots(slots: Slot[]) {
+  const result: Slot[] = [];
+  for (const slot of [...slots].sort((a, b) => a.start_time.localeCompare(b.start_time))) {
+    const previous = result.at(-1);
+    if (!previous || previous.end_time < slot.start_time) result.push({ ...slot });
+    else if (slot.end_time > previous.end_time) previous.end_time = slot.end_time;
+  }
+  return result;
+}
+
+function subtractSlots(slots: Slot[], removed: Slot[]) {
+  return removed.reduce((current, absence) => current.flatMap(slot => {
+    const overlap = intersection(slot, absence);
+    if (!overlap) return [slot];
+    return [
+      ...(slot.start_time < overlap.start_time ? [{ ...slot, end_time: overlap.start_time }] : []),
+      ...(overlap.end_time < slot.end_time ? [{ ...slot, start_time: overlap.end_time }] : []),
+    ];
+  }), slots);
+}
+
+function memberAbsences(schedule: DemoSchedule, id: string, day: string) {
+  const person = schedule.resources.get(id);
+  if (person?.kind !== 'person' || person.archived) return [];
+  return schedule.absences(day).flatMap(entry => entry.person_id === id && entry.kind !== 'work' ? [{
+    id: entry.id, kind: entry.kind, start_time: entry.start_time ?? '00:00', end_time: entry.end_time ?? '24:00',
+  }] : []);
+}
+
+function effectiveSlots(schedule: DemoSchedule, id: string, day: string, periods: readonly VehiclePeriod[], saved: Exclusion[] = []) {
+  const periodsOfDay = clockSlots(periods, day);
+  return subtractSlots(periodsOfDay, [...memberAbsences(schedule, id, day), ...saved.filter(row => row.person_id === id)]);
+}
+
+function enforceBookingConflicts(schedule: DemoSchedule, requests: readonly Request[], bookings: readonly Booking[], saved: Exclusions) {
   for (const request of requests) {
-    const selected = schedule.expand(request.resources, request.date);
+    const { date } = request;
+    const selected = schedule.expand(request.resources, date);
     if (!selected.size) continue;
     for (const booking of bookings) {
-      if (booking.site === request.site) continue;
-      for (const period of booking.periods) {
-        if (!request.periods.some(slot => periodsOverlap(slot, period))) continue;
-        const shared = [...schedule.expand(booking.resources, request.date)].filter(id => selected.has(id));
-        for (const id of shared) {
-          const resource = schedule.resources.get(id)!;
-          const conflict = { source: booking.source, source_id: booking.id, resource_id: id,
-            resource_kind: resource.kind, resource_title: resource.title, site_id: booking.site,
-            site_title: booking.site ? schedule.sites.get(booking.site) ?? 'Cantiere' : 'Senza cantiere',
-            date: request.date, ...displayHours(period, request.date) };
-          distinct.set(collisionKey(conflict), conflict);
-        }
+      if (booking.pending === request || (request.staffBooking && booking.pending?.key === request.key)
+        || (booking.date && booking.date !== date) || (booking.site === request.site && booking.source !== request.source)) continue;
+      if (!booking.pending && booking.source === 'programme' && request.source === 'programme'
+        && ((request.staffBooking && booking.site === request.site && booking.assignee === request.staffBooking)
+          || (request.oldStaffKey && booking.key === request.oldStaffKey)
+          || (request.vehicleBooking && request.vehicleBooking === booking.id))) continue;
+      const shared = [...schedule.expand(booking.resources, date)].filter(id => selected.has(id));
+      for (const id of shared) {
+        const resource = schedule.resources.get(id)!;
+        if (resource.kind === 'equipment') continue;
+        const requested = effectiveSlots(schedule, id, date, request.periods);
+        const allocated = effectiveSlots(schedule, id, date, booking.periods, booking.key ? saved[booking.key] : undefined);
+        const overlapping = allocated.find(slot => requested.some(candidate => intersection(slot, candidate)));
+        if (!overlapping) continue;
+        throw new ScheduleBlockError({ reason: 'occupied', resource_kind: resource.kind === 'crew' ? 'person' : resource.kind,
+          resource_name: resource.title, work_date: date, ...overlapping,
+          site_title: booking.site ? schedule.sites.get(booking.site) ?? 'Cantiere' : 'Senza cantiere' });
       }
     }
   }
-  return [...distinct.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, conflict]) => conflict);
 }
 
 const confirmations = new Map<string, string>();
@@ -168,27 +277,38 @@ function requireConfirmation(action: { action: string; confirm_conflicts?: strin
 }
 
 function programmeRequests(action: WeeklyProgramAction): Request[] {
-  function request(entry: { site_id: string; work_date: string } & WeeklyProgramHours, resources: string[]): Request {
-    return { site: entry.site_id, date: entry.work_date, resources, periods: weeklyDayPeriods(entry.work_date, entry) };
+  type Entry = { site_id: string; work_date: string } & WeeklyProgramHours;
+  function request(entry: Entry, resources: string[], assignees: readonly string[] = []): Request {
+    return { source: 'programme', site: entry.site_id, date: entry.work_date, resources, assignees, periods: weeklyDayPeriods(entry.work_date, entry) };
+  }
+  function staff(entry: Entry & { assignee_id: string }): Request {
+    const key = staffKey(entry.site_id, entry.assignee_id, entry.work_date);
+    return { ...request(entry, [entry.assignee_id], [entry.assignee_id]), staffBooking: entry.assignee_id, key };
   }
   switch (action.action) {
     case 'staff_save':
+      return [staff(action)];
     case 'staff_edit':
-      return [request(action, [action.assignee_id])];
+      return [{ ...staff(action), oldStaffKey: staffKey(action.previous_site_id, action.previous_assignee_id, action.previous_work_date) }];
     case 'staff_batch':
-      return action.entries.map(entry => request(entry, [entry.assignee_id]));
+      return action.entries.map(staff);
     case 'staff_with_resources':
       return [
-        ...action.entries.map(entry => request(entry, [entry.assignee_id])),
-        request(action.entries[0], [
+        ...action.entries.map(staff),
+        { ...request(action.entries[0], [
           ...(action.equipment_items ?? (action.equipment ? [action.equipment] : [])).map(item => item.article_id),
           ...(action.vehicle ? [action.vehicle.vehicle_id] : []),
-        ]),
+        ]), vehicleBooking: action.vehicle?.id },
       ];
     case 'equipment_save':
-      return [request(action, [action.article_id])];
-    case 'vehicle_save':
-      return [request(action, action.add_staff && action.assignee_id ? [action.vehicle_id, action.assignee_id] : [action.vehicle_id])];
+      return [{ ...request(action, [action.article_id], [action.assignee_id]),
+        key: staffKey(action.site_id, action.assignee_id, action.work_date) }];
+    case 'vehicle_save': {
+      const operator = action.assignee_id ? [action.assignee_id] : [];
+      const vehicle = { ...request(action, [action.vehicle_id], action.add_staff ? [] : operator), vehicleBooking: action.id,
+        key: action.assignee_id && !action.add_staff ? staffKey(action.site_id, action.assignee_id, action.work_date) : undefined };
+      return action.add_staff && action.assignee_id ? [staff({ ...action, assignee_id: action.assignee_id }), vehicle] : [vehicle];
+    }
     default:
       return [];
   }
@@ -196,39 +316,87 @@ function programmeRequests(action: WeeklyProgramAction): Request[] {
 
 export function verifyLocalProgrammeConflicts(today: string, action: WeeklyProgramAction) {
   const requests = programmeRequests(action);
-  if (!requests.length) return;
-  const schedule = context(today);
-  for (const request of requests) {
-    const assignees = request.resources.filter(id => {
-      const kind = schedule.resources.get(id)?.kind;
-      return kind === 'person' || kind === 'crew';
-    });
-    checkAssignee(today, schedule, assignees, request.date, request.periods);
+  if (!requests.length) {
+    const changes = new Map<string, Exclusion[]>();
+    if (action.action === 'staff_remove') changes.set(staffKey(action.site_id, action.assignee_id, action.work_date), []);
+    return saveExclusions(changes);
   }
-  const jobs = calendarBookings(schedule, new Set(requests.map(request => request.date)));
-  requireConfirmation(action, findConflicts(schedule, requests, jobs));
+  const schedule = context(today);
+  const warnings = checkAssignees(schedule, requests);
+  const dates = new Set(requests.map(request => request.date));
+  const pending = requests.map(request => ({ source: request.source, id: null, site: request.site, resources: request.resources,
+    periods: request.periods, pending: request }));
+  const previous = [...dates].flatMap(day => programmeBookings(today, schedule, day));
+  enforceBookingConflicts(schedule, requests, [...calendarBookings(schedule, dates), ...previous, ...pending], readExclusions());
+  requireConfirmation(action, warnings);
+  return saveExclusions(exclusionChanges(schedule, requests, warnings));
 }
 
-function checkAssignee(today: string, schedule: DemoSchedule, ids: readonly string[], day: string, periods: readonly VehiclePeriod[]) {
-  const people = schedule.expand(ids, day);
-  const entries = people.size ? localAttendanceRange(today, day, day) : [];
-  for (const entry of entries) {
-    const person = schedule.resources.get(entry.person_id);
-    if (entry.kind === 'work' || !people.has(entry.person_id) || person?.kind !== 'person' || person.archived) continue;
-    const absent = { start_date: day, end_date: day, start_time: entry.start_time ?? undefined, end_time: entry.end_time ?? undefined };
-    if (periods.some(period => periodsOverlap(period, absent))) {
-      throw new ScheduleBlockError({ resource_kind: 'person', reason: 'absence', resource_name: person.title, work_date: day,
-        start_time: entry.start_time, end_time: entry.end_time, absence_kind: entry.kind });
+function checkAssignees(schedule: DemoSchedule, requests: readonly Pick<Request, 'assignees' | 'date' | 'periods'>[]) {
+  const byPersonDay = new Map<string, { person: string; day: string; slots: Slot[] }>();
+  const warnings: ScheduleConflict[] = [];
+  for (const { assignees, date, periods } of requests) {
+    for (const person of schedule.expand(assignees, date)) {
+      if (schedule.resources.get(person)?.kind !== 'person') continue;
+      const key = JSON.stringify([person, date]);
+      const current = byPersonDay.get(key) ?? { person, day: date, slots: [] };
+      current.slots.push(...clockSlots(periods, date));
+      byPersonDay.set(key, current);
     }
   }
-  for (const id of ids) {
-    const resource = schedule.resources.get(id);
-    const assignee = resource?.kind === 'person' || resource?.kind === 'crew' ? resource : null;
-    if (!assignee?.selectable) {
-      throw new ScheduleBlockError({ resource_kind: 'person', reason: 'unavailable', work_date: day,
-        resource_name: assignee?.title ?? 'Persona o squadra selezionata' });
+  for (const { person, day, slots } of byPersonDay.values()) {
+    const resource_name = schedule.resources.get(person)!.title;
+    const teamHours = mergeSlots(slots);
+    const absences = memberAbsences(schedule, person, day);
+    const available_slots = subtractSlots(teamHours, absences);
+    for (const absence of absences) {
+      const excluded = teamHours.flatMap(slot => intersection(slot, absence) ?? []);
+      for (const hours of excluded) {
+        if (!available_slots.length) {
+          throw new ScheduleBlockError({ resource_kind: 'person', reason: 'absence', resource_name, work_date: day,
+            ...hours, absence_kind: absence.kind });
+        }
+        warnings.push({ source: 'absence', source_id: absence.id, resource_id: person, resource_kind: 'person',
+          resource_title: resource_name, site_id: null, site_title: 'Assenza parziale', date: day,
+          ...hours, absence_kind: absence.kind, available_slots });
+      }
     }
   }
+  for (const { assignees, date } of requests) {
+    for (const id of assignees) {
+      const resource = schedule.resources.get(id);
+      const assignee = resource?.kind === 'person' || resource?.kind === 'crew' ? resource : null;
+      if (!assignee?.selectable) {
+        throw new ScheduleBlockError({ resource_kind: 'person', reason: 'unavailable', work_date: date,
+          resource_name: assignee?.title ?? 'Persona o squadra selezionata' });
+      }
+    }
+  }
+  return warnings.sort((a, b) => collisionKey(a).localeCompare(collisionKey(b)));
+}
+
+function exclusionChanges(schedule: DemoSchedule, requests: readonly Request[], warnings: ScheduleConflict[]) {
+  const changes = new Map<string, Exclusion[]>();
+  const saved = readExclusions();
+  for (const request of requests) {
+    if (request.oldStaffKey) changes.set(request.oldStaffKey, []);
+    if (!request.key) continue;
+    const people = schedule.expand(request.assignees, request.date);
+    const rows = warnings.flatMap(row => {
+      if (!row.start_time || !row.end_time || row.date !== request.date || !people.has(row.resource_id)) return [];
+      const absent = { start_time: row.start_time, end_time: row.end_time };
+      return clockSlots(request.periods, request.date).flatMap(slot => {
+        const overlap = intersection(slot, absent);
+        return overlap ? [{ person_id: row.resource_id, ...overlap }] : [];
+      });
+    });
+    // Attaching equipment/vehicles to an existing roster must not release
+    // absences already accepted for the wider staffing window.
+    const retain = request.source === 'programme' && !request.staffBooking ? saved[request.key] ?? [] : changes.get(request.key) ?? [];
+    changes.set(request.key, [...retain, ...rows].filter((row, i, all) =>
+      all.findIndex(existing => existing.person_id === row.person_id && existing.start_time === row.start_time && existing.end_time === row.end_time) === i));
+  }
+  return changes;
 }
 
 function checkVehicle(schedule: DemoSchedule, id: string, day: string) {
@@ -311,30 +479,32 @@ type ProgrammeEquipmentSave = Extract<WeeklyProgramAction, { action: 'equipment_
 type ProgrammeVehicleSave = Extract<WeeklyProgramAction, { action: 'vehicle_save' }>;
 
 export function verifyLocalProgrammeStaffSelection(today: string, input: { assignee_id: string; work_date: string } & WeeklyProgramHours) {
-  checkAssignee(today, context(today), [input.assignee_id], input.work_date, weeklyDayPeriods(input.work_date, input));
+  checkAssignees(context(today), [{ assignees: [input.assignee_id], date: input.work_date, periods: weeklyDayPeriods(input.work_date, input) }]);
 }
 
 export function verifyLocalProgrammeEquipment(today: string, input: ProgrammeEquipmentSave) {
   const schedule = context(today);
   const periods = weeklyDayPeriods(input.work_date, input);
-  checkAssignee(today, schedule, [input.assignee_id], input.work_date, periods);
+  checkAssignees(schedule, [{ assignees: [input.assignee_id], date: input.work_date, periods }]);
   checkEquipment(schedule, input.article_id, input.work_date, { id: input.id, site: input.site_id, source: 'programme',
     quantity: parseStockQuantity(input.quantity) ?? 0n, periods });
 }
 
 export function verifyLocalProgrammeVehicle(today: string, input: ProgrammeVehicleSave) {
   const schedule = context(today);
-  if (input.assignee_id) checkAssignee(today, schedule, [input.assignee_id], input.work_date, weeklyDayPeriods(input.work_date, input));
+  if (input.assignee_id) checkAssignees(schedule, [{
+    assignees: [input.assignee_id], date: input.work_date, periods: weeklyDayPeriods(input.work_date, input),
+  }]);
   checkVehicle(schedule, input.vehicle_id, input.work_date);
 }
 
-function verifyCalendarResources(today: string, job: Job, schedule: DemoSchedule) {
-  const periods = [calendarPeriod(job) ?? { start_date: job.due_date, end_date: job.due_date }];
-  checkAssignee(today, schedule, job.assignee_ids ?? [], job.due_date, periods);
+function verifyCalendarResources(job: Job, schedule: DemoSchedule, request: Request) {
+  const warnings = checkAssignees(schedule, [request]);
   for (const id of new Set(job.vehicle_ids)) checkVehicle(schedule, id, job.due_date);
   for (const id of new Set(job.equipment_ids)) {
-    checkEquipment(schedule, id, job.due_date, { id: job.id, site: job.site_id, source: 'intervention', quantity: 1000n, periods });
+    checkEquipment(schedule, id, job.due_date, { id: job.id, site: job.site_id, source: 'intervention', quantity: 1000n, periods: [...request.periods] });
   }
+  return warnings;
 }
 
 function changedCalendarSchedule(previous: Job | undefined, job: Job) {
@@ -351,22 +521,30 @@ export async function writeLocalWorkspaceAction(today: string, action: Action) {
     }
     const store = getDemoBacking(today);
     const next = updateDemo(store, action);
+    let revertExclusions: (() => void) | undefined;
     if (action.action === 'job') {
       const job = next.jobs.find(row => row.id === action.id)!;
       const previous = store.jobs.find(row => row.id === job.id);
       if (changedCalendarSchedule(previous, job)) {
         const schedule = context(today);
-        verifyCalendarResources(today, job, schedule);
         const period = calendarPeriod(job);
-        const resources = [...(job.assignee_ids ?? []), ...(job.equipment_ids ?? []), ...(job.vehicle_ids ?? [])];
-        if (period && resources.length) {
-          const requests = [{ date: job.due_date, site: job.site_id, periods: [period], resources }];
+        const request: Request = { source: 'intervention', key: calendarKey(job.id), date: job.due_date, site: job.site_id,
+          periods: [period ?? { start_date: job.due_date, end_date: job.due_date }], assignees: job.assignee_ids ?? [],
+          resources: [...(job.assignee_ids ?? []), ...(job.equipment_ids ?? []), ...(job.vehicle_ids ?? [])] };
+        const warnings = verifyCalendarResources(job, schedule, request);
+        if (period && request.resources.length) {
           const bookings = [...calendarBookings(schedule, new Set([job.due_date]), job.id),
             ...programmeBookings(today, schedule, job.due_date)];
-          requireConfirmation(action, findConflicts(schedule, requests, bookings));
+          enforceBookingConflicts(schedule, [request], bookings, readExclusions());
         }
+        requireConfirmation(action, warnings);
+        revertExclusions = saveExclusions(exclusionChanges(schedule, [request], warnings));
       }
     }
-    localStorage.setItem(demoKey, JSON.stringify(next));
+    try { localStorage.setItem(demoKey, JSON.stringify(next)); }
+    catch (error) {
+      revertExclusions?.();
+      throw error;
+    }
   });
 }

@@ -28,9 +28,9 @@ const empty = {
   data: 'Nessun intervento per questa data.',
 };
 
-export function AgendaPage({ identity, today, view, calendar, items, sites, focusJob, linkedJob, incompleteSite, incompleteThrough }: {
+export function AgendaPage({ identity, today, view, calendar, items, sites, focusJob, linkedJob, incompleteSite, incompleteThrough, attendanceReturn }: {
   identity: Identity; today: string; view: AgendaView; calendar: CalendarSelection | null; items: AgendaItem[]; sites: SiteChoice[];
-  focusJob?: string; linkedJob?: AgendaItem; incompleteSite?: string; incompleteThrough?: string;
+  focusJob?: string; linkedJob?: AgendaItem; attendanceReturn?: string; incompleteSite?: string; incompleteThrough?: string;
 }) {
   const router = useRouter();
   const [demo, setDemo] = useState<ReturnType<typeof getDemo> | null>(null);
@@ -102,7 +102,15 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
     setEditing(job);
   }
 
+  function returnToAttendance() {
+    if (!attendanceReturn || !editing || !('id' in editing) || editing.id !== focusJob) return false;
+    setEditing(null);
+    router.replace(orgLink(attendanceReturn, identity));
+    return true;
+  }
+
   function closeEditor(focusAdd = false) {
+    if (returnToAttendance()) return;
     setEditing(null);
     if (focusJob) {
       const url = new URL(window.location.href);
@@ -135,6 +143,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
       await requestWorkspace(new URLSearchParams({ azienda: identity.org.id }), undefined, action);
     }
     notifyUrgentChanges(identity.org.id);
+    if (returnToAttendance()) return;
     const staysInView = Boolean(incompleteSite) || inAgenda(action, range);
     closeEditor(!staysInView);
     setNotice(incompleteIntervention(action) ? 'Promemoria salvato.' : 'Intervento salvato.');
@@ -144,6 +153,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
   }
 
   return <Shell identity={identity} section="agenda" detail={calendar ? 'Calendario' : undefined}>
+    {attendanceReturn && <Link className="button text-button back-link" href={orgLink(attendanceReturn, identity)} replace>Torna alle presenze</Link>}
     <header className="page-header agenda-page-header">
       <div><h1>{calendar ? 'Calendario' : 'Agenda'}</h1><p>Programma e consulta gli interventi dei cantieri.</p></div>
       {!incompleteSite && displayed.sites.length > 0 && <button ref={add} className="button primary" onClick={() => openEditor({ date: calendar?.date ?? range.from ?? today })}>

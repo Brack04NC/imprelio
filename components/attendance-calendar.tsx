@@ -2,12 +2,13 @@
 
 import { StatusToast } from './feedback-toast';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type KeyboardEvent } from 'react';
 import { attendanceDayPageSize, attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
   type AttendanceAction, type AttendanceDayCount, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
 import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance, writeLocalAttendanceBatch } from '@/lib/attendance-demo';
+import { attendanceReturnDay, parseAttendanceReview } from '@/lib/attendance-navigation';
 import type { AttendanceProposal } from '@/lib/attendance-proposals';
 import { timesheetHref } from '@/lib/attendance-timesheet';
 import { calendarDays, calendarLabel, shiftCalendar } from '@/lib/calendar';
@@ -89,17 +90,20 @@ function PersonOptions({ people }: { people: AttendancePerson[] }) {
 export function AttendanceCalendar({ identity, today: initialToday, month, person, initialDay, requestedDay = '', requestedAbsence, counts, initial, people, sites }: CalendarProps) {
   const today = useRomeToday(initialToday);
   const router = useRouter();
+  const search = useSearchParams();
+  const initialReview = parseAttendanceReview(search.get('vista'), search.get('cantiere'), search.get('stato'));
+  const dayOnEntry = attendanceReturnDay(month, search.get('giorno')) ?? requestedDay;
   const [pending, startTransition] = useTransition();
   const fallback = useMemo<AttendanceData>(() => ({ month, person, entries: initial, people, sites }), [month, person, initial, people, sites]);
   const [snapshot, setData] = useState(fallback);
   const data = snapshot.month === month && (identity.demo || snapshot.person === person) ? snapshot : fallback;
   const defaultDay = today.startsWith(month) ? today : month + '-01';
-  const [selected, setSelected] = useState(requestedDay);
-  useEffect(() => { setSelected(requestedDay); }, [month, requestedDay]);
+  const [selected, setSelected] = useState(dayOnEntry);
+  useEffect(() => { setSelected(dayOnEntry); }, [month, dayOnEntry]);
   const [editor, setEditor] = useState<EditorSelection | null>(null);
   const [reviewAction, setReviewAction] = useState<ReviewAction | null>(null);
-  const [reviewMonth, setReviewMonth] = useState(false);
-  const [reviewSite, setReviewSite] = useState('');
+  const [reviewMonth, setReviewMonth] = useState(!identity.demo && Boolean(initialReview));
+  const [reviewSite, setReviewSite] = useState(initialReview?.site ?? '');
   const [proposalRevision, setProposalRevision] = useState(0);
   const [notice, setNotice] = useState('');
   const [syncError, setSyncError] = useState('');
@@ -132,6 +136,7 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   }, [identity.demo, month, today]);
 
   const date = selected.startsWith(month) ? selected : defaultDay;
+  const attendanceHere = monthLink(identity, month, person, date);
   const proposal = useAttendanceProposals({ identity, month, day: reviewMonth ? undefined : date, person,
     site: reviewMonth ? reviewSite : '', revision: proposalRevision });
   const [daily, setDaily] = useState<{ day: string; entries: AttendanceEntry[]; error?: boolean } | null>(null);
@@ -385,7 +390,8 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
       {reviewMonth ? <section id="attendance-view" ref={monthReview} tabIndex={-1} className={styles.detail} aria-label="Verifica del mese di presenze">
         <ProposalStatus loading={proposal.loading} failed={proposal.failed} disabled={proposal.feed?.reviewEnabled === false} retry={proposal.retry}/>
         {proposal.feed?.reviewEnabled && <AttendanceMonthReview key={`${month}:${person}:${reviewSite}`} identity={identity} feed={proposal.feed}
-          people={peopleById} sites={data.sites} onAction={openReview} onOpenDay={day => {
+          people={peopleById} sites={data.sites} onAction={openReview} initialState={initialReview?.state}
+          attendanceReturn={attendanceHere + '&' + new URLSearchParams({ vista: 'mese', ...(reviewSite ? { cantiere: reviewSite } : {}) })} onOpenDay={day => {
             chooseDate(day, false);
             setReviewMonth(false);
             requestAnimationFrame(() => detail.current?.focus());
@@ -428,7 +434,7 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
                   <Pencil size={17} aria-hidden="true"/>
                 </button>}
               </li>;
-            })}{(proposalsByPerson.get(personId) ?? []).map(row => <AttendanceProposalRow key={row.id} row={row} identity={identity}
+            })}{(proposalsByPerson.get(personId) ?? []).map(row => <AttendanceProposalRow key={row.id} row={row} identity={identity} attendanceReturn={attendanceHere}
               site={row.site_id ? siteById.get(row.site_id) : undefined} name={name}
               owned={Boolean(proposal.feed?.canReview && participant && !participant.archived)} onAction={openReview}/>)}</ul>
           </li>;

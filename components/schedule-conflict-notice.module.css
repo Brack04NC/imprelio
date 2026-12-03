@@ -35,3 +35,4 @@
 }
 
 .blocked { color: #692b28; background: #fff3f1; border-color: #b8615a; }
+.confirmButton { max-inline-size: 100%; padding-block: 8px; white-space: normal; }

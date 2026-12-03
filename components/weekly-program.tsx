@@ -29,7 +29,8 @@ import { Drawer, focusOnDialogOpen } from './editor';
 import { StatusToast } from './feedback-toast';
 import { orgLink } from './shell';
 import { ScheduleBlockButtons, ScheduleBlockNotice } from './schedule-block-notice';
-import { ScheduleConflictNotice } from './schedule-conflict-notice';
+import { occupiedBookingBlock, scheduleAbsenceConfirmLabel, ScheduleConflictNotice } from './schedule-conflict-notice';
+import scheduleStyles from './schedule-conflict-notice.module.css';
 import { StaffAvailabilityActions } from './staff-availability-notice';
 import styles from './weekly-program.module.css';
 
@@ -544,7 +545,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const vehiclePicked = Boolean(selectedVehicleId && vehiclePeople.some(item => item.id === vehiclePerson));
   const ready = Boolean(current && !lookupError && validDay && validHours && canSaveAtSite && (
     type === 'staff' ? staffPicked && staffResourcesReady : type === 'equipment' ? personAtSite && article && validQuantity : vehiclePicked));
-  const title = blocking ? 'Attenzione' : scheduleConfirmation ? 'Verifica assegnazione' : confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
+  const title = blocking ? 'Attenzione' : scheduleConfirmation ? 'Verifica assenza parziale' : confirm ? 'Conferma rimozione' : editor.mode === 'add' ? 'Nuova assegnazione' : 'Modifica assegnazione';
 
   useEffect(() => {
     if (timeToFocus.current) document.getElementById(timeToFocus.current)?.focus();
@@ -683,7 +684,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       const maintenance = selectedVehicle?.inMaintenance ? vehicleMaintenance(selectedVehicle.item) : null;
       return {
         block: { ...timing, resource_name: selectedVehicle?.item.title ?? 'Veicolo selezionato', resource_kind: 'vehicle',
-          reason: maintenance ? 'maintenance' : 'unavailable',
+          reason: maintenance ? 'maintenance' : selectedVehicle?.conflicts.length ? 'occupied' : 'unavailable',
           maintenance_from: maintenance?.start_date, maintenance_to: maintenance?.end_date },
         reason: selectedVehicle?.reason, details: selectedVehicle?.conflicts,
       };
@@ -724,7 +725,11 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       await onSave(confirmed ? validateWeeklyProgramAction({ ...action, confirm_conflicts: confirmed.conflict.token }) : action);
     } catch (failure) {
       if (action && failure instanceof ScheduleConflictError) {
-        setScheduleConfirmation({ action, conflict: failure.conflict });
+        const occupied = occupiedBookingBlock(failure.conflict);
+        if (occupied) {
+          setScheduleConfirmation(null);
+          setBlocking({ block: occupied });
+        } else setScheduleConfirmation({ action, conflict: failure.conflict });
         return;
       }
       setScheduleConfirmation(null);
@@ -734,7 +739,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
         return;
       }
       if (failure instanceof ProgramRequestError && failure.code === 'schedule_conflict' && selectedVehicleId && selectedVehicle) {
-        setBlocking({ block: { ...timing, resource_name: selectedVehicle.item.title, resource_kind: 'vehicle', reason: 'unavailable' },
+        setBlocking({ block: { ...timing, resource_name: selectedVehicle.item.title, resource_kind: 'vehicle', reason: 'occupied' },
           details: [failure.message] });
         return;
       }
@@ -957,9 +962,9 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>
         {blocking ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={onClose}/> : scheduleConfirmation ? <>
-          <button type="button" className="button secondary" disabled={busy} onClick={returnToEdit}>Torna alla modifica</button>
-          <button type="button" className="button primary" disabled={busy} onClick={() => void save(scheduleConfirmation)}>
-            {busy ? 'Salvataggio…' : 'Continua comunque'}
+          <button type="button" className="button secondary" disabled={busy} onClick={returnToEdit}>Vai alla modifica</button>
+          <button type="button" className={`button primary ${scheduleStyles.confirmButton}`} disabled={busy} onClick={() => void save(scheduleConfirmation)}>
+            {busy ? 'Salvataggio…' : scheduleAbsenceConfirmLabel}
           </button>
         </> : <>
           {editor.mode !== 'add' && !confirm && <button type="button" className={`button text-button ${styles.remove}`}
