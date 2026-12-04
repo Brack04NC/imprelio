@@ -43,7 +43,7 @@ export async function dispatchFeedbackEmail(reportId: string | null = null) {
       to: [feedbackSupportEmail],
       subject: `Imprelio · ${category} · ${subject}`,
       text: `${report.title}\n\n${report.description}\n\nRiferimento ${report.id}\nL’autore e l’azienda sono consultabili in Impostazioni → Segnalazioni.`,
-    }, { idempotencyKey: `imprelio-feedback/${report.id}`, timeoutMs: 5000 }).catch(() => false);
+    }, { idempotencyKey: `imprelio-feedback/${report.id}/${feedbackSupportEmail}`, timeoutMs: 5000 }).catch(() => false);
 
     const finish = await db.rpc('imprelio_finish_feedback_email', {
       report_id: report.id, attempt: report.attempt, delivered,

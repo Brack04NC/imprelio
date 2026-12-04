@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const feedbackKinds = ['bug', 'suggestion'] as const;
 export const feedbackKindLabels = { bug: 'Bug', suggestion: 'Suggerimento o nuova funzionalità' } as const;
-export const feedbackSupportEmail = 'supporto@double.it';
+export const feedbackSupportEmail = 'supporto@doublen.it';
 export const feedbackMinTitleLength = 4;
 export const feedbackMaxTitleLength = 100;
 export const feedbackMinDescriptionLength = 10;
