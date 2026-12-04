@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180071.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180074.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180071. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180074. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -18,6 +18,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.feedback_reports', ''),
   ('tabella', 'imprelio_private.person_hourly_costs', ''),
   ('tabella', 'imprelio_private.platform_admins', ''),
   ('tabella', 'imprelio_private.regional_catalog_entries', ''),
@@ -228,7 +229,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180068', '202611180068_blocchi_disponibilita_operativa.sql', 1110, 'd66d5df84a292aa1e0c23b1a917b1679'),
   ('202611180069', '202611180069_occupazioni_e_assenze_parziali.sql', 1133, '6820663548e229302ce1477d2285f3ea'),
   ('202611180070', '202611180070_presenze_fasce_effettive.sql', 1133, 'ce6eaf0053e5c024224f63e0015c82a0'),
-  ('202611180071', '202611180071_dettaglio_fasce_presenze.sql', 1134, 'f2e74bcc6a244010e5d6c926245544ab')
+  ('202611180071', '202611180071_dettaglio_fasce_presenze.sql', 1134, 'f2e74bcc6a244010e5d6c926245544ab'),
+  ('202611180072', '202611180072_recapiti_azienda.sql', 1145, '7a6ac77f7697b65a756ad553d9e5797f'),
+  ('202611180073', '202611180073_segnalazioni.sql', 1168, 'c037197661da9a75cb6aa9b7e0021809'),
+  ('202611180074', '202611180074_email_segnalazioni.sql', 1176, 'a5ba1dbea81ff3dd4724adac5c390e11')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -248,7 +252,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180071' then
+  if partenza = '202611180074' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -10244,9 +10248,291 @@ $$;
 $imprelio_m202611180071$;
   end if;
 
+  if partenza < '202611180072' then
+    raise notice 'Applico %', '202611180072_recapiti_azienda.sql';
+    execute $imprelio_m202611180072$
+create function imprelio_private.company_additional_phones_valid(numbers text[])
+returns boolean language sql immutable set search_path = '' as $$
+  select cardinality(numbers) <= 12
+    and not exists (
+      select from unnest(numbers) as phone(number)
+      where number is null or length(number) > 50 or btrim(number) <> number
+        or number !~ '^[+0-9() ./-]+$' or number !~ '[0-9]'
+    );
+$$;
+revoke all on function imprelio_private.company_additional_phones_valid(text[]) from public, anon, authenticated;
+
+alter table public.company_settings
+  add column additional_phones text[] not null default array[]::text[]
+    check (imprelio_private.company_additional_phones_valid(additional_phones)),
+  add column website text not null default '' check (length(website) <= 500 and (
+    website = '' or (website !~ '[[:space:][:cntrl:]]' and strpos(website, chr(92)) = 0
+      and website ~* '^https?://[A-Z0-9_-]+([.][A-Z0-9_-]+)+[.]?(:[0-9]{1,5})?([/?#].*)?$'
+      and coalesce((substring(lower(website) from '^https?://[a-z0-9._-]+:([0-9]{1,5})([/?#]|$)'))::int <= 65535, true))
+  )),
+  add column operational_address text not null default '' check (length(operational_address) <= 250),
+  add column legal_representative text not null default '' check (length(legal_representative) <= 140),
+  add column rea_number text not null default '' check (length(rea_number) <= 40 and rea_number ~ '^[A-Z0-9 ./-]*$');
+
+create or replace function public.imprelio_save_company_settings(org uuid, payload jsonb, expected_updated_at timestamptz)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  required_keys constant text[] := array['legal_name','vat_number','tax_code','address','email','pec','phone','sdi_code'];
+  contact_keys constant text[] := array['additional_phones','website','operational_address','legal_representative','rea_number'];
+  current_profile public.company_settings%rowtype;
+  phones text[];
+  updated_profile jsonb;
+  result jsonb;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Impostazioni riservate agli amministratori aziendali' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 8192 then
+    raise exception 'Dati aziendali non validi' using errcode = '22023';
+  end if;
+  if not (payload ?& required_keys) or payload - required_keys - contact_keys <> '{}'::jsonb
+    or exists (
+      select from jsonb_each(payload) as field
+      where field.key <> 'additional_phones' and jsonb_typeof(field.value) <> 'string'
+    ) then
+    raise exception 'Dati aziendali incompleti o non validi' using errcode = '22023';
+  end if;
+  if payload ? 'additional_phones' then
+    if jsonb_typeof(payload->'additional_phones') <> 'array' then
+      raise exception 'I numeri di telefono aggiuntivi devono essere una lista' using errcode = '22023';
+    end if;
+    if jsonb_array_length(payload->'additional_phones') > 12 or exists (
+      select from jsonb_array_elements(payload->'additional_phones') as phone(value)
+      where jsonb_typeof(phone.value) <> 'string'
+    ) then
+      raise exception 'Numeri di telefono aggiuntivi non validi' using errcode = '22023';
+    end if;
+    phones := array(
+      select btrim(phone.number)
+      from jsonb_array_elements_text(payload->'additional_phones') with ordinality as phone(number, position)
+      order by phone.position
+    );
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:company-settings:' || org::text, 0));
+  select * into current_profile from public.company_settings where organization_id = org;
+  updated_profile := jsonb_build_object(
+    'legal_name', btrim(payload->>'legal_name'), 'vat_number', btrim(payload->>'vat_number'),
+    'tax_code', upper(btrim(payload->>'tax_code')), 'address', btrim(payload->>'address'),
+    'email', lower(btrim(payload->>'email')), 'pec', lower(btrim(payload->>'pec')),
+    'phone', btrim(payload->>'phone'), 'sdi_code', upper(btrim(payload->>'sdi_code')),
+    'additional_phones', coalesce(phones, current_profile.additional_phones, array[]::text[]),
+    'website', coalesce(btrim(payload->>'website'), current_profile.website, ''),
+    'operational_address', coalesce(btrim(payload->>'operational_address'), current_profile.operational_address, ''),
+    'legal_representative', coalesce(btrim(payload->>'legal_representative'), current_profile.legal_representative, ''),
+    'rea_number', coalesce(upper(btrim(payload->>'rea_number')), current_profile.rea_number, '')
+  );
+
+  if current_profile.organization_id is null or to_jsonb(current_profile) - array['organization_id','updated_at'] <> updated_profile then
+    if current_profile.updated_at is distinct from expected_updated_at then
+      raise exception 'I dati aziendali sono stati aggiornati. Ricarica prima di salvarli.' using errcode = 'PT409';
+    end if;
+
+    insert into public.company_settings as current_settings (
+      organization_id, legal_name, vat_number, tax_code, address, email, pec, phone, sdi_code,
+      additional_phones, website, operational_address, legal_representative, rea_number
+    )
+    select org, profile.legal_name, profile.vat_number, profile.tax_code, profile.address,
+      profile.email, profile.pec, profile.phone, profile.sdi_code, profile.additional_phones,
+      profile.website, profile.operational_address, profile.legal_representative, profile.rea_number
+    from jsonb_populate_record(null::public.company_settings, updated_profile) as profile
+    on conflict (organization_id) do update set legal_name = excluded.legal_name, vat_number = excluded.vat_number,
+      tax_code = excluded.tax_code, address = excluded.address, email = excluded.email, pec = excluded.pec,
+      phone = excluded.phone, sdi_code = excluded.sdi_code, additional_phones = excluded.additional_phones,
+      website = excluded.website, operational_address = excluded.operational_address,
+      legal_representative = excluded.legal_representative, rea_number = excluded.rea_number,
+      updated_at = greatest(clock_timestamp(), current_settings.updated_at + interval '1 microsecond')
+    returning * into current_profile;
+  end if;
+
+  result := to_jsonb(current_profile) - 'organization_id';
+  -- Le versioni precedenti convalidano la forma della risposta e inviano solo i campi originali.
+  if not (payload ?| contact_keys) then
+    return result - contact_keys;
+  end if;
+  return result;
+end;
+$$;
+revoke all on function public.imprelio_save_company_settings(uuid,jsonb,timestamptz) from public, anon, authenticated;
+grant execute on function public.imprelio_save_company_settings(uuid,jsonb,timestamptz) to authenticated;
+$imprelio_m202611180072$;
+  end if;
+
+  if partenza < '202611180073' then
+    raise notice 'Applico %', '202611180073_segnalazioni.sql';
+    execute $imprelio_m202611180073$
+create table imprelio_private.feedback_reports (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid references public.organizations(id) on delete set null,
+  reporter_id uuid references auth.users(id) on delete set null,
+  request_id uuid not null,
+  kind text not null check (kind in ('bug', 'suggestion')),
+  title text not null check (length(title) between 4 and 100),
+  description text not null check (length(description) between 10 and 3000),
+  created_at timestamptz not null default clock_timestamp(),
+  unique (reporter_id, request_id)
+);
+
+alter table imprelio_private.feedback_reports enable row level security;
+revoke all on imprelio_private.feedback_reports from public, anon, authenticated, service_role;
+create index feedback_inbox_order on imprelio_private.feedback_reports (created_at desc, id desc);
+create index feedback_reporter_history on imprelio_private.feedback_reports (reporter_id, created_at desc);
+create index feedback_organization on imprelio_private.feedback_reports (organization_id) where organization_id is not null;
+
+create function public.imprelio_submit_feedback(org uuid, request_id uuid, kind text, title text, description text)
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare
+  reporter uuid := auth.uid();
+  requested_id uuid := request_id;
+  report_kind text := btrim(kind);
+  report_title text := regexp_replace(title, '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  report_description text := regexp_replace(description, '^[[:space:]]+|[[:space:]]+$', '', 'g');
+  existing imprelio_private.feedback_reports%rowtype;
+  submission_at timestamptz;
+begin
+  if reporter is null or imprelio_private.organization_role(org) is null then
+    raise exception 'Accesso riservato ai membri attivi dell’azienda.' using errcode = '42501';
+  end if;
+  if requested_id is null or report_kind is null or report_kind not in ('bug', 'suggestion')
+    or report_title is null or length(report_title) not between 4 and 100
+    or report_description is null or length(report_description) not between 10 and 3000 then
+    raise exception 'Dati della segnalazione non validi.' using errcode = '22023';
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:feedback:' || reporter::text, 0));
+  select * into existing from imprelio_private.feedback_reports as report
+  where report.reporter_id = reporter and report.request_id = requested_id;
+  if found then
+    if (existing.organization_id, existing.kind, existing.title, existing.description)
+      is distinct from (org, report_kind, report_title, report_description) then
+      raise exception 'Questo invio è già associato a una segnalazione diversa.' using errcode = '22023';
+    end if;
+    return existing.id;
+  end if;
+
+  submission_at := clock_timestamp();
+  if exists (
+    select from imprelio_private.feedback_reports as report
+    where report.reporter_id = reporter and report.created_at > submission_at - interval '1 hour'
+    offset 9 limit 1
+  ) then
+    raise exception 'Hai raggiunto il limite orario di segnalazioni. Riprova più tardi.' using errcode = 'PT429';
+  end if;
+
+  insert into imprelio_private.feedback_reports (organization_id, reporter_id, request_id, kind, title, description, created_at)
+  values (org, reporter, requested_id, report_kind, report_title, report_description, submission_at)
+  returning id into requested_id;
+  return requested_id;
+end;
+$$;
+revoke all on function public.imprelio_submit_feedback(uuid, uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.imprelio_submit_feedback(uuid, uuid, text, text, text) to authenticated;
+
+create function public.imprelio_feedback_inbox(requested_page int)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  page_size constant int := 20;
+  last_page constant int := 5000;
+  page int := least(greatest(coalesce(requested_page, 1), 1), last_page);
+begin
+  if not public.imprelio_platform_access() then
+    raise exception 'Accesso riservato alla supervisione.' using errcode = '42501';
+  end if;
+
+  return (
+    with reports as materialized (
+      select report.id, report.kind, report.title, report.description, report.created_at,
+        company.name as organization_name, account.email as reporter_email
+      from (
+        select fr.id, fr.kind, fr.title, fr.description, fr.created_at, fr.organization_id, fr.reporter_id
+        from imprelio_private.feedback_reports as fr
+        order by fr.created_at desc, fr.id desc
+        limit page_size + 1 offset (page - 1) * page_size
+      ) as report
+      left join public.organizations as company on report.organization_id = company.id
+      left join auth.users as account on report.reporter_id = account.id
+    )
+    select jsonb_build_object(
+      'items', coalesce((
+        select jsonb_agg(to_jsonb(item) order by item.created_at desc, item.id desc)
+        from (select * from reports order by created_at desc, id desc limit page_size) as item
+      ), '[]'::jsonb),
+      'has_more', page < last_page and (select count(*) > page_size from reports)
+    )
+  );
+end;
+$$;
+revoke all on function public.imprelio_feedback_inbox(int) from public, anon, authenticated;
+grant execute on function public.imprelio_feedback_inbox(int) to authenticated;
+$imprelio_m202611180073$;
+  end if;
+
+  if partenza < '202611180074' then
+    raise notice 'Applico %', '202611180074_email_segnalazioni.sql';
+    execute $imprelio_m202611180074$
+alter table imprelio_private.feedback_reports
+  add column email_next_attempt_at timestamptz,
+  add column email_attempts integer not null default 0 check (email_attempts >= 0),
+  add column email_sent_at timestamptz,
+  add column email_lease_until timestamptz;
+
+-- La coda parte dalle nuove segnalazioni e lascia fuori quelle già registrate.
+alter table imprelio_private.feedback_reports alter column email_next_attempt_at set default clock_timestamp();
+create index feedback_email_due on imprelio_private.feedback_reports (email_next_attempt_at, created_at, id)
+  where email_sent_at is null and email_next_attempt_at is not null;
+
+create function public.imprelio_claim_feedback_email(report_id uuid default null)
+returns jsonb language sql security definer set search_path = '' as $$
+  with due as (
+    select report.id, report.email_next_attempt_at as due_at
+    from imprelio_private.feedback_reports as report
+    where ($1 is null or report.id = $1) and report.email_sent_at is null
+      and report.email_next_attempt_at <= statement_timestamp()
+    order by report.email_next_attempt_at, report.created_at, report.id
+    limit 10
+    for update skip locked
+  ), claimed as (
+    update imprelio_private.feedback_reports as report
+    set email_next_attempt_at = statement_timestamp() + interval '10 minutes',
+      email_lease_until = statement_timestamp() + interval '10 minutes',
+      email_attempts = report.email_attempts + 1
+    from due where report.id = due.id
+    returning report.id, report.kind, report.title, report.description, report.created_at,
+      report.email_attempts as attempt, due.due_at
+  )
+  select coalesce(jsonb_agg(to_jsonb(claimed) - 'due_at' order by claimed.due_at, claimed.created_at, claimed.id), '[]'::jsonb)
+  from claimed;
+$$;
+
+create function public.imprelio_finish_feedback_email(report_id uuid, attempt int, delivered boolean)
+returns boolean language sql security definer set search_path = '' as $$
+  with finished as (
+    update imprelio_private.feedback_reports as report
+    set email_sent_at = case when delivered then statement_timestamp() end,
+      email_next_attempt_at = case when not delivered then statement_timestamp() +
+        interval '1 minute' * least(60, power(2, least(attempt - 1, 6))) end,
+      email_lease_until = null
+    where report.id = report_id and report.email_attempts = attempt and delivered is not null
+      and report.email_sent_at is null and report.email_lease_until > statement_timestamp()
+    returning report.id
+  )
+  select exists (select from finished);
+$$;
+
+revoke all on function public.imprelio_claim_feedback_email(uuid), public.imprelio_finish_feedback_email(uuid, int, boolean)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_claim_feedback_email(uuid), public.imprelio_finish_feedback_email(uuid, int, boolean) to service_role;
+$imprelio_m202611180074$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180071' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180071. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180074' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180074. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -10260,6 +10546,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
+  ('tabella', 'imprelio_private.feedback_reports', ''),
   ('tabella', 'imprelio_private.person_hourly_costs', ''),
   ('tabella', 'imprelio_private.platform_admins', ''),
   ('tabella', 'imprelio_private.regional_catalog_entries', ''),
@@ -10470,7 +10757,10 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180068', '202611180068_blocchi_disponibilita_operativa.sql', 1110, 'd66d5df84a292aa1e0c23b1a917b1679'),
   ('202611180069', '202611180069_occupazioni_e_assenze_parziali.sql', 1133, '6820663548e229302ce1477d2285f3ea'),
   ('202611180070', '202611180070_presenze_fasce_effettive.sql', 1133, 'ce6eaf0053e5c024224f63e0015c82a0'),
-  ('202611180071', '202611180071_dettaglio_fasce_presenze.sql', 1134, 'f2e74bcc6a244010e5d6c926245544ab')
+  ('202611180071', '202611180071_dettaglio_fasce_presenze.sql', 1134, 'f2e74bcc6a244010e5d6c926245544ab'),
+  ('202611180072', '202611180072_recapiti_azienda.sql', 1145, '7a6ac77f7697b65a756ad553d9e5797f'),
+  ('202611180073', '202611180073_segnalazioni.sql', 1168, 'c037197661da9a75cb6aa9b7e0021809'),
+  ('202611180074', '202611180074_email_segnalazioni.sql', 1176, 'a5ba1dbea81ff3dd4724adac5c390e11')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -10478,6 +10768,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180071' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180071' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180074' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180074' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

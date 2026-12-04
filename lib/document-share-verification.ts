@@ -4,6 +4,7 @@ import { createHash, createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { documentShareToken } from './document-share';
+import { sendResendEmail } from './resend';
 
 export const shareRecipientSessionSeconds = 60 * 60;
 const recipient = z.object({ recipient_email: z.email().max(254) });
@@ -69,17 +70,12 @@ export async function issueShareRecipientCode(token: string) {
   const email = await recipientFor('issue', token, code, settings);
   if (!email) return;
 
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8_000),
-    headers: { Authorization: `Bearer ${settings.resendKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      from: `Imprelio <${settings.sender}>`, to: [email],
-      subject: 'Codice di verifica Imprelio',
-      text: `Il codice per aprire il documento condiviso è ${code}.\n\nÈ valido fino a 10 minuti. Se non hai richiesto il codice, puoi ignorare questo messaggio.`,
-    }),
+  const sent = await sendResendEmail(settings.resendKey, {
+    from: `Imprelio <${settings.sender}>`, to: [email],
+    subject: 'Codice di verifica Imprelio',
+    text: `Il codice per aprire il documento condiviso è ${code}.\n\nÈ valido fino a 10 minuti. Se non hai richiesto il codice, puoi ignorare questo messaggio.`,
   });
-  await response.body?.cancel().catch(() => {});
-  if (!response.ok) throw new Error('Invio del codice non disponibile.');
+  if (!sent) throw new Error('Invio del codice non disponibile.');
 }
 
 export async function confirmShareRecipientCode(token: string, code: string) {

@@ -7,7 +7,7 @@ import { attendanceKindLabels, type AttendanceKind } from './attendance';
 import type { database } from './backend';
 import { buildBusinessReport, parseReportFilters } from './business-reports';
 import { readBusinessReportData } from './business-reports-backend';
-import { emptyCompanySettings } from './company-settings';
+import { companySettingsColumns, companySettingsLegacyColumns, emptyCompanySettings } from './company-settings';
 import { documentExtractionSchema } from './document-intake';
 import { kindLabels, romeDate, type Identity, type JobKind } from './domain';
 import { quoteLineSchema } from './estimate-pricing';
@@ -385,10 +385,12 @@ const projections: Projection[] = [
   }, row => titled(row, row.id, row.description)),
   view('trash', 'cestino', 'Elementi eliminati', trash),
   view('company_settings', 'impostazioni', 'Anagrafica aziendale', async ({ db, org, identity }) => {
-    const { data, error } = await db.from('company_settings').select('legal_name,vat_number,tax_code,address,email,pec,phone,sdi_code,updated_at')
-      .eq('organization_id', org).maybeSingle();
-    if (error) throw error;
-    return finiteRows([titled(data ?? emptyCompanySettings(identity.org.name), org, identity.org.name)]);
+    const read = (columns: string) => db.from('company_settings').select(columns).eq('organization_id', org)
+      .maybeSingle().overrideTypes<RawRow, { merge: false }>();
+    let result = await read(companySettingsColumns);
+    if (result.error && ['42703', 'PGRST204'].includes(result.error.code)) result = await read(companySettingsLegacyColumns);
+    if (result.error) throw result.error;
+    return finiteRows([titled(result.data ?? emptyCompanySettings(identity.org.name), org, identity.org.name)]);
   }, 'admin'),
   view('organization_branding', 'impostazioni', 'Aspetto aziendale', async ({ org, identity }) => {
     const branding = identity.org.branding;

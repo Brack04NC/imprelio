@@ -18,6 +18,8 @@ const fieldLabels = {
   time: 'Orario', workplace: 'Luogo di lavoro', city: 'Comune', address: 'Indirizzo', number: 'Numero', region_code: 'Regione',
   name: 'Nome', legal_name: 'Ragione sociale', description: 'Descrizione', contact_name: 'Referente', email: 'Email',
   field: 'Campo', fields: 'Dati della scheda', lines: 'Righe', periods: 'Periodi', notes: 'Note', detail: 'Dettagli',
+  website: 'Sito web', additional_phones: 'Altri numeri di telefono', operational_address: 'Sede operativa',
+  legal_representative: 'Legale rappresentante', rea_number: 'Numero REA',
   phone: 'Telefono', manager: 'Responsabile', zone: 'Zona', location: 'Posizione', code: 'Codice',
   title: 'Titolo', source_name: 'Nome di origine', file_name: 'Nome del file', size_bytes: 'Dimensione originale',
   plate: 'Targa', serial_number: 'Matricola', qualification: 'Qualifica', direction: 'Direzione',

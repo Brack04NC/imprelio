@@ -1,8 +1,7 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { session } from '@/lib/backend';
-import { companySettingsConflictMessage, companySettingsSaveSchema, emptyCompanySettings } from '@/lib/company-settings';
+import { companySettingsColumns, companySettingsConflictMessage, companySettingsSaveSchema, emptyCompanySettings } from '@/lib/company-settings';
 
-const columns = 'legal_name,vat_number,tax_code,address,email,pec,phone,sdi_code,updated_at';
 function json(value: unknown, status = 200) {
   return NextResponse.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
@@ -21,14 +20,16 @@ async function handle(request: NextRequest, save: boolean) {
         org, payload: parsed.data.profile, expected_updated_at: parsed.data.expected_updated_at,
       });
     } else {
-      result = await db.from('company_settings').select(columns).eq('organization_id', org).maybeSingle();
+      result = await db.from('company_settings').select(companySettingsColumns).eq('organization_id', org).maybeSingle();
     }
     if (!result.error) return json({ profile: result.data ?? emptyCompanySettings(identity.org.name) });
     const { code } = result.error;
     if (code === 'PT409') return json({ error: companySettingsConflictMessage }, 409);
     if (code === '42501') return json({ error: 'Accesso riservato agli amministratori dell’azienda.' }, 403);
     if (code === '22023' || code === '23514') return json({ error: 'Controlla i dati aziendali inseriti.' }, 400);
-    if (['42P01', '42883', 'PGRST202', 'PGRST205'].includes(code)) return json({ error: 'Applica la migrazione 027 in Supabase per attivare i dati aziendali.' }, 503);
+    if (['42703', 'PGRST204', '42P01', '42883', 'PGRST202', 'PGRST205'].includes(code)) {
+      return json({ error: 'Aggiorna lo schema di Supabase alla versione 072 per usare la scheda aziendale.' }, 503);
+    }
     return json({ error: 'Dati aziendali temporaneamente non disponibili.' }, 500);
   } catch {
     return json({ error: 'Impossibile accedere ai dati aziendali. Riprova.' }, 500);

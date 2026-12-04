@@ -1,12 +1,49 @@
 .body {
   padding: 0 19px 18px;
 }
-.fields {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  align-items: start;
+.fields, .group {
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
+}
+.group + .group {
+  margin-top: 24px;
+}
+.group legend {
+  margin-bottom: 12px;
+  padding: 0;
+  font-weight: min(900, calc(700 + var(--reading-weight-increase, 0)));
+}
+.grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+  align-items: start;
+}
+.additionalPhones {
+  margin-top: 12px;
+}
+.formField, .phoneRow {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.phoneRow {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+.phoneRow label, .phoneRow .fieldError {
+  grid-column: 1 / -1;
+}
+.phoneActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .84rem;
+}
+.additionalPhones > .grid + .phoneActions {
+  margin-top: 12px;
 }
 .fieldError {
   color: #8b2a24;
@@ -14,6 +51,9 @@
 }
 .fields input[aria-invalid="true"] {
   border-color: #a73c32;
+}
+.loadError {
+  flex-wrap: wrap;
 }
 .actions {
   display: flex;
@@ -24,5 +64,6 @@
 }
 @media (max-width: 600px) {
   .body { padding: 0 15px 15px; }
+  .loadError button { white-space: normal; }
   .actions > button { flex: 1 1 auto; }
 }

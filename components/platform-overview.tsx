@@ -75,6 +75,9 @@ export function PlatformOverview({ directory, accounts, company, query, page, vi
   const focusRow = isCompanies && company ? 'azienda-' + company.id : listHeading;
   const icon = isCompanies ? <Building2 size={19} aria-hidden="true"/> : <Users size={19} aria-hidden="true"/>;
   const backLabel = isCompanies ? 'Torna all’elenco aziende' : view === 'demo' ? 'Torna agli account demo' : 'Torna agli account attivi';
+  const feedbackParams = new URLSearchParams({ sezione: 'segnalazioni' });
+  if (workspaceId) feedbackParams.set('azienda', workspaceId);
+  const feedbackHref = `/impostazioni?${feedbackParams}#feedback-inbox-heading`;
   return <>
     <header className="page-header">
       <div><h1>Aziende e utenti</h1><p>Consulta gli accessi e i dati registrati dalle aziende di Imprelio.</p></div>
@@ -91,6 +94,7 @@ export function PlatformOverview({ directory, accounts, company, query, page, vi
           aria-current={option === view ? 'page' : undefined} prefetch={false} href={directoryHref(option, query, 1, workspaceId)}>
           {directoryViews[option]}
         </Link>)}
+        <Link prefetch={false} href={feedbackHref}>Segnalazioni</Link>
       </nav>
       {!accountsAvailable && <p className={styles.schemaNotice}>Gli elenchi degli account attivi e demo richiedono la migrazione Supabase 055.</p>}
       {result && <section className={`panel ${styles.directory}`} aria-labelledby={listHeading}>

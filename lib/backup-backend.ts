@@ -2,6 +2,7 @@ import 'server-only';
 
 import type { database } from './backend';
 import { backupOriginalSchema, type BackupSnapshot } from './backup';
+import { companySettingsColumns, companySettingsLegacyColumns } from './company-settings';
 import { scaffoldRecordColumns } from './site-scaffolds';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -36,7 +37,8 @@ const tables: Table[] = [
   { name: 'estimate_pdf_files', columns: 'id,site_id,file_name,size_bytes,created_at,uploaded_at,document_extraction',
     legacy: 'id,site_id,file_name,size_bytes,created_at,uploaded_at', finalized: true },
   { name: 'document_imports', columns: 'id,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction', finalized: true },
-  { name: 'company_settings', columns: 'organization_id,legal_name,vat_number,tax_code,address,email,pec,phone,sdi_code,updated_at', order: 'organization_id' },
+  { name: 'company_settings', columns: 'organization_id,' + companySettingsColumns,
+    legacy: 'organization_id,' + companySettingsLegacyColumns, order: 'organization_id' },
   { name: 'organization_branding', columns: 'organization_id,sidebar_name,sidebar_logo,updated_at', order: 'organization_id' },
 ];
 const regionalTables = ['regional_catalog_sources', 'regional_catalogs', 'regional_catalog_entries', 'regional_pricing_beta'];

@@ -2,23 +2,64 @@ import { z } from 'zod';
 import type { Organization } from './domain.ts';
 
 const email = z.string().trim().toLowerCase().max(254).pipe(z.union([z.literal(''), z.email()]));
-export const companySettingsSchema = z.strictObject({
+const phone = z.string().trim().max(50).regex(/^(?:(?=.*[0-9])[+0-9() ./-]+)?$/);
+export const maxAdditionalCompanyPhones = 12;
+const website = z.string().trim().max(500).transform((value, ctx) => {
+  if (!value) return '';
+  try {
+    if (/[\s\\\p{Cc}]/u.test(value)) throw new Error();
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password
+      || !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+\.?$/i.test(url.hostname) || url.href.length > 500) throw new Error();
+    return url.href;
+  } catch {
+    ctx.addIssue({ code: 'custom', message: 'Inserisci un sito web valido.' });
+    return z.NEVER;
+  }
+});
+const contactDetails = {
+  additional_phones: z.array(phone.refine(Boolean)).max(maxAdditionalCompanyPhones),
+  website,
+  operational_address: z.string().trim().max(250),
+  legal_representative: z.string().trim().max(140),
+  rea_number: z.string().trim().toUpperCase().max(40).regex(/^[A-Z0-9 ./-]*$/),
+};
+
+const companySettingsBaseSchema = z.strictObject({
   legal_name: z.string().trim().min(1).max(140),
   vat_number: z.string().trim().transform(value => value.replace(/^IT(?=[0-9]{11}$)/i, '')).pipe(z.string().regex(/^(?:[0-9]{11})?$/)),
   tax_code: z.string().trim().toUpperCase().pipe(z.string().regex(/^(?:[0-9]{11}|[A-Z0-9]{16})?$/)),
   address: z.string().trim().max(250),
   email, pec: email,
-  phone: z.string().trim().max(50).regex(/^(?:(?=.*[0-9])[+0-9() ./-]+)?$/),
+  phone,
   sdi_code: z.string().trim().toUpperCase().pipe(z.string().regex(/^(?:[A-Z0-9]{6,7})?$/)),
 });
+export const companySettingsSchema = companySettingsBaseSchema.extend({
+  additional_phones: contactDetails.additional_phones.default([]),
+  website: contactDetails.website.default(''),
+  operational_address: contactDetails.operational_address.default(''),
+  legal_representative: contactDetails.legal_representative.default(''),
+  rea_number: contactDetails.rea_number.default(''),
+});
+const companySettingsUpdateSchema = companySettingsBaseSchema.extend({
+  additional_phones: contactDetails.additional_phones.optional(),
+  website: contactDetails.website.optional(),
+  operational_address: contactDetails.operational_address.optional(),
+  legal_representative: contactDetails.legal_representative.optional(),
+  rea_number: contactDetails.rea_number.optional(),
+});
+export const companySettingsLegacyColumns = 'legal_name,vat_number,tax_code,address,email,pec,phone,sdi_code,updated_at';
+export const companySettingsColumns = `${companySettingsLegacyColumns},additional_phones,website,operational_address,legal_representative,rea_number` as const;
+
 const revision = z.iso.datetime({ offset: true }).nullable();
 export const companySettingsRecordSchema = companySettingsSchema.extend({ updated_at: revision });
-export const companySettingsSaveSchema = z.strictObject({ profile: companySettingsSchema, expected_updated_at: revision });
+export const companySettingsSaveSchema = z.strictObject({ profile: companySettingsUpdateSchema, expected_updated_at: revision });
 export type CompanySettingsInput = z.infer<typeof companySettingsSchema>;
 export type CompanySettingsRecord = z.infer<typeof companySettingsRecordSchema>;
 
 export function emptyCompanySettings(name: string): CompanySettingsRecord {
-  return { legal_name: name, vat_number: '', tax_code: '', address: '', email: '', pec: '', phone: '', sdi_code: '', updated_at: null };
+  return { legal_name: name, vat_number: '', tax_code: '', address: '', email: '', pec: '', phone: '', sdi_code: '',
+    additional_phones: [], website: '', operational_address: '', legal_representative: '', rea_number: '', updated_at: null };
 }
 
 type Company = Pick<Organization, 'id' | 'name'>;

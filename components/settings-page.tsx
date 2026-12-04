@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, LayoutGrid, Palette, Plus, Smartphone, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, Info, LayoutGrid, MessageSquarePlus, Palette, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
@@ -13,6 +13,7 @@ import { CompanySettings } from './company-settings';
 import { OrganizationBrandingSettings } from './organization-branding-settings';
 import { RegionalCatalogSettings } from './regional-catalog-settings';
 import { BackupSettings } from './backup-settings';
+import { FeedbackSettings } from './feedback-settings';
 import { orgLink } from './shell';
 import { appearancePreviewStyle, useWorkspacePreferences } from './workspace-preferences';
 import { PwaInstall } from './pwa-install';
@@ -27,10 +28,12 @@ const sections = [
   { id: 'azienda', label: 'Azienda', icon: Building2, admin: true },
   { id: 'prezzari', label: 'Prezzari regionali', icon: Calculator, admin: true },
   { id: 'backup', label: 'Backup', icon: HardDriveDownload, admin: true },
+  { id: 'segnalazioni', label: 'Segnalazioni', icon: MessageSquarePlus },
+  { id: 'crediti', label: 'Crediti', icon: Info },
 ] as const;
 export type SettingsSection = typeof sections[number]['id'];
 
-export function SettingsPage({ identity, selected }: { identity: Identity; selected: SettingsSection }) {
+export function SettingsPage({ identity, selected, canReadFeedback }: { identity: Identity; selected: SettingsSection; canReadFeedback: boolean }) {
   return <div className={styles.workspace} data-performance-ready={selected === 'aspetto' ? 'impostazioni' : undefined}>
     <header className="page-header"><div><h1>Impostazioni</h1><p>{identity.org.name}</p></div></header>
     <nav className={styles.sections} aria-label="Sezioni impostazioni">
@@ -50,9 +53,14 @@ export function SettingsPage({ identity, selected }: { identity: Identity; selec
         <PwaPushSettings key={'push:' + identity.email + ':' + identity.org.id} identity={identity}/>
       </>}
     </>}
-    {selected === 'azienda' && <><OrganizationBrandingSettings identity={identity}/><CompanySettings identity={identity}/></>}
+    {selected === 'azienda' && <><CompanySettings identity={identity}/><OrganizationBrandingSettings identity={identity}/></>}
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}
     {selected === 'backup' && <WorkspaceBackup identity={identity}/>}
+    {selected === 'segnalazioni' && <FeedbackSettings identity={identity} canReadInbox={canReadFeedback}/>}
+    {selected === 'crediti' && <section className={styles.panel} aria-labelledby="credits-title">
+      <header className={styles.panelHead}><h2 id="credits-title">Crediti</h2></header>
+      <div className={styles.editor}><p>Imprelio è progettato e sviluppato da <strong>DoubleN</strong>.</p></div>
+    </section>}
   </div>;
 }
 

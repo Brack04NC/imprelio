@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 import {
-  companySettingsSchema, companySettingsRecordSchema, companySettingsConflictMessage,
+  companySettingsSchema, companySettingsRecordSchema, companySettingsConflictMessage, companySettingsDemoKey,
+  companySettingsSaveSchema,
   readDemoCompanySettings, saveDemoCompanySettings,
 } from '../lib/company-settings.ts';
 
@@ -12,6 +13,7 @@ const profile = {
   address: 'Via di prova 1, Roma', email: 'ufficio@example.it', pec: 'impresa@pec.example.it',
   phone: '+39 06 1234567', sdi_code: 'AB12CDE',
 };
+const emptyContacts = { additional_phones: [], website: '', operational_address: '', legal_representative: '', rea_number: '' };
 
 test('Il profilo aziendale è riservato agli amministratori del tenant e protegge le modifiche concorrenti', async t => {
   const db = await openReferenceSchema('202611180027');
@@ -36,7 +38,7 @@ test('Il profilo aziendale è riservato agli amministratori del tenant e protegg
   await assert.rejects(save(profile), { code: '42501' });
   await signIn(admin);
   const first = await save(profile);
-  assert.deepEqual(companySettingsRecordSchema.parse(first), { ...profile, updated_at: first.updated_at });
+  assert.deepEqual(companySettingsRecordSchema.parse(first), { ...profile, ...emptyContacts, updated_at: first.updated_at });
   assert.deepEqual(await save(profile), first);
   assert.deepEqual(await visible(), [org]);
   await assert.rejects(save(profile, null, otherOrg), { code: '42501' });
@@ -75,13 +77,34 @@ test('In demo la scheda è separata per azienda e i dati fiscali sono normalizza
     else delete globalThis.localStorage;
   });
   const org = { id: randomUUID(), name: 'Demo' }, other = { id: randomUUID(), name: 'Altra demo' };
-  assert.deepEqual(companySettingsSchema.parse({ ...profile, vat_number: 'IT01234567890', email: 'Ufficio@example.it', sdi_code: 'ab12cde' }), profile);
+  assert.deepEqual(companySettingsSchema.parse({ ...profile, vat_number: 'IT01234567890', email: 'Ufficio@example.it', sdi_code: 'ab12cde' }),
+    { ...profile, ...emptyContacts });
   assert.equal(companySettingsSchema.safeParse({ ...profile, tax_code: '3' }).success, false);
   assert.equal(readDemoCompanySettings(org).legal_name, org.name);
-  const first = saveDemoCompanySettings(org, profile, null);
+  const legacyRevision = '2026-11-18T12:00:00.000Z';
+  values.set(companySettingsDemoKey(org.id), JSON.stringify({ ...profile, updated_at: legacyRevision }));
+  assert.deepEqual(readDemoCompanySettings(org), { ...profile, ...emptyContacts, updated_at: legacyRevision });
+  const withContacts = companySettingsSchema.parse({ ...profile, additional_phones: ['+39 085 1234567', '333 1234567'], website: 'www.example.it' });
+  const first = saveDemoCompanySettings(org, withContacts, legacyRevision);
   assert.deepEqual(readDemoCompanySettings(org), first);
   assert.equal(readDemoCompanySettings(other).updated_at, null);
-  assert.deepEqual(saveDemoCompanySettings(org, profile, null), first);
-  assert.throws(() => saveDemoCompanySettings(org, { ...profile, phone: '' }, null), { message: companySettingsConflictMessage });
-  assert.equal(saveDemoCompanySettings(org, { ...profile, phone: '' }, first.updated_at).phone, '');
+  assert.deepEqual(saveDemoCompanySettings(org, withContacts, null), first);
+  assert.throws(() => saveDemoCompanySettings(org, { ...withContacts, phone: '' }, null), { message: companySettingsConflictMessage });
+  assert.equal(saveDemoCompanySettings(org, { ...withContacts, phone: '' }, first.updated_at).phone, '');
+});
+
+test('I nuovi recapiti sono convalidati senza sovrascrivere valori omessi da un client precedente', () => {
+  assert.deepEqual(companySettingsSaveSchema.parse({ profile, expected_updated_at: null }).profile, profile);
+  const input = { ...profile, website: 'www.example.it/contatti?ref=https://example.org',
+    additional_phones: [' +39 (085) 1234567 ', '333/1234567'], rea_number: ' pe-123456 ' };
+  const parsed = companySettingsSchema.parse(input);
+  assert.equal(parsed.website, 'https://www.example.it/contatti?ref=https://example.org');
+  assert.deepEqual(parsed.additional_phones, ['+39 (085) 1234567', '333/1234567']);
+  assert.equal(parsed.rea_number, 'PE-123456');
+  for (const website of ['javascript:alert(1)', 'https://utente:password@example.it', 'https://.', 'example.it/una pagina', 'example.it\\contatti']) {
+    assert.equal(companySettingsSchema.safeParse({ ...profile, website }).success, false);
+  }
+  for (const additional_phones of [[''], ['(+)'], ['non è un telefono'], Array(13).fill('3331234567')]) {
+    assert.equal(companySettingsSchema.safeParse({ ...profile, additional_phones }).success, false);
+  }
 });

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { createECDH, createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createECDH, createHash, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import webPush from 'web-push';
 import { z } from 'zod';
@@ -28,13 +28,7 @@ export function pwaPushCredentials() {
   return { url, serviceKey, vapidDetails: { publicKey, privateKey, subject } };
 }
 
-export function isAuthorizedPwaDispatch(authorization: string | null) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || secret.length < 32 || !authorization) return false;
-  const supplied = Buffer.from(authorization);
-  const expected = Buffer.from('Bearer ' + secret);
-  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
-}
+export { isAuthorizedCron as isAuthorizedPwaDispatch } from './cron-auth';
 
 const subscriptionsSchema = z.array(z.object({
   id: z.uuid(),
