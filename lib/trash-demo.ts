@@ -4,7 +4,7 @@ import { getDemoIntakeDocument } from './document-intake-demo.ts';
 import { getDemoEstimatePdf } from './estimate-pdf-archive-client.ts';
 import { estimatePricingKey, localPrices } from './estimate-pricing-demo.ts';
 import type { QuoteSummary } from './estimate-pricing.ts';
-import { getWarehouseAvailability } from './operation-resources.ts';
+import { worsensDatedStock } from './operation-resources.ts';
 import { demoOperationsBacking, localOperations, operationsKey } from './operations-demo.ts';
 import { demoTrashKey, isDemoTombstoned, readDemoTombstones, writeDemoTombstones } from './trash-storage.ts';
 import type { TrashAction, TrashEntry, TrashKind } from './trash.ts';
@@ -100,9 +100,8 @@ function operationLabel(today: string, id: string, action: TrashAction['action']
     if (restore && !warehouse.some(row => row.id === record.fields.article_id && row.kind === 'article' && !row.archived)) {
       throw new Error('Ripristina prima l’articolo collegato.');
     }
-    const next = restore ? [...warehouse.filter(row => row.id !== id), record] : warehouse.filter(row => row.id !== id);
-    if ([...getWarehouseAvailability(next).values()].some(balance => balance < 0n)) {
-      throw new Error('La modifica porterebbe la giacenza sotto zero.');
+    if (worsensDatedStock(warehouse, restore ? undefined : record, restore ? record : undefined)) {
+      throw new Error('La modifica porterebbe la giacenza sotto zero alla data del movimento.');
     }
   }
   return record.title;

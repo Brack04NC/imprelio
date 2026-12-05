@@ -13,6 +13,7 @@ export type Field = {
   decimals?: number;
   min?: number;
   max?: number;
+  maxLength?: number;
   placeholder?: string;
   options?: Option[];
   when?: { key: string; value: string };

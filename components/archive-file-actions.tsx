@@ -163,7 +163,7 @@ function CopyPublicDialog({ fileName, url, onClose }: { fileName: string; url: s
   return <Drawer title="Copia il link pubblico" onClose={onClose}><div className={`drawer-fields ${styles.shareBody}`}>
     <p className={styles.filename}>{fileName}</p><p>Il browser richiede la copia manuale. Copia il testo selezionato dal campo.</p>
     <label className={styles.manual}>Link pubblico al documento<input type="url" value={url} ref={input} readOnly spellCheck={false} onFocus={event => event.currentTarget.select()}/></label>
-    <p>Chiunque abbia il link può aprire il file. Puoi revocarlo in Condivisione avanzata.</p>
+    <p>Chiunque abbia il link può aprire il file. Puoi revocarlo da Condivisione avanzata. Anche spostare il file o il cantiere nel Cestino revoca il link.</p>
     <p role="status">{feedback}</p>
     </div><footer className="drawer-footer"><button className="button secondary" type="button" onClick={onClose}>Chiudi</button>
       <button className="button primary" type="button" onClick={() => { void retryCopy(); }}><Copy size={16} aria-hidden="true"/> Copia link</button></footer>

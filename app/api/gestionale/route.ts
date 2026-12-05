@@ -33,7 +33,8 @@ export async function POST(request: NextRequest) {
     const parsed = actionSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return NextResponse.json({ error: 'Controlla i dati inseriti.' }, { status: 400 });
     const { action } = parsed.data;
-    if ((action === 'invite' || action === 'member' || action === 'memberProfile' || action === 'memberRole') && identity.org.role !== 'admin') {
+    if ((action === 'invite' || action === 'cancelInvitation' || action === 'member' || action === 'memberProfile' ||
+      action === 'memberRole') && identity.org.role !== 'admin') {
       return NextResponse.json({ error: 'Accesso riservato.' }, { status: 403 });
     }
     if ((action === 'site' && !canManageSites(identity.org.role)) ||

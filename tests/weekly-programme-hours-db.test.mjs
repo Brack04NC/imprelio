@@ -4,7 +4,8 @@ import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Il programma modifica le fasce e condivide con il magazzino prenotazioni e attribuzione', async t => {
-  const db = await openReferenceSchema();
+  // These legacy writer contracts were exposed through 074. New clients use v6.
+  const db = await openReferenceSchema('202611180074');
   t.after(() => db.close());
   const [org, otherOrg, actor, colleague, stranger, client, site, secondSite, worker, crew, article, vehicle, spare, maintained] =
     Array.from({ length: 14 }, randomUUID);

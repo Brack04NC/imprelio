@@ -86,9 +86,13 @@ In **Archivio documenti** e **Archivio computi PDF**, **Condividi** crea e copia
 
 Per inviare i codici email configura `RESEND_API_KEY`, `IMPRELIO_SHARE_FROM_EMAIL` con un mittente verificato in Resend e `IMPRELIO_SHARE_VERIFICATION_SECRET` con un segreto casuale di almeno 32 byte. Puoi generare quest’ultimo con `openssl rand -hex 32`. Usa variabili lato server su Vercel.
 
-Da **Impostazioni → Segnalazioni** gli utenti inviano bug e suggerimenti. Imprelio registra i nuovi invii e li inoltra a `supporto@doublen.it` tramite Resend. Dopo la [migrazione 074](supabase/migrations/202611180074_email_segnalazioni.sql), configura su Vercel `RESEND_API_KEY` e un mittente verificato in `IMPRELIO_FEEDBACK_FROM_EMAIL`. Se quest’ultimo è vuoto, l’app usa `IMPRELIO_SHARE_FROM_EMAIL`. Imprelio usa `SUPABASE_SECRET_KEY` per la coda e `CRON_SECRET` per il recupero giornaliero degli invii in attesa. Gli amministratori della piattaforma consultano le segnalazioni dal gestionale.
+Da **Impostazioni → Segnalazioni** gli utenti inviano bug e suggerimenti. Imprelio registra gli invii e avvisa `supporto@doublen.it` tramite Resend. Con la [migrazione 079](supabase/migrations/202611180079_privacy_segnalazioni.sql), l’email delle nuove segnalazioni contiene categoria e riferimento. Titolo e descrizione restano consultabili dagli amministratori della piattaforma nel gestionale. I tentativi già iniziati conservano il formato originale per permettere al provider di riconoscere i reinvii.
+
+Su Vercel configura `RESEND_API_KEY` e un mittente verificato in `IMPRELIO_FEEDBACK_FROM_EMAIL`. Se quest’ultimo è vuoto, l’app usa `IMPRELIO_SHARE_FROM_EMAIL`. La coda usa `SUPABASE_SECRET_KEY`. Dopo aver configurato in Vault dominio e `CRON_SECRET` come per i promemoria, esegui [Attiva recupero segnalazioni](supabase/attiva-recupero-segnalazioni.sql) per ritentare ogni cinque minuti. Il cron giornaliero Vercel resta disponibile come recupero aggiuntivo. Verifica nel collaudo la consegna nella casella di supporto e che tentativi ripetuti producano una sola email. Definisci con il supporto i tempi di conservazione dei ticket e delle email nella casella condivisa.
 
 **Statistiche** riepiloga l’operatività e gli importi delle fatture per periodo e cantiere. **Bilanci e conti** comprende il bilancio gestionale dalle fatture e il registro dei conti, abilitato dalla migrazione 007. Per ottenere un estratto conto, inserisci il saldo iniziale del conto e registra le entrate e le uscite. Il riepilogo, il resoconto fatture e l’estratto conto si possono scaricare in CSV.
+
+Dalla migrazione 075, archiviare una fattura da saldare o saldata la mantiene nei resoconti. Per escludere una scheda registrata per errore, imposta **Annullata nel gestionale** e indica il motivo. Imprelio registra il cambio in cronologia. Per uno storno fiscale usa la procedura del tuo sistema contabile.
 
 La campanella vicino all’account mostra il numero degli **avvisi urgenti attivi** dell’azienda. Le scadenze e gli interventi ancora aperti diventano urgenti il giorno previsto, secondo la data di Roma. Apri la campanella per vedere gli avvisi in evidenza e accedere al **Centro notifiche**. In **Cronologia** trovi gli avvisi rilevati all’apertura del pannello o del Centro e gli eventi già ricostruibili dalle schede. La [migrazione 015](supabase/migrations/202611180015_cronologia_notifiche.sql) salva la cronologia per utente e azienda. Le scadenze di assicurazione, bollo, revisione e tagliando compaiono tra gli avvisi a partire da 30 giorni prima della data indicata nella scheda del veicolo.
 
@@ -124,9 +128,11 @@ Gli amministratori possono aggiornare l’**Anagrafica aziendale** dopo aver app
 
 In **Impostazioni → Azienda → Logo e nome del menu laterale**, un amministratore può personalizzare il riquadro in fondo al menu per tutti i membri. Il logo accetta PNG, JPG e WebP fino a 2 MB. Per attivare il salvataggio su Supabase applica la [migrazione 031](supabase/migrations/202611180031_organization_branding.sql).
 
-**Backup** scarica uno ZIP con dati operativi, anagrafica, preferenze del browser, allegati disponibili e un manifesto. Conserva il file insieme agli altri backup aziendali. Il manifesto elenca le sorgenti e gli allegati eventualmente assenti.
+**Backup** scarica uno ZIP con dati operativi, anagrafica, preferenze del browser, allegati disponibili e un manifesto. Dalla [migrazione 075](supabase/migrations/202611180075_contabilita_archivio_backup.sql) l’export da Supabase include anche budget, costi orari e decisioni sulle proposte presenze. Il manifesto elenca le sorgenti e gli allegati eventualmente assenti.
 
-Da **Impostazioni → Backup → Verifica e ripristina backup**, l’amministratore può verificare il manifesto, i conteggi e l’integrità degli allegati direttamente nel browser. Con la [migrazione 062](supabase/migrations/202611180062_backup_ripristino.sql) può aggiungere clienti, cantieri e interventi assenti alla stessa azienda di origine. L’anteprima mostra duplicati e riferimenti mancanti prima della conferma. La verifica supporta ZIP Imprelio fino a 2 GB. Il ripristino di queste tre categorie supporta fino a 1.000 voci per categoria e 2 MB di dati per richiesta. Per gli altri archivi e gli allegati è disponibile l’anteprima.
+Da **Impostazioni → Backup → Verifica e ripristina backup**, l’amministratore può verificare il manifesto, i conteggi e l’integrità degli allegati direttamente nel browser. Può aggiungere clienti, cantieri e interventi assenti alla stessa azienda di origine. Dallo [schema 080](supabase/aggiorna-schema.sql), anteprima e conferma controllano duplicati, riferimenti e disponibilità. Un intervento ancora operativo che richiede risorse occupate o indisponibili resta escluso dal ripristino. La verifica supporta ZIP Imprelio fino a 2 GB. Il ripristino di queste tre categorie supporta fino a 1.000 voci per categoria e 2 MB di dati per richiesta. Per gli altri archivi e gli allegati è disponibile l’anteprima.
+
+Per una prova di ripristino completo, recupera il backup di Supabase in un ambiente isolato e abbinalo alla copia di Storage dello stesso periodo. Controlla schema e ruoli, confronta conteggi e hash degli originali e verifica ore, budget e margine di un mese campione. Registra la data dell’ultima copia utilizzabile e il tempo richiesto per il ripristino.
 
 ## App installabile, consultazione offline e notifiche push
 
@@ -146,11 +152,13 @@ Per il pilota, applica l’aggiornamento dello schema nell’ambiente di test e 
 Gli interventi **Programmati** con data e ora possono generare una push cinque minuti prima dell'inizio. Gli utenti devono attivare le notifiche sul dispositivo e selezionare **Interventi e agenda**. L'invio usa il fuso orario Europe/Rome per la data e l'ora del calendario. La ricezione dipende anche dalla connessione e dal servizio push del dispositivo.
 
 1. Applica l'aggiornamento dello schema e distribuisci la versione dell'app che espone l'indirizzo `/api/pwa/push/reminders`.
-2. Nel progetto Supabase, apri **Vault** e crea due segreti. Usa `imprelio_reminders_site_url` per il dominio di produzione, per esempio `https://app.imprelio.it`, e `imprelio_reminders_cron_secret` per il valore già presente in `CRON_SECRET` su Vercel.
-3. Esegui [attiva-promemoria-agenda.sql](supabase/attiva-promemoria-agenda.sql) dall'SQL Editor di Supabase. Lo script abilita le estensioni Cron e pg_net e registra il job `imprelio-promemoria-agenda` ogni minuto. Ripetere lo script dallo stesso ruolo aggiorna il job esistente.
-4. In **Cron → Jobs → imprelio-promemoria-agenda → History** verifica che il job parta ogni minuto. Nei log di Vercel, filtra per `/api/pwa/push/reminders` e controlla la risposta HTTP. Una risposta `401` richiede di verificare che Vercel e Vault abbiano lo stesso `CRON_SECRET`. Una risposta `503` indica un problema di configurazione o di invio.
+2. Nel progetto Supabase, esegui [verifica-promemoria-agenda.sql](supabase/verifica-promemoria-agenda.sql) per vedere quali prerequisiti mancano. In **Vault**, usa `imprelio_reminders_site_url` per il dominio di produzione, per esempio `https://app.imprelio.it`, e `imprelio_reminders_cron_secret` per il valore già presente in `CRON_SECRET` su Vercel.
+3. Esegui [attiva-promemoria-agenda.sql](supabase/attiva-promemoria-agenda.sql) dall’SQL Editor di Supabase. Lo script abilita le estensioni Cron e pg_net e registra il job `imprelio-promemoria-agenda` ogni minuto. Ripeti lo script con lo stesso ruolo SQL se devi aggiornare il job. Usa il dominio HTTPS diretto per raggiungere la versione pubblicata.
+4. Attendi due minuti e ripeti la verifica con lo stesso ruolo. Cerca `ACCODAMENTO_HTTP_OSSERVATO` per `imprelio-promemoria-agenda`. Se hai attivato anche il recupero delle segnalazioni, attendi fino a cinque minuti e controlla la sua riga. La query restituisce anche i tentativi falliti degli ultimi 15 minuti. Puoi consultare la cronologia in **Cron → Jobs**.
+5. Nei log di Vercel, filtra per `/api/pwa/push/reminders` e controlla che arrivi una risposta `200` al minuto. Una risposta `401` richiede di verificare che Vercel e Vault abbiano lo stesso `CRON_SECRET`. Una risposta `503` va verificata insieme al messaggio nei log del server. Durante un tentativo vengono registrati solo i conteggi di notifiche esaminate, inviate, scadute e fallite. Lo stato di Supabase indica l’accodamento HTTP, mentre il conteggio `sent` indica che il provider ha accettato l’invio.
+6. Dal profilo di prova, con **Interventi e agenda** attivo, crea un intervento programmato per almeno dieci minuti dopo. Chiudi la PWA e verifica il recapito vicino ai cinque minuti di anticipo, con una tolleranza fino a un minuto per il controllo periodico. Apri la notifica e verifica giorno e azienda in Agenda. Ripeti su Android e iPhone e annota eventuali ritardi separando l’accettazione del provider dalla ricezione sul dispositivo.
 
-Se usi uno scheduler esterno, fagli eseguire ogni minuto `GET /api/pwa/push/reminders` con l'header `Authorization: Bearer <CRON_SECRET>`.
+Se usi uno scheduler esterno al posto di Supabase Cron, fagli eseguire ogni minuto `GET /api/pwa/push/reminders` con l’header `Authorization: Bearer <CRON_SECRET>`. Mantieni un solo scheduler attivo per il promemoria. Per sospendere dal progetto Supabase il job documentato, usa `select cron.unschedule('imprelio-promemoria-agenda');` con il ruolo che lo ha attivato.
 
 I selettori per azienda, le misure del pilota e i risultati del collaudo sono nella [guida alle prestazioni](docs/prestazioni.md).
 
@@ -171,6 +179,14 @@ PGSSLMODE=require psql -X -W -h '<host Session pooler>' -p 5432 \
 ```
 
 Il confronto copre colonne, vincoli, indici, funzioni, trigger, permessi dei ruoli applicativi, policy e configurazione dei bucket. I bootstrap degli amministratori e l’importazione dei dati di prezzario restano operazioni separate. Dopo aver aggiunto una migrazione, rigenera entrambi i file SQL con `node scripts/rigenera-verifica-schema.mjs`.
+
+## Collaudo prima del rilascio
+
+In **GitHub → Settings → Rulesets**, proteggi `main` e rendi obbligatorio il controllo **Test e build** sulle pull request. Il workflow esegue `npm ci`, i test e la build. Verifica che il deployment di produzione selezioni il commit che ha superato i controlli.
+
+Prima di aggiornare la produzione, prova in staging il pacchetto SQL e controlla che [verifica-schema.sql](supabase/verifica-schema.sql) restituisca `OK`. Usa due aziende di prova e profili distinti per Contabilità, Magazzino e Personale. Verifica consuntivi con fatture archiviate, movimenti futuri, conflitti tra Magazzino e Calendario, rettifiche presenze e revoche dei link. Collauda un promemoria con PWA chiusa su iOS e Android e controlla la consegna di una segnalazione su una casella di prova.
+
+Conserva un backup verificato di database e Storage prima della migrazione. Esegui una prova di ripristino in un progetto separato e confronta dati contabili, ruoli e hash degli allegati. Per la versione precedente dell’app verifica la compatibilità con lo schema aggiornato prima di ripristinare il deployment. Il ripristino dal gestionale copre le categorie indicate nella schermata **Backup**.
 
 ## Verifica
 

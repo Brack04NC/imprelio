@@ -4,15 +4,15 @@ Le ottimizzazioni riguardano la lettura dei dati, la digitazione nei preventivi 
 
 ## Attivare il pilota
 
-1. In un progetto di collaudo Supabase eseguire `supabase/verifica-schema.sql`. Se l'esito è `AGGIORNAMENTO_DISPONIBILE`, applicare `supabase/aggiorna-schema.sql` e rieseguire la verifica. Per questa release la versione attesa è **202611180046**. L'esito `SCHEMA_DA_VERIFICARE` riporta le differenze da esaminare prima della migrazione.
-2. Nelle variabili server del progetto Vercel impostare `IMPRELIO_PERFORMANCE_ROLLOUT` sull'ambiente di collaudo. Sostituire `UUID_DEMO` con l'ID dell'azienda autenticata. Con `misure@UUID_DEMO` si misura il percorso esistente. Con `archivio@UUID_DEMO,misure@UUID_DEMO` si può confrontare l'archivio paginato. Ogni modifica alle variabili d'ambiente Vercel richiede un nuovo deployment.
+1. In un progetto di collaudo Supabase eseguire `supabase/verifica-schema.sql`. Se l'esito è `AGGIORNAMENTO_DISPONIBILE`, applicare `supabase/aggiorna-schema.sql` e rieseguire la verifica fino a `OK`. L'esito `SCHEMA_DA_VERIFICARE` riporta le differenze da esaminare prima della migrazione.
+2. Nelle variabili server del progetto Vercel impostare `IMPRELIO_PERFORMANCE_ROLLOUT` sull'ambiente di collaudo. Sostituire `UUID_DEMO` con l'ID dell'azienda autenticata. Con `misure@UUID_DEMO` si misura l'archivio paginato. Per confrontarlo con la lettura precedente, usare `!archivio@UUID_DEMO,misure@UUID_DEMO`. Ogni modifica alle variabili d'ambiente Vercel richiede un nuovo deployment.
 3. Aggiungere i moduli nell'ordine `computi`, `dashboard`, `magazzino`, `presenze`, `statistiche`, `pwa`. I selettori successivi sono `clienti`, `prezzari`, `pdf` e `backup`. `statistiche` copre anche Bilanci e conti. Per abilitare tutte le ottimizzazioni funzionali su una sola azienda si usa `*@UUID_DEMO`. La raccolta delle misure richiede il proprio selettore.
 4. Per i backup temporanei predisporre `SUPABASE_SECRET_KEY` lato server, una durata funzione Vercel compatibile con 300 secondi e il `CRON_SECRET` già usato per le notifiche. Il ritiro richiede l'accesso amministratore del titolare e scade dopo 15 minuti. Il cron rimuove i temporanei scaduti.
 5. Ripetere su una sola azienda reale dopo il collaudo demo. Per tornare per esempio al magazzino precedente, usare `*@UUID_PILOTA,!magazzino@UUID_PILOTA`. L'esclusione prevale sull'abilitazione generale. Dopo la migrazione 045 usare una build compatibile anche in caso di rollback. Le build precedenti non inviano la revisione delle schede operative e ricevono un errore modificando una scheda esistente.
 
 La migrazione 045 verifica la revisione delle schede operative durante il salvataggio. Dopo il rilascio, chi ha aperto una scheda nella vecchia versione deve conservare il testo in bozza e ricaricare l’app prima di riapplicare la modifica. La migrazione 046 vincola ogni pagina di un resoconto fatture alla stessa revisione del riepilogo. Se cambia, aggiornare il resoconto prima di ripetere CSV o stampa.
 
-Se la variabile manca, le ottimizzazioni funzionali sono attive in sviluppo e nella demo locale. In produzione con Supabase si attivano con i selettori. Le misure sono sempre esplicite.
+L'archivio paginato è attivo di norma anche in produzione. Su uno schema precedente alla migrazione 036 l'archivio usa la lettura di compatibilità quando Supabase segnala che manca la funzione di paginazione. Le altre ottimizzazioni funzionali sono attive in sviluppo e nella demo locale se la variabile manca. In produzione con Supabase si attivano con i selettori. Le misure sono sempre esplicite.
 
 ## Raccogliere e confrontare le misure
 

@@ -5,6 +5,15 @@ const config: NextConfig = {
   poweredByHeader: false,
   async headers() {
     return [
+      { source: '/:path*', headers: [
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+        { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'" },
+      ] },
+      { source: '/condivisi/:path*', headers: [
+        { key: 'Referrer-Policy', value: 'no-referrer' },
+      ] },
       { source: '/sw.js', headers: [
         { key: 'Cache-Control', value: 'no-store' },
         { key: 'X-Content-Type-Options', value: 'nosniff' },

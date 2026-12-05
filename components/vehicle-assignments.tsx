@@ -9,6 +9,7 @@ import { Drawer } from './editor';
 import { orgLink } from './shell';
 import { useRomeMinute } from './use-rome-minute';
 import { demoKey } from '@/lib/demo';
+import { verifyLocalWarehouseVehicleBooking, withLocalScheduleLock } from '@/lib/demo-program-conflicts';
 import { demoTrashKey } from '@/lib/trash-storage';
 import type { Identity } from '@/lib/domain';
 import { demoSiteOptions, operationsKey, saveLocalOperation } from '@/lib/operations-demo';
@@ -84,7 +85,7 @@ async function submitJson(path: string, organization: string, payload: unknown):
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
   });
   const result = await response.json().catch(() => null);
-  if (response.status === 409 && path === '/api/assegnazioni-veicoli') throw new VehicleAssignmentConflict();
+  if (response.status === 409 && result?.code === 'stale_assignment') throw new VehicleAssignmentConflict();
   if (!response.ok || !result) throw new Error(result?.error || 'Operazione non riuscita. Riprova.');
   return result;
 }
@@ -260,8 +261,11 @@ export function VehicleAssignments({ identity, initial, subjects, sites, today: 
 
   async function persist(action: VehicleAssignmentAction) {
     if (identity.demo) {
-      const store = () => updateLocalVehicleAssignment(today, action, identity.profile?.profile_alias || identity.name);
-      const saved = navigator.locks ? await navigator.locks.request(vehicleAssignmentsKey, store) : store();
+      const store = () => {
+        verifyLocalWarehouseVehicleBooking(today, action);
+        return updateLocalVehicleAssignment(today, action, identity.profile?.profile_alias || identity.name);
+      };
+      const saved = await withLocalScheduleLock(() => navigator.locks ? navigator.locks.request(vehicleAssignmentsKey, store) : store());
       setAssignments(localVehicleAssignments(today));
       return saved;
     }

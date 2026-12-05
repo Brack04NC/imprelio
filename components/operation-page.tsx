@@ -108,7 +108,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const referenceRecords = warehouse ? remote.page?.related ?? [] : records;
   const warehouseAvailability = useMemo(() => warehouse
     ? new Map(Object.entries(remote.page?.balances ?? {}).map(([id, amount]) => [id, BigInt(amount)]))
-    : area === 'magazzino' ? getWarehouseAvailability(records) : new Map<string, bigint>(), [area, records, warehouse, remote.page]);
+    : area === 'magazzino' ? getWarehouseAvailability(records, today) : new Map<string, bigint>(), [area, records, warehouse, remote.page, today]);
   const warehouseVehicles = new Set(referenceRecords.filter(isVehicleArticle).map(record => record.id));
   const movementFor = editor && editor !== 'create' && 'movementFor' in editor ? editor.movementFor : '';
   const editingRecord = editor && editor !== 'create' && 'id' in editor ? editor : undefined;
@@ -235,7 +235,10 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         if (kind === 'movement' && articleFilter && record.fields.article_id !== articleFilter) setArticleFilter('');
         if (!matchesSearch(record)) setQuery('');
       }
-      setNotice({ text: action.action === 'archive' ? 'Scheda archiviata.' : action.action === 'restore' ? 'Scheda ripristinata.' : 'Scheda salvata.' });
+      setNotice({ text: action.action === 'archive'
+        ? record.kind === 'invoice' && (record.status === 'open' || record.status === 'paid')
+          ? 'Fattura archiviata. Resta nei resoconti.' : 'Scheda archiviata.'
+        : action.action === 'restore' ? 'Scheda ripristinata.' : 'Scheda salvata.' });
       if (editor) setEditor(null);
       if (returnToVehicle) router.replace(vehicleHref(identity, linkedId));
       else requestAnimationFrame(() => {
@@ -433,7 +436,10 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         if (siteHref) contextActions.push({ label: 'Apri cantiere', icon: HardHat, href: siteHref });
         if (!historicalVehicleMovement)
           contextActions.push({ label: archiveLabel, icon: ArchiveIcon, disabled: busy, onSelect: () => toggleArchive(record) });
-        contextActions.push({ label: 'Elimina', icon: Trash2, tone: 'danger', disabled: busy, onSelect: () => trash.request(record.id, record.title) });
+        const deleteDetail = record.kind === 'invoice' && (record.status === 'open' || record.status === 'paid')
+          ? 'La fattura verrà esclusa dai resoconti fino al ripristino dal Cestino.' : undefined;
+        contextActions.push({ label: 'Elimina', icon: Trash2, tone: 'danger', disabled: busy,
+          onSelect: () => trash.request(record.id, record.title, undefined, deleteDetail) });
         return <ContextActions key={record.id} label={record.title} actions={contextActions}>
           {({ surface, trigger }) => <li {...surface} className={`${styles.record}${selected ? ` ${styles.selectedRecord}` : ''}`}>
             <div className={styles.recordHead}><span className={styles.recordIcon}><Icon size={19}/></span>
@@ -484,7 +490,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
               {!historicalVehicleMovement && <button className="button text-button" disabled={busy} onClick={() => toggleArchive(record)}>
                 <ArchiveIcon size={15}/>{archiveLabel}</button>}
               <button type="button" className={`button text-button ${styles.deleteAction}`} disabled={busy}
-                aria-label={`Elimina ${record.title}`} onClick={event => trash.request(record.id, record.title, event.currentTarget)}>
+                aria-label={`Elimina ${record.title}`} onClick={event => trash.request(record.id, record.title, event.currentTarget, deleteDetail)}>
                 <Trash2 size={15} aria-hidden="true"/> Elimina</button>
             </div>
           </li>}
@@ -526,7 +532,7 @@ function InputField({ field, value, change, articles = [] }: {
     return <label>{field.label}<select aria-label={field.label} required={field.required} value={value} onChange={event => change(event.target.value)}>
       <option value="">Seleziona</option>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>;
   }
-  if (field.type === 'textarea') return <label>{field.label}<textarea rows={3} maxLength={2000} required={field.required} value={value}
+  if (field.type === 'textarea') return <label>{field.label}<textarea rows={3} maxLength={field.maxLength ?? 2000} required={field.required} value={value}
     placeholder={field.placeholder} onChange={event => change(event.target.value)}/></label>;
   return <label data-field={field.key}>{field.label}<input type={field.type === 'number' ? 'text' : field.type ?? 'text'}
     inputMode={field.type === 'number' ? (field.decimals ? 'decimal' : 'numeric') : undefined}
@@ -615,7 +621,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
 
   const subject = isVehicle ? 'veicolo' : definition.singular.toLocaleLowerCase('it');
   const editorTitle = record ? (readOnly ? record.title : 'Modifica ' + subject) : isVehicle ? 'Nuovo veicolo' : 'Aggiungi ' + subject;
-  const editorFields = applicableFields(definition.fields, fields).filter(field => !fixedVehicleKind || field.key !== 'category');
+  const editorFields = applicableFields(definition.fields, { ...fields, status }).filter(field => !fixedVehicleKind || field.key !== 'category');
   const createSite = definition.kind === 'estimate' && !readOnly && !site;
   function closeSiteEditor() {
     setSiteEditor(false);
@@ -655,6 +661,8 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
             </button>}
             {siteNotice && <p role="status" className={styles.notice}>{siteNotice}</p>}
           </div>}
+          {definition.kind === 'invoice' && status === 'cancelled' &&
+            <p className={styles.fieldHelp}>L’annullamento esclude la scheda dai resoconti di Imprelio. Per uno storno fiscale usa la procedura del tuo sistema contabile.</p>}
           {editorFields.map(field => <InputField key={field.key}
             field={isVehicle && field.key === 'location' ? { ...field, label: 'Posizione del veicolo', placeholder: 'Es. Deposito principale' } : field} value={fields[field.key]}
             articles={articles} change={value => setFields(previous => ({ ...previous, [field.key]: value }))}/>)}
@@ -670,7 +678,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
                 <label>Fine manutenzione<input type="date" required min={maintenance.start_date || undefined} value={maintenance.end_date}
                   onChange={event => setMaintenance({ ...maintenance, end_date: event.target.value })}/></label>
               </div>
-              <p className={styles.maintenanceHelp}>Il veicolo risulta fuori uso nelle date indicate, estremi inclusi. Dal giorno successivo torna automaticamente allo stato impostato nella scheda.</p>
+              <p className={styles.fieldHelp}>Il veicolo risulta fuori uso nelle date indicate, estremi inclusi. Dal giorno successivo torna automaticamente allo stato impostato nella scheda.</p>
             </>}
           </section>}
           {lineFields.length > 0 && <section ref={lineList} className={styles.lines} aria-label="Righe">

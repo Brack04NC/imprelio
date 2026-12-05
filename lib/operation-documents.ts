@@ -111,6 +111,7 @@ export const documentDefinitions = [
     site: 'optional', dateLabel: 'Data fattura', dateRequired: true,
     defaultStatus: 'draft', statuses: [
       { value: 'draft', label: 'Bozza' }, { value: 'open', label: 'Da saldare' }, { value: 'paid', label: 'Saldata' },
+      { value: 'cancelled', label: 'Annullata nel gestionale' },
     ],
     fields: [
       { key: 'direction', label: 'Tipo fattura', type: 'select', required: true, initial: 'outgoing', options: [
@@ -120,6 +121,8 @@ export const documentDefinitions = [
       { key: 'due_date', label: 'Scadenza pagamento', type: 'date' },
       { key: 'paid_date', label: 'Data pagamento', type: 'date' },
       vatField, notes,
+      { key: 'cancellation_reason', label: 'Motivo dell’annullamento', type: 'textarea',
+        required: true, maxLength: 300, when: { key: 'status', value: 'cancelled' } },
     ],
     lineFields: pricedRows, minLines: 1,
     summary: record => [record.fields.direction === 'incoming' ? 'Ricevuta' : 'Emessa', record.fields.party, summaryAmount(record, 'invoice')],

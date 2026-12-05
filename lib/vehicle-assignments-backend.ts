@@ -1,7 +1,8 @@
 import 'server-only';
 import type { database } from './backend';
 import type { VehicleAssignment, VehicleAssignmentAction, VehicleSubject } from './vehicle-assignments';
-import { VehicleAssignmentConflict } from './vehicle-assignments';
+import { VehicleAssignmentConflict, VehicleCalendarBookingConflict } from './vehicle-assignments';
+import { scheduleBlockFailure } from './schedule-block';
 import { maintenanceBookingError } from './vehicle-maintenance';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -100,6 +101,8 @@ export async function writeVehicleAssignment(db: Database, organization: string,
   if (!error) return data ? normalizeAssignment(data as AssignmentRow) : null;
   if (isVehicleAssignmentsMigrationMissing(error) || error.code === '42883') throw new Error('Applica la migrazione 024 in Supabase per salvare i periodi dei veicoli.');
   if (error.code === 'PT409') throw new VehicleAssignmentConflict();
+  const block = scheduleBlockFailure(error);
+  if (block?.resource_kind === 'vehicle' && block.reason === 'occupied') throw new VehicleCalendarBookingConflict(block);
   if (error.code === '23P01') throw new Error(/manutenzione/i.test(error.message)
     ? maintenanceBookingError
     : 'Il veicolo è già assegnato in una delle fasce selezionate.');

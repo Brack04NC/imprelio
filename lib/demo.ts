@@ -1,4 +1,4 @@
-import { compareJobs, PAGE_SIZE, plusDays } from './domain.ts';
+import { compareJobs, invitationValidityMs, PAGE_SIZE, plusDays } from './domain.ts';
 import type { Access, Action, Client, Identity, Job, Row, Site, Workspace, WorkspaceInput } from './domain.ts';
 import { inAgenda, type AgendaRange } from './agenda.ts';
 import { isDemoTombstoned, readDemoTombstones } from './trash-storage.ts';
@@ -122,12 +122,17 @@ export function updateDemo(store: Demo, action: Action): Demo {
         throw new Error('L’intervento non è più disponibile.');
       next.jobs = next.jobs.map(job => job.id === action.id && job.site_id === action.site_id ? { ...job, status: action.status } : job);
       break;
-    case 'invite':
+    case 'invite': {
       if (next.access.members.some(item => item.email === action.email)) throw new Error('Questa persona ha già accesso all’azienda.');
-      if (!next.access.invitations.some(item => item.email === action.email)) {
-        next.access.invitations.push({ email: action.email, created_at: new Date().toISOString(), role: action.role,
-          all_sites: action.all_sites, site_ids: action.site_ids });
-      }
+      const issuedAt = Date.now();
+      next.access.invitations = [{ email: action.email, created_at: new Date(issuedAt).toISOString(),
+        expires_at: new Date(issuedAt + invitationValidityMs).toISOString(), role: action.role,
+        all_sites: action.all_sites, site_ids: action.site_ids },
+      ...next.access.invitations.filter(item => item.email !== action.email)];
+      break;
+    }
+    case 'cancelInvitation':
+      next.access.invitations = next.access.invitations.filter(item => item.email !== action.email);
       break;
     case 'member':
       next.access.members = next.access.members.map(member => member.user_id === action.id && member.role !== 'admin' ? { ...member, active: action.active } : member);

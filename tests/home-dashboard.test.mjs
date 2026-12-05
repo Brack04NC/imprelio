@@ -43,14 +43,15 @@ test('La configurazione usa una chiave distinta per azienda e profilo', () => {
 
 test('La dashboard mostra lo stato dei singoli veicoli e le scorte dei soli articoli', () => {
   const today = '2026-11-21';
-  const record = (id, kind, fields) => ({ id, kind, title: id, status: 'active', fields,
-    site_id: null, record_date: null, lines: [], archived: false, updated_at: `${today}T09:00:00Z` });
+  const record = (id, kind, fields, date = null) => ({ id, kind, title: id, status: 'active', fields,
+    site_id: null, record_date: date, lines: [], archived: false, updated_at: `${today}T09:00:00Z` });
   const items = dashboardRecords([
     record('Autocarro', 'article', { category: 'vehicles', plate: 'AB123CD', unit: 'pz', stock_min: '7',
       maintenance_from: today, maintenance_to: today }),
-    record('Carico storico mezzo', 'movement', { article_id: 'Autocarro', direction: 'in', quantity: '1' }),
+    record('Carico storico mezzo', 'movement', { article_id: 'Autocarro', direction: 'in', quantity: '1' }, today),
     record('Giunti', 'article', { category: 'materials', unit: 'pz', stock_min: '4' }),
-    record('Carico giunti', 'movement', { article_id: 'Giunti', direction: 'in', quantity: '3,5' }),
+    record('Carico giunti', 'movement', { article_id: 'Giunti', direction: 'in', quantity: '3,5' }, today),
+    record('Carico giunti futuro', 'movement', { article_id: 'Giunti', direction: 'in', quantity: '8' }, '2026-11-22'),
   ], today);
   const vehicle = items.find(item => item.id === 'Autocarro');
   assert.equal(vehicle.vehicle, true);

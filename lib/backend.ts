@@ -21,6 +21,7 @@ export async function database(measuredFetch?: typeof fetch) {
   if (!url || !key) throw new Error('Configurazione Supabase incompleta');
   const jar = await cookies();
   return createServerClient(url, key, {
+    cookieOptions: { httpOnly: true, secure: process.env.NODE_ENV === 'production' },
     ...(measuredFetch ? { global: { fetch: measuredFetch } } : {}),
     cookies: {
       getAll: () => jar.getAll(),
@@ -110,19 +111,23 @@ export async function readAccess(db: Database, org: string): Promise<Access> {
   const invitations = (selection: string) => db.from('invitations').select(selection).eq('organization_id', org)
     .order('created_at', { ascending: false }).overrideTypes<Access['invitations'], { merge: false }>();
   const roles = 'all_sites,site_ids';
+  const invitationColumns = 'email,created_at,role,' + roles;
   const [currentMembers, currentInvitations] = await Promise.all([
     list(columns + ',' + profileColumns + ',' + roles),
-    invitations('email,created_at,role,' + roles),
+    invitations(invitationColumns + ',expires_at'),
   ]);
-  const rolesAvailable = !missingProfileColumns(currentInvitations.error?.code);
+  const invitationExpiryAvailable = !currentInvitations.error;
+  const invitationsWithRoles = missingProfileColumns(currentInvitations.error?.code)
+    ? await invitations(invitationColumns) : currentInvitations;
+  const rolesAvailable = !missingProfileColumns(invitationsWithRoles.error?.code);
   const [members, invites] = await Promise.all([
     missingProfileColumns(currentMembers.error?.code)
       ? list(columns + ',' + profileColumns).then(ret => missingProfileColumns(ret.error?.code) ? list(columns) : ret)
       : currentMembers,
-    rolesAvailable ? currentInvitations : invitations('email,created_at'),
+    rolesAvailable ? invitationsWithRoles : invitations('email,created_at'),
   ]);
   if (members.error || invites.error) throw members.error ?? invites.error;
-  return { members: members.data, invitations: invites.data, rolesAvailable };
+  return { members: members.data, invitations: invites.data, rolesAvailable, invitationExpiryAvailable };
 }
 
 export function authRedirect() {
@@ -137,6 +142,14 @@ export function needsInvitationPassword(user: User) {
 }
 
 export async function write(db: Database, org: Organization, action: Action) {
+  if (action.action === 'cancelInvitation') {
+    if (org.role !== 'admin') return 'Solo un amministratore può annullare gli inviti.';
+    const { error } = await db.rpc('imprelio_cancel_invitation', { org: org.id, candidate: action.email });
+    if (!error) return null;
+    if (['42883', 'PGRST202'].includes(error.code)) return 'Applica la migrazione 078 in Supabase per annullare gli inviti.';
+    if (error.code === '42501') return 'Solo un amministratore può annullare gli inviti.';
+    return 'Impossibile annullare l’invito. Riprova.';
+  }
   if (action.action === 'memberProfile') {
     if (org.role !== 'admin') return 'Solo un amministratore può modificare i profili.';
     const { error } = await db.rpc('imprelio_save_member_profile', {

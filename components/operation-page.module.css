@@ -79,7 +79,7 @@
 .maintenanceEditor .maintenanceToggle input { flex: none; width: 19px; height: 19px; min-height: 0; padding: 0; margin: 0; accent-color: var(--brand); }
 .maintenanceEditor .maintenanceToggle:has(input:disabled) { cursor: default; }
 .maintenanceDates label { min-width: 0; }
-.maintenanceHelp { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
+.fieldHelp { color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 .lines { display: grid; gap: 10px; margin-top: 4px; }
 .lineHead { display: flex; align-items: center; justify-content: space-between; gap: 5px; flex-wrap: wrap; }
 .lineHead h3 { font-size: 1rem; }

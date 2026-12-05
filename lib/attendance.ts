@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { romeDate } from './domain.ts';
 
 const kinds = ['work', 'vacation', 'leave', 'sick', 'rest', 'other'] as const;
 const places = ['site', 'warehouse', 'office'] as const;
@@ -6,7 +7,18 @@ export type AttendanceKind = typeof kinds[number];
 export type AttendancePlace = typeof places[number];
 export const attendanceDayPageSize = 500;
 export type AttendanceDayCount = { work_date: string; work: number; absent: number };
-export type AttendancePerson = { id: string; name: string; kind: 'employee' | 'worker'; archived: boolean };
+export type AttendancePerson = { id: string; name: string; kind: 'employee' | 'worker'; archived: boolean; archived_at?: string };
+
+const romeHour = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+export function attendancePersonAvailable(person: AttendancePerson, day: string, ends?: string | null) {
+  if (!person.archived) return true;
+  if (!person.archived_at) return false;
+  const archived = new Date(person.archived_at);
+  if (!Number.isFinite(archived.getTime())) return false;
+  const lastDay = romeDate(archived);
+  return day < lastDay || (day === lastDay && (ends === undefined || (ends ?? '24:00') <= romeHour.format(archived)));
+}
 
 export const attendanceKindLabels: Record<AttendanceKind, string> = {
   work: 'Presenza', vacation: 'Ferie', leave: 'Permesso', sick: 'Malattia', rest: 'Riposo', other: 'Altra assenza',
@@ -22,9 +34,14 @@ const fields = {
   start_time: time.nullable().default(null), end_time: time.nullable().default(null),
   workplace: z.enum(places).nullable().default(null), site_id: z.uuid().nullable().default(null),
 };
+const correctionFields = {
+  acknowledged_medical_change: z.literal(true).optional(),
+  correction_reason: z.string().trim().min(3).max(300).optional(),
+  expected_updated_at: z.iso.datetime({ offset: true }).optional(),
+};
 const actionSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('save'), ...fields, acknowledged_medical_change: z.literal(true).optional() }),
-  z.strictObject({ action: z.literal('remove'), id: z.uuid(), acknowledged_medical_change: z.literal(true).optional() }),
+  z.strictObject({ action: z.literal('save'), ...fields, ...correctionFields }),
+  z.strictObject({ action: z.literal('remove'), id: z.uuid(), ...correctionFields }),
 ]);
 export const attendanceEntrySchema = z.object({ ...fields, updated_at: z.iso.datetime({ offset: true }) });
 export type AttendanceEntry = z.infer<typeof attendanceEntrySchema>;

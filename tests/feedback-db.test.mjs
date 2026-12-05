@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 import { feedbackInboxSchema } from '../lib/feedback.ts';
@@ -54,6 +55,21 @@ test('Le segnalazioni sono idempotenti, limitate per account e visibili soltanto
   await assert.rejects(inbox(1), { code: '42501' });
   const second = await send(otherOrg, request, 'suggestion');
   assert.notEqual(second, first);
+
+  await db.exec('reset role');
+  for (const migration of ['202611180074_email_segnalazioni.sql', '202611180079_privacy_segnalazioni.sql']) {
+    await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), 'utf8'));
+  }
+  const lookup = async id => feedbackInboxSchema.parse(
+    (await db.query('select public.imprelio_feedback_lookup($1) as inbox', [id])).rows[0].inbox,
+  );
+  await signIn(admin);
+  await assert.rejects(lookup(second), { code: '42501' });
+  await signIn(platform);
+  const result = await lookup(second);
+  assert.equal(result.has_more, false);
+  assert.deepEqual(result.items.map(item => [item.id, item.title, item.description]), [[second, title, description]]);
+  assert.deepEqual(await lookup(randomUUID()), { items: [], has_more: false });
 
   await signIn(platform);
   await assert.rejects(send(otherOrg), { code: '42501' });

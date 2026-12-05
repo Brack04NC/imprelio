@@ -7,6 +7,18 @@ const sections = {
   'preventivi-computo': 'Preventivi da PDF', statistiche: 'Statistiche', bilanci: 'Bilanci e conti', cestino: 'Cestino',
   impostazioni: 'Impostazioni',
 };
+const workspacePages = {
+  dashboard: '/', cantieri: '/cantieri', agenda: '/agenda', notifiche: '/notifiche', accessi: '/accessi',
+  clienti: '/clienti', impostazioni: '/impostazioni',
+};
+const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const validId = new RegExp(`^${uuid}$`, 'i');
+const crewDetail = new RegExp(`^/gestione/squadre/${uuid}/componenti$`, 'i');
+const workspaceDetail = new RegExp(`^/(?:accessi/aziende|cantieri/${uuid}|gestione/(?:veicoli/${uuid}|operai/${uuid}/scadenze|presenze/resoconto|assegnazioni-veicoli))$`, 'i');
+const onlineOnlyPages = {
+  '/programma': 'il Programma settimanale', '/gestione/consuntivo-cantieri': 'il Consuntivo cantieri',
+  '/accessi/cronologia': 'la Cronologia modifiche',
+};
 
 const fieldLabels = {
   site_id: 'Cantiere', client_id: 'Cliente', person_id: 'Persona', worker_id: 'Operaio', operator_id: 'Operatore',
@@ -87,9 +99,9 @@ const money = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR
 const weekdays = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
 const pageSize = 30;
 const byId = id => document.getElementById(id);
-const sourceQuery = new URLSearchParams(location.search);
+const entryLocation = new URL(location.href);
 const embedded = window.parent !== window && new URLSearchParams(location.hash.slice(1)).get('incorporato') === '1';
-const requestedOrg = sourceQuery.get('azienda');
+const requestedOrg = entryLocation.searchParams.get('azienda')?.toLowerCase();
 const dateNow = () => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'Europe/Rome' }).format(new Date());
 const today = dateNow();
 const onlineNotice = 'Offline · sola consultazione';
@@ -155,19 +167,27 @@ function routeHash(section, dataset, record, relation) {
   return '#' + params;
 }
 
-function routeSelection() {
+function viewerSelection() {
   const hash = new URLSearchParams(location.hash.slice(1));
-  if (hash.has('area')) {
-    const field = hash.get('campo');
-    const relatedId = hash.get('collegato');
-    const relation = field && Object.hasOwn(relations, field) && relatedId ? [field, relatedId] : null;
-    return { section: hash.get('area'), key: hash.get('vista'), record: hash.get('scheda'), relation };
-  }
+  const section = hash.get('area');
+  if (!Object.hasOwn(sections, section)) return null;
+  const field = hash.get('campo');
+  const relatedId = hash.get('collegato');
+  const relation = field && Object.hasOwn(relations, field) && relatedId ? [field, relatedId] : null;
+  return { section, key: hash.get('vista'), record: hash.get('scheda'), relation };
+}
+
+function routeSelection() {
+  const selection = viewerSelection();
+  if (selection) return selection;
   const original = originalLocation();
   const path = original.pathname.split('/').filter(Boolean);
   if (path[0] === 'cantieri') return { section: 'cantieri', key: 'sites', record: path[1] };
+  if (path[0] === 'clienti') return { section: 'clienti', key: 'clients', record: original.searchParams.get('cliente') };
+  if (path[0] === 'agenda') return { section: 'agenda', key: 'interventions', record: original.searchParams.get('intervento') };
   if (path[0] === 'accessi' && path[1] === 'aziende') return { section: 'accessi', key: 'platform_companies' };
   if (path[0] === 'gestione' && path[1] === 'veicoli') return { section: 'magazzino', key: 'articles', record: path[2] };
+  if (path[0] === 'gestione' && path[1] === 'squadre') return { section: 'personale', key: 'people', record: path[2] };
   if (path[0] === 'gestione' && path[1] === 'assegnazioni-veicoli') return { section: 'magazzino', key: 'vehicle_assignments' };
   if (path[0] === 'gestione' && path[1] === 'operai') return { section: 'personale', key: 'worker_deadlines', relation: ['worker_id', path[2]] };
   if (path[0] === 'gestione' && path[1] === 'presenze' && path[2] === 'resoconto') return { section: 'statistiche', key: 'attendance_statistics' };
@@ -176,11 +196,23 @@ function routeSelection() {
 }
 
 function originalLocation() {
-  return embedded && context?.path ? new URL(context.path, location.origin) : location;
+  return embedded && context?.path ? new URL(context.path, location.origin) : entryLocation;
 }
 
-function updateProgrammeNotice() {
-  byId('programme-online').hidden = originalLocation().pathname !== '/programma';
+function sectionPath(section) {
+  return Object.hasOwn(workspacePages, section) ? workspacePages[section] : `/gestione/${section}`;
+}
+
+function onlineOnlyLabel(path) {
+  return crewDetail.test(path) ? 'i Componenti della squadra' :
+    Object.hasOwn(onlineOnlyPages, path) ? onlineOnlyPages[path] : null;
+}
+
+function updateOnlineNotice() {
+  const label = viewerSelection() ? null : onlineOnlyLabel(originalLocation().pathname);
+  const notice = byId('requires-online');
+  notice.hidden = !label;
+  notice.textContent = label ? `Per aprire ${label}, riconnettiti a Imprelio.` : '';
 }
 
 function connection(text) {
@@ -733,18 +765,28 @@ async function renderRecords(record = null) {
 }
 
 function backToApp(metadata, signIn = false) {
-  const where = routeSelection();
+  if (signIn) return '/login';
   const original = originalLocation();
-  if (!signIn && where.section === 'programma' && original.pathname === '/programma') return original.pathname + original.search;
-  const section = Object.hasOwn(sections, where.section) ? where.section : 'dashboard';
-  const operational = ['cantieri', 'agenda', 'notifiche', 'accessi', 'clienti', 'impostazioni'];
-  let path = section === 'dashboard' ? '/' : operational.includes(section) ? `/${section}` : `/gestione/${section}`;
-  if (section === 'cantieri' && /^[a-f\d-]{36}$/i.test(where.record || '')) path += `/${where.record}`;
-  try {
-    const url = new URL(signIn ? '/login' : path, location.origin);
-    if (metadata && !signIn) url.searchParams.set('azienda', metadata.orgId);
-    return url.href;
-  } catch { return '/'; }
+  const where = viewerSelection();
+  const organization = metadata?.orgId || context?.orgId || requestedOrg;
+  const supported = original.origin === location.origin && (onlineOnlyLabel(original.pathname) ||
+    workspaceDetail.test(original.pathname) || Object.keys(sections).some(section => sectionPath(section) === original.pathname));
+  const url = new URL(where ? sectionPath(where.section) : supported ? original.pathname + original.search + original.hash : '/', location.origin);
+  if (where && validId.test(where.record || '')) {
+    const record = where.record.toLowerCase();
+    switch (where.key) {
+      case 'sites': if (where.section === 'cantieri') url.pathname += `/${record}`; break;
+      case 'clients': if (where.section === 'clienti') url.searchParams.set('cliente', record); break;
+      case 'interventions': if (where.section === 'agenda') url.searchParams.set('intervento', record); break;
+      case 'articles': if (where.section === 'magazzino') url.searchParams.set('articolo', record); break;
+      case 'people': if (where.section === 'personale') url.searchParams.set('scheda', record); break;
+    }
+  }
+  const requested = url.searchParams.getAll('azienda');
+  if (organization && validId.test(organization) && (requested.length !== 1 || requested[0] !== organization)) {
+    url.searchParams.set('azienda', organization);
+  }
+  return url.pathname + url.search + url.hash;
 }
 
 function offerOnline(metadata, signIn = false) {
@@ -760,7 +802,8 @@ function verifyConnection(manual = false) {
     return Promise.resolve();
   }
   const metadata = unlocked?.metadata || vaultChoice();
-  const identity = metadata?.id || context?.orgId || '';
+  const orgId = metadata?.orgId || context?.orgId || requestedOrg;
+  const identity = metadata?.id || orgId || '';
   if (checkPromise) return checkIdentity === identity ? checkPromise : checkPromise.then(() => verifyConnection(manual));
   checkIdentity = identity;
   const button = byId('reconnect');
@@ -769,11 +812,11 @@ function verifyConnection(manual = false) {
     button.textContent = 'Verifica…';
   }
   const params = new URLSearchParams({ mode: metadata ? 'status' : 'health' });
+  if (orgId && validId.test(orgId)) params.set('azienda', orgId);
   if (metadata) {
-    params.set('azienda', metadata.orgId);
     params.set('vault', metadata.id);
     if (metadata.schema === 2) params.set('format', '2');
-  } else if (embedded && context.orgId) params.set('azienda', context.orgId);
+  }
   checkPromise = (async () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6500);
@@ -839,7 +882,7 @@ window.addEventListener('message', event => {
   if (event.data?.type === 'imprelio-offline-context') {
     const path = typeof event.data.path === 'string' && /^\/(?![\\/])/.test(event.data.path) ? event.data.path : undefined;
     context = { orgId: event.data.orgId, accountId: event.data.accountId, sharedHealth: event.data.sharedHealth === true, path };
-    updateProgrammeNotice();
+    updateOnlineNotice();
     if (unlocked && !permittedVault(unlocked.metadata)) lock();
     void readChoices().then(refreshWhenVisible).catch(showUnavailable);
   }
@@ -869,6 +912,10 @@ byId('reconnect').addEventListener('click', async () => {
     else if (byId('reconnect').textContent === 'Accedi online') notifyParent('imprelio-offline-signin');
   }
 });
+document.querySelector('.skip')?.addEventListener('click', event => {
+  event.preventDefault();
+  byId('contenuto').focus();
+});
 for (const id of ['search', 'kind']) byId(id).addEventListener(id === 'search' ? 'input' : 'change', () => {
   page = 0;
   void renderRecords();
@@ -892,6 +939,7 @@ for (const [id, offset] of [['previous', -1], ['next', 1]]) byId(id).addEventLis
   void renderRecords();
 });
 window.addEventListener('hashchange', () => {
+  updateOnlineNotice();
   if (location.hash !== '#contenuto') void renderSelection(true);
 });
 window.addEventListener('online', () => { void verifyConnection(); });
@@ -925,6 +973,6 @@ function startChecks() {
 }
 
 startChecks();
-updateProgrammeNotice();
+updateOnlineNotice();
 if (embedded) notifyParent('imprelio-offline-ready');
 else void readChoices().then(refreshWhenVisible).catch(showUnavailable);

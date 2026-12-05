@@ -1,5 +1,5 @@
 import { demoSeed, getDemo } from './demo.ts';
-import { getWarehouseAvailability, isVehicleArticle, vehicleStockConversionError, vehicleStockMovementError } from './operation-resources.ts';
+import { worsensDatedStock, isVehicleArticle, vehicleStockConversionError, vehicleStockMovementError } from './operation-resources.ts';
 import { areas, OperationConflict, operationKinds, type OperationArea, type OperationKind, type OperationRecord, type OperationWrite, type SiteOption } from './operation-types.ts';
 import { plusDays } from './domain.ts';
 import { demoTombstoneIds } from './trash-storage.ts';
@@ -125,8 +125,8 @@ export function updateLocalOperation(today: string, action: OperationWrite) {
       if (!article) throw new Error('L’articolo selezionato non è più disponibile.');
       if (isVehicleArticle(article)) throw new Error(vehicleStockMovementError);
     }
-    if ([...getWarehouseAvailability(visible).values()].some(balance => balance < 0n))
-      throw new Error('La modifica porterebbe la giacenza sotto zero.');
+    if (worsensDatedStock(visible, old, value))
+      throw new Error('La modifica porterebbe la giacenza sotto zero alla data del movimento.');
   }
   localStorage.setItem(operationsKey, JSON.stringify(isVehicleArticle(value) ? normalizeVehicleRecords(next) : next));
   return value;

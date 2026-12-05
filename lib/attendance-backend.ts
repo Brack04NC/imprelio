@@ -61,13 +61,14 @@ export async function readAttendanceCalendar(db: Database, org: string, from: st
 export async function readAttendancePeople(db: Database, organization: string): Promise<AttendancePerson[]> {
   const people: AttendancePerson[] = [];
   for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await db.from('operation_records').select('id,title,kind,archived')
+    const { data, error } = await db.from('operation_records').select('id,title,kind,archived,updated_at')
       .eq('organization_id', organization).in('kind', ['employee', 'worker'])
       .order('title').order('id').range(offset, offset + pageSize - 1);
     if (error) throw error;
     for (const record of data) {
       if (record.kind === 'employee' || record.kind === 'worker') {
-        people.push({ id: record.id, name: record.title, kind: record.kind, archived: record.archived });
+        people.push({ id: record.id, name: record.title, kind: record.kind, archived: record.archived,
+          archived_at: record.archived ? record.updated_at : undefined });
       }
     }
     if (data.length < pageSize) return people;

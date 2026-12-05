@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 import { buildBusinessReport, decodeReportInvoice } from '../lib/business-reports.ts';
 
 test('Report paginati e presenze mantengono importi, giorni, visibilità e ordine del calcolo integrale', async t => {
-  const db = await openReferenceSchema('202611180035');
+  const db = await openReferenceSchema('202611180075');
   t.after(() => db.close());
-  for (const file of ['202611180040_riepilogo_presenze.sql','202611180041_report_fatture.sql']) {
-    await db.exec(await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8'));
-  }
   const org = randomUUID(), other = randomUUID(), user = randomUUID(), person = randomUUID();
   const siteId = randomUUID(), client = randomUUID();
   const sites = [{ id: siteId, name: 'Cantiere A', client_id: client, client: 'Cliente', city: 'Roma', status: 'active' }];
@@ -42,6 +38,8 @@ test('Report paginati e presenze mantengono importi, giorni, visibilità e ordin
   await invoice('Incompleta','50',{ lines:[] });
   await invoice('Senza direzione','100',{}, { direction:'' });
   await invoice('Archiviata','9000',{ archived:true });
+  await invoice('Bozza archiviata','100',{ archived:true, status:'draft' });
+  await invoice('Annullata','100',{ status:'cancelled' });
   await invoice('à','1,10',{ lines:[{ quantity:'1,005', unit_price:'1,10', description:'x',unit:'u' },
     { quantity:'1,005',unit_price:'1,10',description:'x',unit:'u' }] },{ vat:'5,50' });
   await invoice('Alta precisione','1000',{ lines:[{ quantity:'999999999999,999', unit_price:'999999999999,99', description:'x',unit:'u' }] });

@@ -31,19 +31,57 @@ export function formatStockQuantity(value: bigint): string {
   return sign + wholeQuantity.format(magnitude / THOUSAND) + (fraction ? ',' + fraction : '');
 }
 
-export function getWarehouseAvailability(records: readonly OperationRecord[]): Map<string, bigint> {
+function movementDelta(record: OperationRecord | undefined): bigint | null {
+  if (!record || record.kind !== 'movement' || record.archived) return null;
+  const { direction, quantity } = record.fields;
+  if (!quantity || (direction !== 'in' && direction !== 'out')) return null;
+  const amount = parseStockQuantity(quantity);
+  return amount === null ? null : direction === 'in' ? amount : -amount;
+}
+
+export function getWarehouseAvailability(records: readonly OperationRecord[], through?: string): Map<string, bigint> {
   const vehicles = new Set(records.filter(isVehicleArticle).map(record => record.id));
   const balances = new Map<string, bigint>();
   for (const record of records) {
-    if (record.kind !== 'movement' || record.archived) continue;
-    const { article_id, direction, quantity } = record.fields;
-    if (!article_id || vehicles.has(article_id) || !quantity || (direction !== 'in' && direction !== 'out')) continue;
-    const amount = parseStockQuantity(quantity);
-    if (amount === null) continue;
-    const delta = direction === 'in' ? amount : -amount;
+    const { article_id } = record.fields;
+    if (!article_id || vehicles.has(article_id) || (through && (!record.record_date || record.record_date > through))) continue;
+    const delta = movementDelta(record);
+    if (delta === null) continue;
     balances.set(article_id, (balances.get(article_id) ?? 0n) + delta);
   }
   return balances;
+}
+
+export function worsensDatedStock(records: readonly OperationRecord[], previous?: OperationRecord, next?: OperationRecord) {
+  const articles = new Set([previous?.fields.article_id, next?.fields.article_id].filter(Boolean));
+  const daily = new Map<string, Map<string, { before: bigint; after: bigint }>>();
+  function book(record: OperationRecord | undefined, side: 'before' | 'after') {
+    const change = movementDelta(record);
+    if (!record?.record_date || change === null || !articles.has(record.fields.article_id)) return;
+    const days = daily.get(record.fields.article_id) ?? new Map();
+    const amount = days.get(record.record_date) ?? { before: 0n, after: 0n };
+    amount[side] += change;
+    days.set(record.record_date, amount);
+    daily.set(record.fields.article_id, days);
+  }
+  for (const record of records) {
+    if (record.id === previous?.id || record.id === next?.id) continue;
+    book(record, 'before');
+    book(record, 'after');
+  }
+  book(previous, 'before');
+  book(next, 'after');
+  return [...daily.values()].some(days => {
+    let before = 0n;
+    let after = 0n;
+    for (const day of [...days.keys()].sort()) {
+      const amount = days.get(day)!;
+      before += amount.before;
+      after += amount.after;
+      if (after < 0n && after < before) return true;
+    }
+    return false;
+  });
 }
 
 export function stockMinimum(article: OperationRecord): bigint {

@@ -1,10 +1,21 @@
 import { z } from 'zod';
-import { plusDays } from './domain.ts';
+import { formatDate, plusDays } from './domain.ts';
 import { demoSiteOptions, localOperations, operationSamples } from './operations-demo.ts';
 import type { OperationRecord, SiteOption } from './operation-types.ts';
+import type { ScheduleBlock } from './schedule-block.ts';
 import { maintenanceBookingError, overlapsVehicleMaintenance, periodsOverlap } from './vehicle-maintenance.ts';
 import { describeVehiclePeriod, maxVehiclePeriods, validateVehiclePeriod, vehiclePeriodSchema, vehiclePeriodStart, vehiclePeriodState } from './vehicle-periods.ts';
 export { maxVehiclePeriods, describeVehiclePeriod, repeatVehiclePeriod, vehiclePeriodState, type VehiclePeriod } from './vehicle-periods.ts';
+
+export class VehicleCalendarBookingConflict extends Error {
+  constructor(block: ScheduleBlock) {
+    const date = formatDate(block.work_date, { day: 'numeric', month: 'long', year: 'numeric' });
+    const hours = block.start_time && block.end_time ? ` dalle ${block.start_time} alle ${block.end_time}` : '';
+    const site = block.site_title ? ` presso ${block.site_title}` : '';
+    super(`${block.resource_name} è già impegnato in Calendario il ${date}${hours}${site}.`);
+    this.name = 'VehicleCalendarBookingConflict';
+  }
+}
 
 export const vehicleAssignmentsKey = 'imprelio-vehicle-assignments-v1';
 

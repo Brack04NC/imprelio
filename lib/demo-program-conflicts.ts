@@ -9,9 +9,9 @@ import { ScheduleBlockError } from './schedule-block.ts';
 import { ScheduleConflictError, type ScheduleConflict } from './schedule-conflicts.ts';
 import { readLocalCompanySiteStaffAssignments } from './site-staff-assignments-demo.ts';
 import { isDemoTrashed } from './trash-demo.ts';
-import { localVehicleAssignments } from './vehicle-assignments.ts';
+import { localVehicleAssignments, VehicleCalendarBookingConflict, type VehicleAssignmentAction } from './vehicle-assignments.ts';
 import { vehicleMaintenance } from './vehicle-maintenance.ts';
-import { vehiclePeriodEnd, vehiclePeriodStart, type VehiclePeriod } from './vehicle-periods.ts';
+import { periodsOverlap, vehiclePeriodEnd, vehiclePeriodStart, type VehiclePeriod } from './vehicle-periods.ts';
 import { parseWeeklyProgramEquipment, weeklyDayPeriods, type WeeklyProgramAction, type WeeklyProgramEquipment,
   type WeeklyProgramHours } from './weekly-program.ts';
 
@@ -28,12 +28,8 @@ export function readLocalWeeklyEquipment(): WeeklyProgramEquipment[] {
 }
 
 const demoScheduleLock = 'imprelio-demo-schedule-v1';
-export async function withLocalScheduleLock(write: () => void | Promise<void>) {
-  if (globalThis.navigator?.locks) {
-    await navigator.locks.request(demoScheduleLock, async () => { await write(); });
-  } else {
-    await write();
-  }
+export async function withLocalScheduleLock<T>(write: () => T | Promise<T>): Promise<T> {
+  return globalThis.navigator?.locks ? navigator.locks.request(demoScheduleLock, async () => write()) : write();
 }
 
 type ResourceKind = ScheduleConflict['resource_kind'];
@@ -49,6 +45,7 @@ type Booking = {
   resources: readonly string[];
   periods: readonly VehiclePeriod[];
   assignee?: string;
+  calendarStaff?: readonly string[];
   date?: string;
   key?: string;
   pending?: Request;
@@ -59,6 +56,7 @@ type Request = Pick<Booking, 'site' | 'resources' | 'periods' | 'source' | 'key'
   staffBooking?: string;
   oldStaffKey?: string;
   vehicleBooking?: string;
+  vehicleAssignee?: string;
 };
 
 const exclusionsKey = 'imprelio-demo-schedule-exclusions-v1';
@@ -147,12 +145,34 @@ function calendarPeriod(job: Job): VehiclePeriod | null {
   return { start_date: job.due_date, end_date: job.due_date, start_time: start, end_time: end };
 }
 
+function sharesVehicleOperator(schedule: DemoSchedule, day: string, assignee: string | null | undefined, calendarStaff: readonly string[]) {
+  if (!assignee || !calendarStaff.length) return true;
+  const staff = schedule.expand(calendarStaff, day);
+  return [...schedule.expand([assignee], day)].some(id => staff.has(id));
+}
+
+export function verifyLocalWarehouseVehicleBooking(today: string, action: VehicleAssignmentAction) {
+  if (action.action !== 'save') return;
+  const schedule = context(today);
+  for (const job of schedule.store.jobs) {
+    if (!job.vehicle_ids?.includes(action.vehicle_id) || (action.site_id === job.site_id
+      && sharesVehicleOperator(schedule, job.due_date, action.assignee_id, job.assignee_ids ?? []))) continue;
+    const period = calendarPeriod(job);
+    if (!period || !action.periods.some(requested => periodsOverlap(period, requested))) continue;
+    throw new VehicleCalendarBookingConflict({
+      resource_name: schedule.resources.get(action.vehicle_id)?.title ?? 'Il veicolo',
+      resource_kind: 'vehicle', reason: 'occupied', work_date: job.due_date,
+      site_title: schedule.sites.get(job.site_id), ...displayHours(period, job.due_date),
+    });
+  }
+}
+
 function calendarBookings(schedule: DemoSchedule, dates: Set<string>, except?: string): Booking[] {
   return schedule.store.jobs.flatMap(job => {
     if (job.id === except || !dates.has(job.due_date)) return [];
     const period = calendarPeriod(job);
     if (!period) return [];
-    return [{ source: 'intervention', id: job.id, site: job.site_id, periods: [period], key: calendarKey(job.id),
+    return [{ source: 'intervention', id: job.id, site: job.site_id, periods: [period], key: calendarKey(job.id), calendarStaff: job.assignee_ids ?? [],
       resources: [...(job.assignee_ids ?? []), ...(job.equipment_ids ?? []), ...(job.vehicle_ids ?? [])] }];
   });
 }
@@ -168,7 +188,7 @@ function programmeBookings(today: string, schedule: DemoSchedule, day: string): 
       source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.article_id], periods: weeklyDayPeriods(day, row),
     })),
     ...vehicles.filter(row => !row.site_id || schedule.sites.has(row.site_id)).map(row => ({
-      source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.vehicle_id], periods: row.periods,
+      source: 'programme' as const, id: row.id, site: row.site_id, resources: [row.vehicle_id], periods: row.periods, assignee: row.assignee_id ?? undefined,
     })),
   ];
 }
@@ -240,7 +260,7 @@ function enforceBookingConflicts(schedule: DemoSchedule, requests: readonly Requ
     if (!selected.size) continue;
     for (const booking of bookings) {
       if (booking.pending === request || (request.staffBooking && booking.pending?.key === request.key)
-        || (booking.date && booking.date !== date) || (booking.site === request.site && booking.source !== request.source)) continue;
+        || (booking.date && booking.date !== date)) continue;
       if (!booking.pending && booking.source === 'programme' && request.source === 'programme'
         && ((request.staffBooking && booking.site === request.site && booking.assignee === request.staffBooking)
           || (request.oldStaffKey && booking.key === request.oldStaffKey)
@@ -249,6 +269,9 @@ function enforceBookingConflicts(schedule: DemoSchedule, requests: readonly Requ
       for (const id of shared) {
         const resource = schedule.resources.get(id)!;
         if (resource.kind === 'equipment') continue;
+        if (booking.site === request.site && booking.source !== request.source && (resource.kind !== 'vehicle'
+          || (request.source === 'intervention' ? sharesVehicleOperator(schedule, date, booking.assignee, request.assignees)
+            : sharesVehicleOperator(schedule, date, request.vehicleAssignee, booking.calendarStaff ?? [])))) continue;
         const requested = effectiveSlots(schedule, id, date, request.periods);
         const allocated = effectiveSlots(schedule, id, date, booking.periods, booking.key ? saved[booking.key] : undefined);
         const overlapping = allocated.find(slot => requested.some(candidate => intersection(slot, candidate)));
@@ -298,14 +321,14 @@ function programmeRequests(action: WeeklyProgramAction): Request[] {
         { ...request(action.entries[0], [
           ...(action.equipment_items ?? (action.equipment ? [action.equipment] : [])).map(item => item.article_id),
           ...(action.vehicle ? [action.vehicle.vehicle_id] : []),
-        ]), vehicleBooking: action.vehicle?.id },
+        ]), vehicleBooking: action.vehicle?.id, vehicleAssignee: action.vehicle?.assignee_id },
       ];
     case 'equipment_save':
       return [{ ...request(action, [action.article_id], [action.assignee_id]),
         key: staffKey(action.site_id, action.assignee_id, action.work_date) }];
     case 'vehicle_save': {
       const operator = action.assignee_id ? [action.assignee_id] : [];
-      const vehicle = { ...request(action, [action.vehicle_id], action.add_staff ? [] : operator), vehicleBooking: action.id,
+      const vehicle = { ...request(action, [action.vehicle_id], action.add_staff ? [] : operator), vehicleBooking: action.id, vehicleAssignee: action.assignee_id ?? undefined,
         key: action.assignee_id && !action.add_staff ? staffKey(action.site_id, action.assignee_id, action.work_date) : undefined };
       return action.add_staff && action.assignee_id ? [staff({ ...action, assignee_id: action.assignee_id }), vehicle] : [vehicle];
     }
@@ -468,7 +491,7 @@ function checkEquipment(schedule: DemoSchedule, id: string, day: string, request
     const period = calendarPeriod(row);
     return period ? [{ id: row.id, site: row.site_id, source: 'intervention', quantity: 1000n, periods: [period] }] : [];
   });
-  const stock = getWarehouseAvailability(schedule.subjects).get(id) ?? 0n;
+  const stock = getWarehouseAvailability(schedule.subjects, day).get(id) ?? 0n;
   if (!hasRoom(stock, request, [...allocations, ...interventions])) {
     throw new ScheduleBlockError({ resource_kind: 'equipment', reason: 'insufficient_stock', resource_name: resourceName, work_date: day,
       ...displayHours(request.periods[0], day) });

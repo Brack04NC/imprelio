@@ -77,3 +77,68 @@ test('Ripristino con anteprima, duplicati e vincoli aziendali per clienti, canti
   assert.equal(retry.interventions.ready, 0);
   assert.deepEqual((await db.query('select name from public.clients')).rows, [{ name: 'Cliente A' }]);
 });
+
+test('Il ripristino degli interventi attivi rispetta le disponibilità e l’anteprima non consuma numeri di cantiere', async t => {
+  const db = await openReferenceSchema('202611180080');
+  t.after(() => db.close());
+  const [org, admin, customer, existingSite, newCustomer, newSite, truck, tools, worker, archived] = Array.from({ length: 10 }, randomUUID);
+  const day = '2090-10-10';
+  await db.query("insert into public.organizations values ($1,'Imprelio collaudo')", [org]);
+  await db.query("insert into auth.users (id,email,email_confirmed_at) values ($1,'admin@example.test',now())", [admin]);
+  await db.query(`insert into public.organization_members (organization_id,user_id,email,role,active)
+    values ($1,$2,'admin@example.test','admin',true)`, [org, admin]);
+  await db.query("insert into public.clients (organization_id,id,name) values ($1,$2,'Cliente attivo')", [org, customer]);
+  await db.query(`insert into public.sites (organization_id,id,client_id,name,city,status)
+    values ($1,$2,$3,'Cantiere attivo','Roma','active')`, [org, existingSite, customer]);
+  await db.query(`insert into public.operation_records (organization_id,id,title,kind,status,fields,lines,archived) values
+    ($1,$2,'Furgone','article','active','{"category":"vehicles"}','[]',false),
+    ($1,$3,'Trapano','article','active','{"category":"equipment","unit":"pz","stock_min":"1"}','[]',false),
+    ($1,$4,'Anna','worker','active','{}','[]',false),($1,$5,'Angelo','worker','active','{}','[]',true)`,
+  [org, truck, tools, worker, archived]);
+  await db.query(`insert into public.attendance_entries (id,organization_id,person_id,work_date,kind,start_time,end_time)
+    values (gen_random_uuid(),$1,$2,$3,'leave','10:00','11:00')`, [org, worker, day]);
+  await db.exec('set role authenticated');
+  await db.query("select set_config('request.jwt.claim.sub',$1,false)", [admin]);
+  const job = overrides => ({ id: randomUUID(), site_id: newSite, kind: 'assembly', status: 'scheduled',
+    due_date: day, time: '10:00', end_time: '12:00', zone: '', notes: '', ...overrides });
+  const liveJob = job({ action: 'job', site_id: existingSite, vehicle_ids: [truck] });
+  await db.query('select public.imprelio_write($1,$2)', [org, liveJob]);
+  const adjacent = job({ vehicle_ids: [truck], time: '12:00', end_time: '13:00' });
+  const historic = job({ due_date: '2021-10-10', status: 'done', assignee_ids: [archived] });
+  const identity = { org: { id: org, name: 'Imprelio collaudo' }, demo: false };
+  const snapshot = { datasets: {
+    clients: [{ id: newCustomer, name: 'Cliente da ZIP' }],
+    sites: [{ id: newSite, client_id: newCustomer, name: 'Cantiere da ZIP', city: 'Roma', address: '', manager: '', status: 'active' }],
+    interventions: [
+      job({ vehicle_ids: [truck], time: '11:00', end_time: '12:00' }),
+      adjacent,
+      job({ vehicle_ids: [truck], time: '12:30', end_time: '13:30' }),
+      job({ assignee_ids: [worker] }),
+      job({ equipment_ids: [tools] }),
+      historic,
+    ],
+  }, originals: [], unavailable: [] };
+  const { blob } = await assembleBackup(identity, {}, snapshot, new Date('2026-12-05T10:00:00Z'),
+    async () => { throw new Error('Nessun originale atteso'); }, () => {}, new AbortController().signal);
+  const inspection = await inspectWorkspaceBackup(blob);
+  const restore = async operation => (await db.query('select public.imprelio_restore_backup($1,$2) result',
+    [org, buildRestoreSubmission(inspection, operation)])).rows[0].result;
+  const auditCount = async () => (await db.query('select count(*)::int as total from public.workspace_change_events')).rows[0].total;
+  const before = await auditCount();
+  const expected = { clients: { ready: 1, duplicates: 0, blocked: 0 }, sites: { ready: 1, duplicates: 0, blocked: 0 },
+    interventions: { ready: 2, duplicates: 0, blocked: 4, availability_blocked: 4 } };
+  assert.deepEqual(await restore('preview'), expected);
+  assert.deepEqual(await restore('preview'), expected);
+  assert.equal(await auditCount(), before);
+  assert.deepEqual((await db.query('select id from public.interventions')).rows, [{ id: liveJob.id }]);
+  assert.deepEqual((await db.query('select id from public.clients')).rows, [{ id: customer }]);
+
+  assert.deepEqual(await restore('restore'), expected);
+  assert.deepEqual((await db.query('select number from public.sites where id=$1', [newSite])).rows, [{ number: 2 }]);
+  const { rows } = await db.query('select id from public.interventions');
+  assert.deepEqual(new Set(rows.map(row => row.id)), new Set([liveJob.id, adjacent.id, historic.id]));
+  const retry = await restore('restore');
+  assert.deepEqual(retry.interventions, { ready: 0, duplicates: 2, blocked: 4, availability_blocked: 4 });
+  await db.exec('reset role');
+  assert.deepEqual((await db.query('select source_id from imprelio_private.schedule_absence_exclusions')).rows, []);
+});

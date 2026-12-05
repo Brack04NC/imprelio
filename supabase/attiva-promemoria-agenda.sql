@@ -5,9 +5,6 @@
 
 begin;
 
-create extension if not exists pg_cron;
-create extension if not exists pg_net with schema extensions;
-
 do $$
 begin
   if to_regclass('vault.decrypted_secrets') is null then
@@ -29,6 +26,9 @@ begin
   end if;
 end;
 $$;
+
+create extension if not exists pg_cron;
+create extension if not exists pg_net with schema extensions;
 
 select cron.schedule(
   'imprelio-promemoria-agenda',

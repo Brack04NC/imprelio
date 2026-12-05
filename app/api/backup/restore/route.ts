@@ -19,12 +19,32 @@ export async function POST(request: Request) {
   }
 
   const declaredBytes = Number(request.headers.get('content-length') ?? 0);
-  if (declaredBytes > restoreDataLimits.requestBytes) return json({ error: 'I dati superano il limite di un singolo ripristino.' }, 413);
-  const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > restoreDataLimits.requestBytes) return json({ error: 'I dati superano il limite di un singolo ripristino.' }, 413);
+  const tooLarge = () => json({ error: 'I dati superano il limite di un singolo ripristino.' }, 413);
+  if (declaredBytes > restoreDataLimits.requestBytes) return tooLarge();
+  const invalid = () => json({ error: 'I dati del ripristino non sono validi.' }, 400);
+  const reader = request.body?.getReader();
+  if (!reader) return invalid();
   let payload;
-  try { payload = parseRestoreSubmission(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); }
-  catch { return json({ error: 'I dati del ripristino non sono validi.' }, 400); }
+  try {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > restoreDataLimits.requestBytes) {
+        void reader.cancel().catch(() => undefined);
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes));
+    payload = parseRestoreSubmission(JSON.parse(decoded));
+  } catch {
+    return invalid();
+  } finally {
+    reader.releaseLock();
+  }
   if (payload.source_org !== org) return json({ error: 'Seleziona l’azienda indicata nel manifesto del backup.' }, 409);
 
   const { data, error } = await db.rpc('imprelio_restore_backup', { org, payload });

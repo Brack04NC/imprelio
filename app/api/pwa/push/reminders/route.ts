@@ -9,11 +9,16 @@ export async function GET(request: Request) {
     return Response.json({ error: 'Accesso negato.' }, { status: 401, headers });
   }
   const credentials = pwaPushCredentials();
-  if (!credentials) return Response.json({ error: 'Notifiche push non configurate.' }, { status: 503, headers });
+  if (!credentials) {
+    console.warn('Promemoria agenda: configurazione push mancante.');
+    return Response.json({ error: 'Notifiche push non configurate.' }, { status: 503, headers });
+  }
   try {
     const delivery = await dispatchAgendaReminders(credentials);
+    if (delivery.checked || delivery.failed) console.info('Promemoria agenda: esito invio.', delivery);
     return Response.json(delivery, { headers, status: delivery.failed ? 503 : 200 });
   } catch {
+    console.error('Promemoria agenda: esecuzione non completata.');
     return Response.json({ error: 'Invio non completato.' }, { status: 503, headers });
   }
 }

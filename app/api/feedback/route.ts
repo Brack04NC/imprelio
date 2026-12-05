@@ -21,14 +21,21 @@ function unavailable(code?: string) {
 export async function GET(request: NextRequest) {
   const rawPage = request.nextUrl.searchParams.get('pagina') ?? '1';
   const page = Number(rawPage);
+  const reference = request.nextUrl.searchParams.get('riferimento');
+  if (reference !== null && !idSchema.safeParse(reference).success) return failure('Riferimento non valido.', 400);
   if (!/^\d{1,4}$/.test(rawPage) || page < 1 || page > feedbackMaxPage) {
     return failure('Pagina delle segnalazioni non valida.', 400);
   }
   try {
     const { db, signedIn } = await session();
     if (!db || !signedIn) return failure('Accedi a Imprelio per continuare.', 401);
-    const { data, error } = await db.rpc('imprelio_feedback_inbox', { requested_page: page });
+    const { data, error } = reference
+      ? await db.rpc('imprelio_feedback_lookup', { report_id: reference })
+      : await db.rpc('imprelio_feedback_inbox', { requested_page: page });
     if (error?.code === '42501') return failure('L’elenco è riservato agli amministratori della piattaforma.', 403);
+    if (reference && ['42883', 'PGRST202'].includes(error?.code ?? '')) {
+      return failure('Applica la migrazione 079 per cercare le segnalazioni per riferimento.', 503);
+    }
     if (error) return unavailable(error.code) ?? failure('Impossibile caricare le segnalazioni. Riprova.', 500);
     return NextResponse.json(feedbackInboxSchema.parse(data), { headers });
   } catch {

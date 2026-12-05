@@ -104,4 +104,32 @@ test('La coda email prende solo nuove segnalazioni e coordina conferme, scadenze
   const capped = (await db.query(`select email_next_attempt_at between clock_timestamp() + interval '59 minutes'
     and clock_timestamp() + interval '60 minutes' as capped from imprelio_private.feedback_reports where id=$1`, [batch[0].id])).rows[0];
   assert.deepEqual(capped, { capped: true });
+
+  await db.query(`update imprelio_private.feedback_reports set created_at=now() - interval '2 hours'
+    where id=any($1::uuid[])`, [entries.map(entry => entry.id)]);
+  await signIn();
+  const pending = await send();
+  await db.exec('reset role');
+  await db.exec(await readFile(new URL('../supabase/migrations/202611180079_privacy_segnalazioni.sql', import.meta.url), 'utf8'));
+  await db.query(`update imprelio_private.feedback_reports set email_next_attempt_at=clock_timestamp()
+    where id=$1`, [batch[0].id]);
+
+  await signIn();
+  const afterUpgrade = await send();
+  await db.exec('set role service_role');
+  const claimCurrent = async id => (await db.query('select public.imprelio_claim_feedback_email_v2($1) as notices', [id])).rows[0].notices;
+  assert.deepEqual(await claim(pending), []);
+  for (const id of [pending, afterUpgrade]) {
+    const [claimed] = await claimCurrent(id);
+    assert.equal(claimed.id, id);
+    assert.equal(claimed.email_content_version, 2);
+    assert.equal(claimed.title, null);
+    assert.equal(claimed.description, null);
+    assert.equal(await finish(id, 1, true), true);
+    assert.deepEqual(await claimCurrent(id), []);
+  }
+  const [retried] = await claim(batch[0].id);
+  assert.equal(retried.email_content_version, 1);
+  assert.equal(retried.title, 'Idee per il programma');
+  assert.equal(retried.description, 'Segnalazione di prova');
 });

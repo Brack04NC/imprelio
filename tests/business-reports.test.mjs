@@ -45,7 +45,7 @@ test('Distingue fatturato, saldi aperti e pagamenti usando le date e i centesimi
     invoice('Senza righe', '0', { lines: [] }),
     invoice('Senza direzione', '900', { fields: { direction: '' } }),
     invoice('Senza data', '700', { record_date: null }),
-    invoice('Archiviata', '400', { archived: true }),
+    invoice('Bozza archiviata', '400', { archived: true, status: 'draft' }),
     record('Ordine', 'order', { fields: { direction: 'outgoing', vat: '22' }, lines: [line('500')] }),
   ] }, period, today);
 
@@ -70,6 +70,18 @@ test('Distingue fatturato, saldi aperti e pagamenti usando le date e i centesimi
   assert.equal(report.invoices.find(row => row.id === 'Emessa senza cantiere').overdue, false);
   assert.equal(report.invoices.find(row => row.id === 'Emessa l’anno prima'), undefined);
   assert.deepEqual(report.settledInvoices.map(row => row.id), ['Ricevuta saldata nel periodo', 'Emessa l’anno prima']);
+});
+
+test('Archiviare una fattura la lascia nei resoconti e annullarla la esclude dai saldi', () => {
+  const paid = invoice('Saldata', '1000', { status: 'paid', fields: { paid_date: today } });
+  const received = invoice('Ricevuta', '250', { fields: { direction: 'incoming' } });
+  const report = records => buildBusinessReport({ sites, jobs: [], quotes: [], assignments: null, records }, period, today);
+  const before = report([paid, received]);
+  assert.equal(before.summary.revenue, 100000n);
+  assert.equal(before.summary.collected, 122000n);
+  assert.equal(before.summary.cost, 25000n);
+  assert.deepEqual(report([{ ...paid, archived: true }, { ...received, archived: true }]), before);
+  assert.deepEqual(report([{ ...paid, status: 'cancelled' }, received]), report([received]));
 });
 
 test('I periodi molto ampi mantengono i totali senza allocare i mesi vuoti', () => {

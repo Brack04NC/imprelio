@@ -5,7 +5,8 @@ import { weeklyProgramData } from '../lib/weekly-program.ts';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Il Programma conserva più fasce del giorno e applica insieme tutti i controlli', async t => {
-  const db = await openReferenceSchema();
+  // These legacy writer contracts were exposed through 074. New clients use v6.
+  const db = await openReferenceSchema('202611180074');
   t.after(() => db.close());
   const [org, otherOrg, actor, stranger, client, site, secondSite, worker, crew, article, vehicle, spare] = Array.from({ length: 12 }, randomUUID);
   const day = '2026-03-25';

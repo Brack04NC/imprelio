@@ -217,10 +217,11 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
   const summary = { ...emptyFinancials(), collected: 0n, paid: 0n, drafts: 0, incomplete: 0, missingPaidDate: 0 };
   const invoices: ReportInvoice[] = [];
   const settledInvoices: ReportInvoice[] = [];
-  const currentRecords = [...new Map(data.records.map(record => [record.id, record])).values()].filter(record => !record.archived);
+  const records = [...new Map(data.records.map(record => [record.id, record])).values()];
+  const currentRecords = records.filter(record => !record.archived);
   const scopedRecords = currentRecords.filter(record => inSite(record.site_id));
   const stockArticles = currentRecords.filter(isStockArticle);
-  const stock = getWarehouseAvailability(currentRecords);
+  const stock = getWarehouseAvailability(currentRecords, today);
   const jobsByKind: Record<JobKind, number> = { survey: 0, assembly: 0, adjustment: 0, dismantling: 0, other: 0 };
   const clients = new Set(sites.map(site => site.client_id || site.client.trim().toLowerCase()).filter(Boolean));
   const sitesByStatus: Record<SiteState, number> = { active: 0, planned: 0, paused: 0, closed: 0 };
@@ -242,8 +243,11 @@ export function buildBusinessReport(data: ReportData, filters: ReportFilters, to
       case 'order': if (inPeriod(record.record_date)) activity.orders += 1; break;
       case 'estimate': if (inPeriod(record.record_date)) activity.estimates += 1; break;
     }
-    if (record.kind !== 'invoice') continue;
+  }
 
+  for (const record of records) {
+    if (record.kind !== 'invoice' || !inSite(record.site_id) || record.status === 'cancelled'
+      || (record.archived && record.status !== 'open' && record.status !== 'paid')) continue;
     const siteRow = record.site_id ? siteRows.get(record.site_id) : unassigned;
     const { row, amounts } = invoiceDetail(record, siteRow?.name ?? 'Cantiere non disponibile', today);
     const { direction } = row;

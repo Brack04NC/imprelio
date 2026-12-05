@@ -51,7 +51,8 @@ export type WeeklyProgramAction = z.infer<typeof weeklyProgramActions>;
 export type WeeklyProgramHours = { start_time?: string | null; end_time?: string | null; time_slots?: readonly WeeklyProgramTimeSlot[] | null };
 
 const stock = z.string().regex(/^-?\d+(?:\.\d{1,3})?$/);
-const article = z.object({ id, title: z.string(), unit: z.string(), quantity: stock, available: z.boolean().optional() });
+const article = z.object({ id, title: z.string(), unit: z.string(), quantity: stock, available: z.boolean().optional(),
+  quantities_by_day: z.record(date, stock).optional() });
 const vehicle = z.object({
   id, title: z.string(), status: z.string(), kind: z.literal('article'),
   archived: z.boolean(), fields: z.record(z.string(), z.string()),
@@ -189,9 +190,10 @@ export function isWeeklyVehicleDay(periods: readonly VehiclePeriod[], workDate: 
 
 export function weeklyEquipmentAvailable(article: WeeklyProgramArticle, bookings: readonly WeeklyProgramEquipment[],
   workDate: string, excludeId?: string, times?: WeeklyProgramHours) {
-  const [whole, fraction = ''] = article.quantity.replace(/^-/, '').split('.');
+  const quantity = article.quantities_by_day?.[workDate] ?? article.quantity;
+  const [whole, fraction = ''] = quantity.replace(/^-/, '').split('.');
   const balance = BigInt(whole) * 1000n + BigInt(fraction.padEnd(3, '0'));
-  const available = article.quantity.startsWith('-') ? -balance : balance;
+  const available = quantity.startsWith('-') ? -balance : balance;
   const requested = weeklyTimeSlots(times);
   const windows = requested.length ? requested : [{ start_time: '00:00', end_time: '24:00' }];
   let peak = 0n;

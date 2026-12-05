@@ -4,7 +4,8 @@ import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Il Programma salva personale e risorse insieme e annulla tutto in caso di conflitto', async t => {
-  const db = await openReferenceSchema();
+  // These legacy writer contracts were exposed through 074. New clients use v6.
+  const db = await openReferenceSchema('202611180074');
   t.after(() => db.close());
   const [org, actor, outsider, client, site, otherSite, worker, crew, article, van, maintained, scaffold] = Array.from({ length: 12 }, randomUUID);
   const day = '2026-03-25';

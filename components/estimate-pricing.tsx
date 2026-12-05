@@ -544,7 +544,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
             const excluded = new Set(pending.map(row => row.index));
             setDraft(current => current && { ...current, items: current.items.map((item, index) => excluded.has(index) ? { ...item, selected: false } : item) });
           }}>Escludi voci da verificare</button>}
-          <span>{included.length} incluse</span>
+          <span>{included.length} {included.length === 1 ? 'voce inclusa' : 'voci incluse'}</span>
         </div>
         <div className={styles.review}>
           {filtered.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage).map(row => {
@@ -638,7 +638,7 @@ const CompanyPriceList = memo(function CompanyPriceList({ listino, openRate }: {
   listino: EstimateRate[]; openRate: (rate: EstimateRate, trigger: HTMLElement) => void;
 }) {
   return <details className={`panel ${styles.details}`}>
-    <summary><ClipboardList size={18}/> Listino aziendale <span>{listino.length} prezzi</span></summary>
+    <summary><ClipboardList size={18}/> Listino aziendale <span>{listino.length} {listino.length === 1 ? 'prezzo' : 'prezzi'}</span></summary>
     <div className={styles.panelContent}>
       <p>All’importazione il listino compila il prezzo delle voci compatibili per codice o testo, unità e durata del noleggio.</p>
       <button className="button secondary" onClick={event => openRate(newRate(), event.currentTarget)}><Plus size={17}/> Aggiungi prezzo</button>

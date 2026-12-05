@@ -7,14 +7,22 @@ import { ArrowUpRight, Building2, Mail, Plus, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { requestWorkspace } from '@/lib/client-api';
 import { demoKey, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
-import { actionSchema, type Access, type Action, type Identity, type Member } from '@/lib/domain';
+import { actionSchema, invitationValidityMs, type Access, type Action, type Identity, type Invitation, type Member } from '@/lib/domain';
 import { managedRoles, organizationRoleLabels, type ManagedRole } from '@/lib/organization-roles';
 import type { SiteOption } from '@/lib/operation-types';
 import { demoMemberProfileChange, memberProfileAliasMaxLength, memberProfileIconLabels, memberProfileIcons, type MemberProfileIcon } from '@/lib/member-profile';
-import { Drawer } from './editor';
+import { Drawer, focusOnDialogOpen } from './editor';
 import { Shell } from './shell';
 import { UserAvatar } from './user-avatar';
 import styles from './access-page.module.css';
+
+const invitationDate = new Intl.DateTimeFormat('it-IT', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Rome' });
+
+function expiryTime(entry: Invitation, demo: boolean) {
+  const timestamp = entry.expires_at ? Date.parse(entry.expires_at)
+    : demo ? Date.parse(entry.created_at) + invitationValidityMs : NaN;
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
 
 function memberStatus(person: Member) {
   return organizationRoleLabels[person.role] + ' · ' + (person.active ? 'Attivo' : 'Disattivato');
@@ -121,14 +129,19 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
   const [invite, setInvite] = useState(false);
   const [profile, setProfile] = useState<Member | null>(null);
   const [memberScope, setMemberScope] = useState<Member | null>(null);
+  const [invitationToCancel, setInvitationToCancel] = useState<Invitation | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const inFlight = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const inviteButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => { if (identity.demo) setAccess(getDemo(today).access); }, [identity.demo, today]);
-  function close() { setInvite(false); setProfile(null); setMemberScope(null); setError(''); requestAnimationFrame(() => trigger.current?.focus()); }
+  function close() {
+    setInvite(false); setProfile(null); setMemberScope(null); setInvitationToCancel(null); setError('');
+    requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : inviteButton.current)?.focus());
+  }
   async function run(action: Action) {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -151,8 +164,9 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
         }
       }
       if (action.action === 'memberProfile') setNotice('Profilo aggiornato.');
+      else if (action.action === 'cancelInvitation') setNotice('Invito annullato.');
       else setNotice(action.action === 'invite' ? (identity.demo ? 'Invito aggiunto nella demo.' : 'Email di invito inviata.') : 'Accesso aggiornato.');
-      if (invite || profile || memberScope) close();
+      if (invite || profile || memberScope || invitationToCancel) close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Operazione non riuscita.');
       if (action.action === 'invite' && !identity.demo) {
@@ -162,9 +176,12 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
   }
 
   const rolesAvailable = identity.demo || access.rolesAvailable === true;
+  const canCancelInvitation = identity.demo || access.invitationExpiryAvailable === true;
+  const now = Date.now();
+  const activeInvites = access.invitations.filter(entry => (expiryTime(entry, identity.demo) ?? Infinity) > now).length;
 
   return <Shell identity={identity} section="accessi">
-    <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita utenti e assegna ruoli e cantieri.</p></div><button className="button primary" aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; setError(''); setInvite(true); }}><Plus size={19}/> Invita utente</button></section>
+    <section className="page-header"><div><h1>Gestione accessi</h1><p>Invita utenti e assegna ruoli e cantieri.</p></div><button ref={inviteButton} className="button primary" aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; setError(''); setInvite(true); }}><Plus size={19}/> Invita utente</button></section>
     {!identity.demo && <p className="back-link"><Link className="button text-button" href={`/accessi/cronologia?azienda=${identity.org.id}`} prefetch={false}>Cronologia delle modifiche <ArrowUpRight size={16} aria-hidden="true"/></Link></p>}
     {platformAccess && <section className="panel access-panel" aria-labelledby="platform-access-title">
       <header className="panel-header">
@@ -181,7 +198,7 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
       </div>
     </section>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
-    {error && !invite && !profile && !memberScope && <p role="alert" className="form-error">{error}</p>}
+    {error && !invite && !profile && !memberScope && !invitationToCancel && <p role="alert" className="form-error">{error}</p>}
     <section className="panel access-panel">
       <header className="panel-header"><div><h2>Utenti</h2><p>{access.members.length} profili</p></div><span className="agenda-heading-icon"><Users size={20}/></span></header>
       <ul className={`access-list ${styles.members}`}>{access.members.map(person => <li key={person.user_id}>
@@ -199,9 +216,42 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
       </li>)}</ul>
     </section>
     <section className="panel access-panel">
-      <header className="panel-header"><div><h2>Inviti in attesa</h2><p>{access.invitations.length} {access.invitations.length === 1 ? 'invito' : 'inviti'}</p></div><span className="agenda-heading-icon"><Mail size={20}/></span></header>
-      {access.invitations.length ? <ul className="access-list">{access.invitations.map(entry => <li key={entry.email}><div><strong>{entry.email}</strong><small>{organizationRoleLabels[entry.role ?? 'coordinator']}</small></div><button className="button secondary" disabled={busy} onClick={() => run({ action: 'invite', email: entry.email, role: entry.role, all_sites: entry.all_sites, site_ids: entry.site_ids })}>Reinvia</button></li>)}</ul> : <div className="empty">Nessun invito in attesa.</div>}
+      <header className="panel-header"><div><h2>Inviti</h2><p>{activeInvites} in attesa</p></div><span className="agenda-heading-icon"><Mail size={20}/></span></header>
+      {access.invitations.length ? <ul className={`access-list ${styles.invitations}`}>{access.invitations.map(entry => {
+        const expiry = expiryTime(entry, identity.demo);
+        const expired = expiry !== null && expiry <= now;
+        return <li key={entry.email}>
+          <div><strong>{entry.email}</strong><small>{organizationRoleLabels[entry.role ?? 'coordinator']}</small>
+            {expiry !== null && <small>{expired ? 'Scaduto il ' : 'Scade il '}<time dateTime={new Date(expiry).toISOString()}>{invitationDate.format(expiry)}</time></small>}
+          </div>
+          <span className={styles.actions}>
+            <button type="button" className="button secondary" disabled={busy}
+              onClick={() => run({ action: 'invite', email: entry.email, role: entry.role, all_sites: entry.all_sites, site_ids: entry.site_ids })}>
+              {expired ? 'Rinnova e invia' : 'Reinvia'}
+            </button>
+            {canCancelInvitation && <button type="button" className="button secondary" disabled={busy} aria-haspopup="dialog"
+              onClick={event => { trigger.current = event.currentTarget; setError(''); setInvitationToCancel(entry); }}>
+              Annulla invito<span className="sr-only"> a {entry.email}</span>
+            </button>}
+          </span>
+        </li>;
+      })}</ul> : <div className="empty">Nessun invito in attesa.</div>}
     </section>
+    {invitationToCancel && <Drawer title="Annulla invito" busy={busy} onClose={close} presentation="popup">
+      <form className="editor-form" onSubmit={event => {
+        event.preventDefault();
+        void run({ action: 'cancelInvitation', email: invitationToCancel.email });
+      }}>
+        <div className="form-grid drawer-fields">
+          <p>Dopo l’annullamento, <strong>{invitationToCancel.email}</strong> non potrà usare questo invito per entrare nell’azienda.</p>
+          {error && <p role="alert" className="form-error">{error}</p>}
+        </div>
+        <footer className={`drawer-footer ${styles.confirmationActions}`}>
+          <button ref={focusOnDialogOpen} type="button" className="button secondary" disabled={busy} onClick={close}>Mantieni invito</button>
+          <button type="submit" className="button primary" disabled={busy}>Conferma annullamento</button>
+        </footer>
+      </form>
+    </Drawer>}
     {(invite || memberScope) && <MemberScopeEditor key={memberScope?.user_id ?? 'invite'} person={memberScope ?? undefined}
       sites={sites} rolesAvailable={rolesAvailable} busy={busy} error={error} onClose={close} onSave={run}/>}
     {profile && <MemberProfileEditor key={profile.user_id} person={profile} defaultName={memberDefaultName(profile, identity)}

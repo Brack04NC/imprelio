@@ -51,7 +51,10 @@ function readJobs(db: Database, org: string, filters: ReportFilters): Promise<Re
 function readRecords(db: Database, org: string, kinds: readonly OperationKind[], site = '', period?: ReportFilters) {
   return readPages<OperationRecord>((from, to) => {
     const query = db.from('operation_records').select(recordColumns).eq('organization_id', org)
-      .eq('archived', false).in('kind', kinds);
+      .in('kind', kinds);
+    if (kinds.length === 1 && kinds[0] === 'invoice') {
+      query.neq('status', 'cancelled').or('archived.eq.false,status.in.(open,paid)');
+    } else query.eq('archived', false);
     if (site) query.eq('site_id', site);
     if (period) query.gte('record_date', period.from).lte('record_date', period.to);
     return query.order('id').range(from, to);

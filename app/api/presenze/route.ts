@@ -66,6 +66,7 @@ export async function POST(request: NextRequest) {
     if (code === '23P01') return failure(attendanceOverlapError, 409, entry);
     if (code === 'PT422') return failure('Conferma espressamente la rettifica della malattia.', 422);
     if (batch && (code === '23505' || code === 'PT409')) return failure('Una registrazione esiste già con dati diversi. Aggiorna il calendario.', 409, entry);
+    if (code === 'PT409') return failure('La registrazione è cambiata. Aggiorna il calendario e verifica i dati.', 409);
     if (code === '22023') return failure('Controlla data, orari e luogo di lavoro.', 400);
     if (code === 'P0002' || code === '23503') return failure('Persona, cantiere o registrazione non disponibile.', 404, entry);
     if (code === '42501') return failure('Azienda non accessibile.', 403);

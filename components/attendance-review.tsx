@@ -63,9 +63,12 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
   if (person) query.set('persona', person);
   if (site) query.set('cantiere', site);
   const endpoint = '/api/presenze/proposte?' + query;
-  const key = `${endpoint}|${revision}`;
+  const account = identity.accountId ?? identity.email;
+  const key = JSON.stringify([account, identity.org.role, endpoint, revision]);
   const [snapshot, setSnapshot] = useState<{ key: string; feed?: ProposalFeed; failed?: boolean } | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const summary = useRef<{ key: string; readAt: number; totals: Pick<ProposalFeed, 'counts' | 'confirmedMinutes'> } | null>(null);
+  const summaryKey = JSON.stringify([identity.org.id, account, identity.org.role, month, person, site, revision, refresh]);
   const current = snapshot?.key === key ? snapshot : null;
   const hasTodayPlans = current?.feed?.proposals.some(row => row.status === 'planned' && row.work_date === romeDate()) ?? false;
 
@@ -78,8 +81,17 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
         if (!response.ok) throw new Error();
         return await response.json() as ProposalFeed;
       }
-      let feed = await readPage(endpoint);
-      if (!controller.signal.aborted) setSnapshot({ key, feed });
+      const previous = summary.current;
+      const cached = day && previous?.key === summaryKey && Date.now() - previous.readAt < 30_000 ? previous.totals : null;
+      let feed = await readPage(cached ? `${endpoint}&riepilogo=0` : endpoint);
+      if (controller.signal.aborted) return;
+      if (feed.reviewEnabled) {
+        if (cached && feed.confirmedMinutes === null) feed = { ...feed, ...cached };
+        else if (feed.confirmedMinutes !== null) {
+          summary.current = { key: summaryKey, readAt: Date.now(), totals: { counts: feed.counts, confirmedMinutes: feed.confirmedMinutes } };
+        }
+      }
+      setSnapshot({ key, feed });
       while (feed.next && !controller.signal.aborted) {
         const page = await readPage(`${endpoint}&dopo=${encodeURIComponent(feed.next)}`);
         if (page.next === feed.next) throw new Error();
@@ -95,7 +107,7 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
       }));
     });
     return () => controller.abort();
-  }, [identity.demo, endpoint, key, refresh]);
+  }, [identity.demo, day, endpoint, key, summaryKey]);
 
   useEffect(() => {
     if (identity.demo) return;
@@ -214,7 +226,7 @@ export function AttendanceMonthReview({ identity, feed, people, sites, onAction,
   const pendingMinutes = pendingRows.reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
   const futureMinutes = feed.proposals.filter(row => row.status === 'planned' && !row.reason)
     .reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
-  const canReviewPerson = (id: string) => feed.canReview && people.get(id)?.archived === false;
+  const canReviewPerson = (id: string) => feed.canReview && people.has(id);
   const selectedRows = rows.filter(row => row.status === 'pending' && selected.has(row.id) && canReviewPerson(row.person_id));
   const selectedPeriods = selectedRows.reduce((total, row) => total + Math.max(row.periods?.length ?? 0, 1), 0);
   const selectableIds = visible.filter(row => row.status === 'pending' && canReviewPerson(row.person_id)).map(row => row.id);

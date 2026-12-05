@@ -4,6 +4,14 @@
   gap: 8px;
 }
 
+.invitations strong, .confirmationActions {
+  overflow-wrap: anywhere;
+}
+
+.confirmationActions {
+  flex-wrap: wrap;
+}
+
 .platformLinks {
   display: flex;
   flex-wrap: wrap;
@@ -117,6 +125,9 @@
   .members li {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
+  }
+  .invitations li {
+    display: grid;
   }
   .actions {
     grid-column: 1 / -1;

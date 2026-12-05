@@ -42,6 +42,7 @@ const tables: Table[] = [
   { name: 'organization_branding', columns: 'organization_id,sidebar_name,sidebar_logo,updated_at', order: 'organization_id' },
 ];
 const regionalTables = ['regional_catalog_sources', 'regional_catalogs', 'regional_catalog_entries', 'regional_pricing_beta'];
+const controlTables = ['site_period_budgets', 'person_hourly_costs', 'attendance_reviews'];
 
 function* jsonArray(rows: readonly unknown[]) {
   yield '[';
@@ -123,13 +124,15 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
       after = last;
     }
   }
-  async function* regional(name: string) {
+  async function* privateDataset(name: string, type: 'regional' | 'control') {
     let after: string | undefined;
     for (;;) {
       signal.throwIfAborted();
       await check?.();
-      const query = db.rpc('imprelio_backup_regional_rows', { org, dataset: name }).order('key').limit(pageSize);
-      if (after) query.gt('key', after);
+      const query = type === 'regional'
+        ? db.rpc('imprelio_backup_regional_rows', { org, dataset: name }).order('key').limit(pageSize)
+        : db.rpc('imprelio_backup_control_rows', { org, dataset: name, after_key: after ?? null }).order('key');
+      if (after && type === 'regional') query.gt('key', after);
       const { data, error } = await query.abortSignal(signal);
       if (error) {
         if (!after && ['42883', 'PGRST202'].includes(error.code)) { unavailable.push({ dataset: name }); return; }
@@ -139,7 +142,7 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
       for (const row of page) yield row.data;
       if (page.length < pageSize) return;
       const last = page.at(-1)?.key;
-      if (!last || last === after) throw new Error('Lettura incompleta del prezzario.');
+      if (!last || last === after) throw new Error('Lettura incompleta dei dati di backup.');
       after = last;
     }
   }
@@ -159,7 +162,9 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
     }
   }
   return [...tables.map(table => ({ name: table.name, rows: dataset(table) })),
-    ...regionalTables.map(name => ({ name, rows: regional(name) })), { name: 'trash_summary', rows: trash() }];
+    ...regionalTables.map(name => ({ name, rows: privateDataset(name, 'regional') })),
+    ...controlTables.map(name => ({ name, rows: privateDataset(name, 'control') })),
+    { name: 'trash_summary', rows: trash() }];
 }
 
 function includeBackupRow(name: string, row: Rows[number], sites: Set<unknown>, originals: BackupSnapshot['originals']) {

@@ -16,6 +16,21 @@ test('La verifica Supabase legge le firme effettive anche senza una cronologia C
   assert.ok(clean.controlli > 200);
   await db.exec('rollback');
 
+  const [constraint] = (await db.query(`select pg_get_constraintdef(oid, false) as definition from pg_constraint
+    where conrelid = 'public.financial_accounts'::regclass and conname = 'financial_accounts_name_check'`)).rows;
+  // Reparse the same expression as pg_restore does when loading the schema.
+  await db.exec('begin');
+  await db.exec(`alter table public.financial_accounts drop constraint financial_accounts_name_check;
+    alter table public.financial_accounts add constraint financial_accounts_name_check ${constraint.definition}`);
+  assert.equal((await check()).esito, 'OK');
+  await db.exec(`alter table public.financial_accounts drop constraint financial_accounts_name_check;
+    alter table public.financial_accounts add constraint financial_accounts_name_check
+    check (length(btrim(name)) between 1 and 119 and name ~ '[^[:space:]]')`);
+  const modified = await check();
+  assert.equal(modified.esito, 'SCHEMA_DA_VERIFICARE');
+  assert.ok(modified.differenze.some(item => item.oggetto === 'public.financial_accounts.financial_accounts_name_check'));
+  await db.exec('rollback');
+
   await db.exec(`
     alter table imprelio_private.trashed_records disable row level security;
     alter table public.document_imports disable row level security;

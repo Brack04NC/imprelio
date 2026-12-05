@@ -39,13 +39,15 @@ export function readLocalWeeklyProgram(today: string, weekStart: string): Weekly
   const equipment = readLocalWeeklyEquipment().filter(row => inWeek(row.work_date)
     && knownSites.has(row.site_id) && assigneeIds.has(row.assignee_id) && records.has(row.article_id));
   const linkedArticles = new Set(equipment.map(row => row.article_id));
-  const balances = getWarehouseAvailability(warehouse);
+  const balances = getWarehouseAvailability(warehouse, today);
+  const stockByDay = week.days.map(day => [day, getWarehouseAvailability(warehouse, day)] as const);
   const articles = warehouse.flatMap(record => {
     if (record.kind !== 'article') return [];
     const available = !record.archived && record.status === 'active' && record.fields.category === 'equipment';
     if (!available && !linkedArticles.has(record.id)) return [];
     return [{ id: record.id, title: record.title, unit: record.fields.unit ?? '',
-      quantity: warehouseQuantity(balances.get(record.id) ?? 0n), available }];
+      quantity: warehouseQuantity(balances.get(record.id) ?? 0n), available,
+      quantities_by_day: Object.fromEntries(stockByDay.map(([day, stock]) => [day, warehouseQuantity(stock.get(record.id) ?? 0n)])) }];
   });
   const vehicleAssignments = localVehicleAssignments(today).filter(row => records.has(row.vehicle_id)
     && (!row.site_id || knownSites.has(row.site_id)) && (!row.assignee_id || assigneeIds.has(row.assignee_id))

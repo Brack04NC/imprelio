@@ -20,21 +20,30 @@ const query = z.object({
   cantiere: z.uuid().toLowerCase().optional(),
   giorno: z.iso.date().optional(),
   dopo: z.string().regex(/^(?:\d{4}-\d{2}-\d{2}~)?[0-9a-f]{32}$/).optional(),
+  riepilogo: z.literal('0').optional(),
 });
 
 export async function GET(request: NextRequest) {
   const params = query.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!params.success) return fail('Controlla azienda, mese e filtri.', 400);
-  const { azienda, mese, persona, cantiere, giorno, dopo } = params.data;
+  const { azienda, mese, persona, cantiere, giorno, dopo, riepilogo } = params.data;
   if (giorno && !giorno.startsWith(mese + '-')) return fail('Scegli un giorno del mese selezionato.', 400);
   const { identity, db } = await session(azienda);
   if (!identity || identity.org.id !== azienda) return fail('Azienda non accessibile.', 403);
   const { from, to } = attendanceMonthRange(mese);
   if (!db) return NextResponse.json({ ...emptyPage, reviewEnabled: false, canReview: false }, { headers });
-  const { data, error } = await db.rpc('imprelio_attendance_proposals', {
+  const args = {
     org: azienda, date_from: from, date_to: to, person: persona ?? null, site: cantiere ?? null,
     chosen_day: giorno ?? null, after_id: dopo ?? null,
-  }).abortSignal(request.signal);
+  };
+  let result;
+  if (giorno && riepilogo === '0') {
+    result = await db.rpc('imprelio_attendance_proposal_page', { ...args, include_summary: false }).abortSignal(request.signal);
+  }
+  if (!result || isAttendanceMigrationMissing(result.error)) {
+    result = await db.rpc('imprelio_attendance_proposals', args).abortSignal(request.signal);
+  }
+  const { data, error } = result;
   if (isAttendanceMigrationMissing(error)) {
     return NextResponse.json({ ...emptyPage, reviewEnabled: false, canReview: false }, { headers });
   }

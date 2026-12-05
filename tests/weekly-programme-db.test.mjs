@@ -5,7 +5,8 @@ import { weeklyProgramData } from '../lib/weekly-program.ts';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('Il Programma condivide le assegnazioni di cantiere, conserva le risorse e isola le aziende', async t => {
-  const db = await openReferenceSchema();
+  // These legacy writer contracts were exposed through 074. New clients use v6.
+  const db = await openReferenceSchema('202611180074');
   t.after(() => db.close());
   const [org, otherOrg, coordinator, outsider, client, otherClient, site, secondSite, otherSite] = Array.from({ length: 9 }, randomUUID);
   const [worker, crew, article, material, vehicle, maintained] = Array.from({ length: 6 }, randomUUID);

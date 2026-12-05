@@ -313,7 +313,7 @@ async function attendanceStatistics({ db, org, cursor }: Context) {
 
 async function stock({ db, org, cursor }: Context) {
   const records = await readOperations(db, org, 'magazzino');
-  const quantities = getWarehouseAvailability(records);
+  const quantities = getWarehouseAvailability(records, romeDate());
   return windowRows(records.filter(isStockArticle).map(article => {
     const available = quantities.get(article.id) ?? 0n;
     return titled({

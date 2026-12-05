@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { plusDays } from './domain.ts';
 import { demoSiteOptions, localOperations, operationSamples } from './operations-demo.ts';
-import { attendanceEntrySchema, attendanceMonthRange, attendanceOverlapError, attendanceOverlaps, validateAttendanceAction, validateAttendanceBatch,
+import { attendanceEntrySchema, attendanceMonthRange, attendanceOverlapError, attendanceOverlaps, attendancePersonAvailable, validateAttendanceAction, validateAttendanceBatch,
   type AttendanceAction, type AttendanceBatch, type AttendanceEntry, type AttendancePerson, type AttendanceSave } from './attendance.ts';
 
 export const attendanceKey = 'imprelio-attendance-v1';
@@ -9,7 +9,8 @@ const stored = z.array(attendanceEntrySchema);
 
 function peopleFrom(records: ReturnType<typeof operationSamples>): AttendancePerson[] {
   return records.flatMap(record => record.kind === 'employee' || record.kind === 'worker'
-    ? [{ id: record.id, name: record.title, kind: record.kind, archived: record.archived }] : [])
+    ? [{ id: record.id, name: record.title, kind: record.kind, archived: record.archived,
+      archived_at: record.archived ? record.updated_at : undefined }] : [])
     .sort((first, second) => first.name.localeCompare(second.name, 'it'));
 }
 
@@ -71,8 +72,8 @@ function requireLocalSite(siteId: string | null, sites: ReadonlySet<string>) {
   if (siteId && !sites.has(siteId)) throw new Error('Il cantiere non è disponibile.');
 }
 
-function localEntry({ action: _, ...data }: AttendanceSave, updated_at: string): AttendanceEntry {
-  return { ...data, updated_at };
+function localEntry({ id, person_id, work_date, kind, start_time, end_time, workplace, site_id }: AttendanceSave, updated_at: string): AttendanceEntry {
+  return { id, person_id, work_date, kind, start_time, end_time, workplace, site_id, updated_at };
 }
 
 export function writeLocalAttendance(today: string, input: AttendanceAction) {
@@ -80,14 +81,20 @@ export function writeLocalAttendance(today: string, input: AttendanceAction) {
   const entries = readLocal(today);
   const previous = entries.find(entry => entry.id === action.id);
   const people = localAttendancePeople(today);
-  const editable = (id: string) => people.some(person => person.id === id && !person.archived);
-  if (previous && !editable(previous.person_id)) throw new Error('Le registrazioni di una persona archiviata si possono consultare.');
+  const priorPerson = previous && people.find(person => person.id === previous.person_id);
+  if (previous && (!priorPerson || (priorPerson.archived && action.action === 'save' && action.person_id !== priorPerson.id))) {
+    throw new Error('La persona della registrazione non è più disponibile.');
+  }
+  if (action.expected_updated_at && (previous || action.action === 'save') && previous?.updated_at !== action.expected_updated_at) {
+    throw new Error('La registrazione è cambiata. Aggiorna il calendario e verifica i dati.');
+  }
   const remaining = entries.filter(entry => entry.id !== action.id);
   if (action.action === 'remove') {
     if (previous) localStorage.setItem(attendanceKey, JSON.stringify(remaining));
     return null;
   }
-  if (!editable(action.person_id)) throw new Error('La persona selezionata non è disponibile.');
+  if (!people.some(person => person.id === action.person_id && attendancePersonAvailable(person, action.work_date, action.end_time)))
+    throw new Error('La persona selezionata non è disponibile per questa fascia.');
   requireLocalSite(action.site_id, new Set(demoSiteOptions(today, true).map(site => site.id)));
   if (remaining.some(entry => attendanceOverlaps(action, entry))) throw new Error(attendanceOverlapError);
   const saved = localEntry(action, new Date().toISOString());
@@ -99,13 +106,14 @@ export function writeLocalAttendanceBatch(today: string, input: AttendanceBatch)
   const batch = validateAttendanceBatch(input);
   const entries = readLocal(today);
   const byId = new Map(entries.map(entry => [entry.id, entry]));
-  const people = new Map(localAttendancePeople(today).filter(person => !person.archived).map(person => [person.id, person]));
+  const people = new Map(localAttendancePeople(today).map(person => [person.id, person]));
   const sites = new Set(demoSiteOptions(today, true).map(site => site.id));
   const now = new Date().toISOString();
   const added: AttendanceEntry[] = [];
   const saved = batch.entries.map(action => {
     const person = people.get(action.person_id);
-    if (!person) throw new Error('Una delle persone selezionate non è più disponibile.');
+    if (!person || !attendancePersonAvailable(person, action.work_date, action.end_time))
+      throw new Error('Una delle persone selezionate non è disponibile per la fascia.');
     requireLocalSite(action.site_id, sites);
     const previous = byId.get(action.id);
     if (previous) {

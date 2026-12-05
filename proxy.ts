@@ -16,6 +16,7 @@ export async function proxy(request: NextRequest) {
   const cookiesToSet: Parameters<SetAllCookies>[0] = [];
   const responseHeaders = new Headers();
   const db = createServerClient(url, key, {
+    cookieOptions: { httpOnly: true, secure: process.env.NODE_ENV === 'production' },
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll: (entries, headers) => {

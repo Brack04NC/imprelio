@@ -270,8 +270,9 @@ export function WeeklyProgram({ identity, today, date, siteId = null }: {
       : unknownSite ? <section className="panel empty"><strong>Cantiere non disponibile</strong><Link href={href(date, null)} className="button secondary">Mostra tutti i cantieri</Link></section>
         : <>
           <nav className={styles.daySwitch} aria-label="Giorno del programma">
-            {days.map(day => <Link key={day} href={href(day)} prefetch={false} scroll={false} aria-current={day === date ? 'date' : undefined} aria-label={fullDay(day)}>
-              <span>{shortDay(day)}</span><strong>{Number(day.slice(8))}</strong>
+            {days.map(day => <Link key={day} href={href(day)} prefetch={false} scroll={false} aria-current={day === date ? 'date' : undefined}>
+              <span>{shortDay(day)}</span>{' '}<strong>{Number(day.slice(8))}</strong>
+              <span className="sr-only"> {formatDate(day, { month: 'long' })}</span>
             </Link>)}
           </nav>
           <div className={styles.grid}>

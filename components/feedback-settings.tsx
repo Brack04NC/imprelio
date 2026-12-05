@@ -1,7 +1,7 @@
 'use client';
 
 import { ChevronDown, CircleCheck, Send } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { Identity } from '@/lib/domain';
 import {
   feedbackInboxSchema, feedbackInputSchema, feedbackKindLabels, feedbackKinds,
@@ -31,6 +31,9 @@ const descriptionGuide = {
 const submitError = 'Impossibile confermare l’invio. Riprova.';
 const inboxError = 'Impossibile caricare le segnalazioni ricevute.';
 const dateTime = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Rome' });
+const subscribeToHydration = () => () => {};
+const clientSnapshot = () => true;
+const serverSnapshot = () => false;
 
 export function FeedbackSettings(props: FeedbackSettingsProps) {
   const { identity } = props;
@@ -47,6 +50,7 @@ function OrganizationFeedback({ identity, canReadInbox }: FeedbackSettingsProps)
 }
 
 function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSent: () => void }) {
+  const ready = useSyncExternalStore(subscribeToHydration, clientSnapshot, serverSnapshot);
   const [draft, setDraft] = useState(emptyDraft);
   const [errors, setErrors] = useState<Partial<Record<FeedbackField, string>>>({});
   const [error, setError] = useState('');
@@ -117,18 +121,19 @@ function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSen
 
   return <section className="panel" aria-labelledby="feedback-form-heading">
     <header className="panel-header"><div><h2 id="feedback-form-heading">Invia una segnalazione</h2>
-      <p>{demo ? 'Il modulo simula l’invio. Per assistenza scrivi a ' : 'Le segnalazioni registrate vengono inoltrate a '}
+      <p>{demo ? 'Il modulo simula l’invio. Per assistenza scrivi a ' : 'Imprelio registra la segnalazione e invia un avviso a '}
         <a className={styles.supportLink} href={`mailto:${feedbackSupportEmail}`}>{feedbackSupportEmail}</a>.
       </p>
     </div></header>
     <div className={styles.body}>
-      <form ref={form} onSubmit={submit} noValidate aria-busy={busy}>
-        <fieldset className={`form-grid ${styles.fields}`} disabled={busy}>
+      <noscript><p className={styles.hint}>Abilita JavaScript per usare il modulo oppure scrivi all’indirizzo indicato.</p></noscript>
+      <form ref={form} method="post" onSubmit={submit} noValidate aria-busy={busy}>
+        <fieldset className={`form-grid ${styles.fields}`} disabled={!ready || busy}>
           <legend className="sr-only">Dettagli della segnalazione</legend>
           <div className={styles.firstFields}>
             <div className={styles.field}>
               <label htmlFor="feedback-kind">Tipo di segnalazione</label>
-              <select id="feedback-kind" name="kind" required value={draft.kind} aria-invalid={Boolean(errors.kind)}
+              <select id="feedback-kind" required value={draft.kind} aria-invalid={Boolean(errors.kind)}
                 aria-describedby={errors.kind ? 'feedback-kind-error' : undefined}
                 onChange={event => change('kind', event.target.value as FeedbackDraft['kind'])}>
                 <option value="">Seleziona il tipo</option>
@@ -138,7 +143,7 @@ function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSen
             </div>
             <div className={styles.field}>
               <label htmlFor="feedback-title">Titolo</label>
-              <input id="feedback-title" name="title" required minLength={feedbackMinTitleLength} maxLength={feedbackMaxTitleLength}
+              <input id="feedback-title" required minLength={feedbackMinTitleLength} maxLength={feedbackMaxTitleLength}
                 value={draft.title} aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'feedback-title-error' : undefined}
                 onChange={event => change('title', event.target.value)}/>
               {errors.title && <p id="feedback-title-error" className={styles.fieldError}>{errors.title}</p>}
@@ -147,7 +152,7 @@ function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSen
           <div className={styles.field}>
             <label htmlFor="feedback-description">Descrizione</label>
             <p id="feedback-guide" className={styles.hint}>{descriptionGuide[draft.kind]}</p>
-            <textarea id="feedback-description" name="description" required rows={6}
+            <textarea id="feedback-description" required rows={6}
               minLength={feedbackMinDescriptionLength} maxLength={feedbackMaxDescriptionLength} value={draft.description}
               aria-invalid={Boolean(errors.description)}
               aria-describedby={`${errors.description ? 'feedback-description-error ' : ''}feedback-guide feedback-sensitive-data`}
@@ -161,7 +166,7 @@ function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSen
           <CircleCheck size={18} aria-hidden="true"/>{status}
         </p>}</div>
         <div className={styles.actions}>
-          <button type="submit" className="button primary" disabled={busy}>
+          <button type="submit" className="button primary" disabled={!ready || busy}>
             <Send size={16} aria-hidden="true"/>{busy ? 'Invio in corso…' : demo ? 'Prova invio' : 'Invia segnalazione'}
           </button>
         </div>
@@ -172,14 +177,17 @@ function FeedbackForm({ url, demo, onSent }: { url: string; demo: boolean; onSen
 
 function FeedbackInbox({ url }: { url: string }) {
   const [items, setItems] = useState<InboxItem[]>([]);
-  const [navigation, setNavigation] = useState({ page: 1, attempt: 0 });
+  const [reference, setReference] = useState('');
+  const [navigation, setNavigation] = useState({ page: 1, attempt: 0, reference: '' });
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
-    const requestUrl = url + (url.includes('?') ? '&' : '?') + 'pagina=' + navigation.page;
+    const params = new URLSearchParams({ pagina: String(navigation.page) });
+    if (navigation.reference) params.set('riferimento', navigation.reference);
+    const requestUrl = url + (url.includes('?') ? '&' : '?') + params;
     async function load() {
       setLoading(true);
       setError('');
@@ -209,6 +217,23 @@ function FeedbackInbox({ url }: { url: string }) {
   return <section className="panel" aria-labelledby="feedback-inbox-heading">
     <header className="panel-header"><div><h2 id="feedback-inbox-heading">Segnalazioni ricevute</h2></div></header>
     <div className={styles.body}>
+      <form className={styles.referenceSearch} onSubmit={event => {
+        event.preventDefault();
+        const nextReference = reference.trim();
+        if (nextReference !== navigation.reference) setItems([]);
+        setHasMore(false);
+        setNavigation(current => ({ page: 1, attempt: current.attempt + 1, reference: nextReference }));
+      }}>
+        <label className={styles.field} htmlFor="feedback-reference">Cerca per riferimento
+          <input id="feedback-reference" value={reference} onChange={event => setReference(event.target.value)} maxLength={36}/>
+        </label>
+        <button type="submit" className="button secondary">Cerca</button>
+        {navigation.reference && <button type="button" className="button secondary" onClick={() => {
+          setReference('');
+          setItems([]);
+          setNavigation({ page: 1, attempt: 0, reference: '' });
+        }}>Mostra tutte</button>}
+      </form>
       {error && <div className={`load-error ${styles.inboxError}`}>
         <span role="alert">{error}</span>
         <button type="button" className="button secondary" onClick={() => setNavigation(current => ({ ...current, attempt: current.attempt + 1 }))}>
@@ -217,7 +242,7 @@ function FeedbackInbox({ url }: { url: string }) {
       </div>}
       {items.length > 0 && <ul className={styles.list} aria-busy={loading}>
         {items.map(item => <li key={item.id}>
-          <details className={styles.item}>
+          <details className={styles.item} open={navigation.reference ? true : undefined}>
             <summary>
               <span className={styles.itemSummary}>
                 <strong>{item.title}</strong>
@@ -231,19 +256,21 @@ function FeedbackInbox({ url }: { url: string }) {
             <div className={styles.itemContent}>
               <p className={styles.hint}>{item.organization_name ?? 'Azienda non disponibile'} · {item.reporter_email ?? 'Utente non disponibile'}</p>
               <p className={styles.itemDescription}>{item.description}</p>
+              <p className={styles.hint}>Riferimento {item.id}</p>
             </div>
           </details>
         </li>)}
       </ul>}
       <div className={styles.hint} role="status">
-        {loading ? 'Caricamento segnalazioni…' : !error && !items.length ? 'Nessuna segnalazione ricevuta.' : ''}
+        {loading ? 'Caricamento segnalazioni…' : !error && !items.length
+          ? navigation.reference ? 'Nessuna segnalazione per questo riferimento.' : 'Nessuna segnalazione ricevuta.' : ''}
       </div>
       {(hasMore || navigation.page > 1) && <div className={styles.actions}>
         <button type="button" className="button secondary" aria-disabled={loading || Boolean(error) || !hasMore}
           onClick={() => {
             if (loading || error || !hasMore) return;
             setLoading(true);
-            setNavigation({ page: navigation.page + 1, attempt: 0 });
+            setNavigation(current => ({ ...current, page: current.page + 1, attempt: 0 }));
           }}>{hasMore ? 'Carica altre segnalazioni' : 'Tutte le segnalazioni caricate'}</button>
       </div>}
     </div>

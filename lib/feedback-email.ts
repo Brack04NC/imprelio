@@ -9,8 +9,9 @@ import { sendResendEmail } from './resend';
 const pendingReports = z.array(z.object({
   id: z.uuid(),
   kind: z.enum(feedbackKinds),
-  title: z.string(),
-  description: z.string(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  email_content_version: z.union([z.literal(1), z.literal(2)]).default(1),
   created_at: z.iso.datetime({ offset: true }),
   attempt: z.number().int().positive(),
 })).max(10);
@@ -30,19 +31,26 @@ export async function dispatchFeedbackEmail(reportId: string | null = null) {
       return fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
     } },
   });
-  const { data, error } = await db.rpc('imprelio_claim_feedback_email', { report_id: reportId });
+  let { data, error } = await db.rpc('imprelio_claim_feedback_email_v2', { report_id: reportId });
+  if (error?.code === 'PGRST202' || error?.code === '42883') {
+    ({ data, error } = await db.rpc('imprelio_claim_feedback_email', { report_id: reportId }));
+  }
   if (error) throw new Error('Coda email delle segnalazioni non disponibile.');
   const reports = pendingReports.parse(data);
   const totals = { sent: 0, failed: 0 };
 
   const deliver = async (report: (typeof reports)[number]) => {
     const category = feedbackKindLabels[report.kind];
-    const subject = report.title.replace(/\s+/gu, ' ');
+    const legacy = report.email_content_version === 1;
+    const subject = legacy ? report.title?.replace(/\s+/gu, ' ') : report.id;
+    const reference = `Riferimento ${report.id}\nApri Impostazioni → Segnalazioni in Imprelio per consultare i dettagli.`;
     const delivered = await sendResendEmail(apiKey, {
       from: `Imprelio <${sender.data}>`,
       to: [feedbackSupportEmail],
       subject: `Imprelio · ${category} · ${subject}`,
-      text: `${report.title}\n\n${report.description}\n\nRiferimento ${report.id}\nL’autore e l’azienda sono consultabili in Impostazioni → Segnalazioni.`,
+      text: legacy
+        ? `${report.title}\n\n${report.description}\n\nRiferimento ${report.id}\nL’autore e l’azienda sono consultabili in Impostazioni → Segnalazioni.`
+        : reference,
     }, { idempotencyKey: `imprelio-feedback/${report.id}/${feedbackSupportEmail}`, timeoutMs: 5000 }).catch(() => false);
 
     const finish = await db.rpc('imprelio_finish_feedback_email', {

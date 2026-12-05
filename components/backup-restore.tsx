@@ -75,7 +75,8 @@ export function BackupRestore({ identity }: { identity: Identity }) {
   const restorable = preview ? Object.values(preview).reduce((total, item) => total + item.ready, 0) : 0;
   return <section className={styles.restore} aria-labelledby="restore-backup-title">
     <h3 id="restore-backup-title">Verifica e ripristina backup</h3>
-    <p className={styles.info}>Lo ZIP viene verificato sul dispositivo. Il ripristino aggiunge clienti, cantieri e interventi assenti dell’azienda originale. Gli interventi richiedono i nominativi collegati già presenti in azienda.</p>
+    <p className={styles.info}>Lo ZIP viene verificato sul dispositivo. Il ripristino da qui aggiunge clienti, cantieri e interventi assenti dell’azienda originale. Gli interventi richiedono i nominativi collegati già presenti in azienda.</p>
+    <p className={styles.info}>Gli altri archivi e gli allegati sono consultabili nello ZIP. Per recuperare un’azienda completa servono il backup del database e una copia degli originali di Supabase Storage.</p>
     <label className={styles.zipInput}>Seleziona il backup ZIP <input type="file" accept=".zip,application/zip" disabled={confirm || Boolean(busy)}
       onChange={event => {
         const file = event.currentTarget.files?.[0];
@@ -103,7 +104,8 @@ export function BackupRestore({ identity }: { identity: Identity }) {
     {preview && <section className={styles.preview}>
       <h4 ref={resultHeading} tabIndex={-1}>{applied ? 'Esito del ripristino' : 'Confronto con l’azienda'}</h4>
       <ul>{Object.entries(applied ?? preview).map(([name, count]) => <li key={name}>
-        <strong>{datasetLabel(name)}</strong> · {count.ready} {applied ? 'aggiunti' : 'da aggiungere'} · {count.duplicates} già presenti · {count.blocked} senza collegamenti disponibili
+        <strong>{datasetLabel(name)}</strong> · {count.ready} {applied ? 'aggiunti' : 'da aggiungere'} · {count.duplicates} già presenti · {count.blocked - (count.availability_blocked ?? 0)} con collegamenti indisponibili
+        {Boolean(count.availability_blocked) && <> · {count.availability_blocked} con risorse occupate o indisponibili</>}
       </li>)}</ul>
       {!applied && restorable > 0 && <button className="button primary" type="button" ref={trigger} aria-haspopup="dialog"
         onClick={() => setConfirm(true)}>Ripristina dati</button>}
@@ -112,7 +114,7 @@ export function BackupRestore({ identity }: { identity: Identity }) {
     {confirm && <Drawer title="Conferma ripristino" onClose={close} busy={Boolean(busy)}>
       <div className="editor-form">
         <div className="form-grid drawer-fields">
-          <p>Confermi di aggiungere le {restorable} voci disponibili a {identity.org.name}? Imprelio ricontrolla duplicati e collegamenti al momento del salvataggio.</p>
+          <p>Confermi di aggiungere le {restorable} voci disponibili a {identity.org.name}? Imprelio ricontrolla duplicati, collegamenti e disponibilità al momento del salvataggio.</p>
           {error && <p className="form-error" role="alert">{error}</p>}
         </div>
         <footer className="drawer-footer">

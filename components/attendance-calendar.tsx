@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, Clock3, FileSpreadsheet, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useTransition, type FormEvent, type KeyboardEvent } from 'react';
-import { attendanceDayPageSize, attendanceKindLabels, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
+import { attendanceDayPageSize, attendanceKindLabels, attendancePersonAvailable, attendancePlaceLabels, maxAttendanceBatchEntries, validateAttendanceAction, validateAttendanceBatch,
   type AttendanceAction, type AttendanceDayCount, type AttendanceEntry, type AttendanceMutation, type AttendancePerson } from '@/lib/attendance';
 import { attendanceKey, localAttendance, localAttendancePeople, writeLocalAttendance, writeLocalAttendanceBatch } from '@/lib/attendance-demo';
 import { attendanceReturnDay, parseAttendanceReview } from '@/lib/attendance-navigation';
@@ -181,9 +181,9 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
   const peopleById = useMemo(() => new Map(orderedPeople.map(item => [item.id, item])), [orderedPeople]);
   const siteById = useMemo(() => new Map(data.sites.map(item => [item.id, item])), [data.sites]);
   const onlyPerson = peopleById.get(person);
-  const availablePeople = orderedPeople.filter(item => !item.archived);
   const canManage = identity.demo || canManageAttendance(identity.org.role);
-  const canCreate = canManage && (person ? onlyPerson && !onlyPerson.archived : availablePeople.length > 0);
+  const canCreate = canManage && (person ? onlyPerson && attendancePersonAvailable(onlyPerson, date)
+    : orderedPeople.some(item => attendancePersonAvailable(item, date)));
   const entriesByDay = useMemo(() => {
     const result = new Map<string, AttendanceEntry[]>();
     for (const entry of displayedEntries) {
@@ -428,7 +428,7 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
                   </span>}
                   {!sharedKind && <AttendanceBadge kind={entry.kind}/>}
                 </div>
-                {canManage && participant && !participant.archived && <button className="icon-button" type="button" disabled={Boolean(syncError)}
+                {canManage && participant && attendancePersonAvailable(participant, date) && <button className="icon-button" type="button" disabled={Boolean(syncError)}
                   onClick={() => openEditor(entry)} title="Modifica registrazione"
                   aria-label={`Modifica ${attendanceKindLabels[entry.kind].toLowerCase()} di ${name}${start ? ` alle ${start}` : ''}`}>
                   <Pencil size={17} aria-hidden="true"/>
@@ -436,16 +436,17 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
               </li>;
             })}{(proposalsByPerson.get(personId) ?? []).map(row => <AttendanceProposalRow key={row.id} row={row} identity={identity} attendanceReturn={attendanceHere}
               site={row.site_id ? siteById.get(row.site_id) : undefined} name={name}
-              owned={Boolean(proposal.feed?.canReview && participant && !participant.archived)} onAction={openReview}/>)}</ul>
+              owned={Boolean(proposal.feed?.canReview && participant)} onAction={openReview}/>)}</ul>
           </li>;
         })}</ul> : <div className={`empty ${styles.empty}`}><CalendarDays size={25}/><strong>Nessuna registrazione per questo giorno</strong></div>}
-        {onlyPerson?.archived && <p className={styles.readOnly}>Il profilo è archiviato. Puoi consultare le registrazioni salvate.</p>}
+        {onlyPerson?.archived && <p className={styles.readOnly}>Il profilo è archiviato. Chi gestisce le presenze può registrare e correggere le fasce concluse prima dell’archiviazione.</p>}
         {!onlyPerson?.archived && !person && !orderedPeople.length && <p className={styles.readOnly}>Aggiungi un dipendente o un operaio in Personale e squadre per iniziare.</p>}
       </section>}
     </div>
     {canManage && editor && (editor.entry
-      ? <AttendanceEditor entry={editor.entry} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>
-      : <AttendanceBatchEditor date={editor.date} people={availablePeople} sites={data.sites} filterPerson={onlyPerson} onClose={closeEditor} onSave={save}/>)}
+      ? <AttendanceEditor entry={editor.entry} people={orderedPeople.filter(item => !item.archived)} sites={data.sites}
+        filterPerson={onlyPerson ?? (peopleById.get(editor.entry.person_id)?.archived ? peopleById.get(editor.entry.person_id) : undefined)} onClose={closeEditor} onSave={save}/>
+      : <AttendanceBatchEditor date={editor.date} people={onlyPerson ? [onlyPerson] : orderedPeople} sites={data.sites} onClose={closeEditor} onSave={save}/>)}
     {reviewAction && <AttendanceProposalEditor selection={reviewAction} identity={identity} people={peopleById} sites={data.sites}
       onClose={closeEditor} onSuccess={(entries, message) => {
         reloadAfterWrite(entries);
@@ -484,11 +485,14 @@ function newSlot(previous?: SlotFields) {
   return { key: crypto.randomUUID(), startTime: '', endTime: '', workplace: previous?.workplace ?? '', siteId: previous?.siteId ?? '' };
 }
 
-function AttendanceBatchEditor({ date, people, sites, filterPerson, onClose, onSave }: {
-  date: string; people: AttendancePerson[]; sites: SiteOption[]; filterPerson?: AttendancePerson;
+function AttendanceBatchEditor({ date, people, sites, onClose, onSave }: {
+  date: string; people: AttendancePerson[]; sites: SiteOption[];
   onClose: () => void; onSave: (action: AttendanceMutation) => Promise<void>;
 }) {
-  const [selected, setSelected] = useState<string[]>(() => filterPerson ? [filterPerson.id] : people.length === 1 ? [people[0].id] : []);
+  const [selected, setSelected] = useState<string[]>(() => {
+    const available = people.filter(person => attendancePersonAvailable(person, date));
+    return available.length === 1 ? [available[0].id] : [];
+  });
   const [search, setSearch] = useState('');
   const [workDate, setWorkDate] = useState(date);
   const [kind, setKind] = useState<AttendanceEntry['kind']>('work');
@@ -504,8 +508,9 @@ function AttendanceBatchEditor({ date, people, sites, filterPerson, onClose, onS
   const timed = work || !allDay;
   const count = selected.length * (timed ? slots.length : 1);
   const needle = search.trim().toLocaleLowerCase('it');
-  const found = people.filter(person => person.name.toLocaleLowerCase('it').includes(needle));
-  const activeIds = new Set(people.map(p => p.id));
+  const available = people.filter(person => attendancePersonAvailable(person, workDate));
+  const found = available.filter(person => person.name.toLocaleLowerCase('it').includes(needle));
+  const activeIds = new Set(available.map(p => p.id));
   const missing = selected.some(id => !activeIds.has(id));
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => {
@@ -556,7 +561,7 @@ function AttendanceBatchEditor({ date, people, sites, filterPerson, onClose, onS
                 setSelected(event.target.checked ? [...selected, person.id] : selected.filter(id => id !== person.id)); setError(null);
               }}/>
               <span><span id={`presenza-nome-${person.id}`}>{person.name}</span>
-                <small id={`presenza-ruolo-${person.id}`}>{person.kind === 'worker' ? 'Operaio' : 'Dipendente'}</small></span>
+                <small id={`presenza-ruolo-${person.id}`}>{person.kind === 'worker' ? 'Operaio' : 'Dipendente'}{person.archived && ' · Archiviato'}</small></span>
             </label>)}
             {!found.length && <p className={styles.hint}>Nessuna persona corrisponde alla ricerca.</p>}
           </div>
@@ -614,6 +619,7 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
   });
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [confirmMedical, setConfirmMedical] = useState(false);
+  const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const inFlight = useRef(false);
@@ -621,7 +627,7 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
   const back = useRef<HTMLButtonElement>(null);
   const work = draft.kind === 'work';
   const timed = work || !draft.allDay;
-  const personName = people.find(person => person.id === entry.person_id)?.name;
+  const personName = filterPerson?.id === entry.person_id ? filterPerson.name : people.find(person => person.id === entry.person_id)?.name;
   const changesMedical = entry.kind === 'sick' || (!confirmRemove && draft.kind === 'sick');
 
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
@@ -634,10 +640,11 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
     setBusy(true);
     setError('');
     try {
-      const action = validateAttendanceAction(confirmRemove ? { action: 'remove', id } : {
+      const correction = { correction_reason: reason.trim(), expected_updated_at: entry.updated_at };
+      const action = validateAttendanceAction(confirmRemove ? { action: 'remove', id, ...correction } : {
         action: 'save', id, person_id: draft.person_id, work_date: draft.work_date, kind: draft.kind,
         start_time: timed ? draft.startTime : null, end_time: timed ? draft.endTime : null,
-        workplace: work ? draft.workplace : null, site_id: work && draft.workplace === 'site' ? draft.siteId : null,
+        workplace: work ? draft.workplace : null, site_id: work && draft.workplace === 'site' ? draft.siteId : null, ...correction,
       });
       await onSave(action, changesMedical && confirmMedical);
     } catch (failure) {
@@ -653,7 +660,10 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
   return <Drawer title={confirmRemove ? 'Rimuovi registrazione' : 'Modifica registrazione'} onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
       <fieldset className="drawer-fields form-grid" disabled={busy}>
-        {confirmRemove ? <p className={styles.hint}>Vuoi rimuovere la registrazione di {personName ?? 'questa persona'} del {formatDate(entry.work_date, dayOptions)}?</p> : <>
+        {confirmRemove ? <div className={styles.hint}>
+          <p>Vuoi rimuovere la registrazione di {personName ?? 'questa persona'} del {formatDate(entry.work_date, dayOptions)}?</p>
+          {entry.kind === 'work' && <p>Le eventuali fasce del Programma o del Calendario torneranno da verificare.</p>}
+        </div> : <>
           {filterPerson ? <p className="editor-context">{filterPerson.name}</p> : <label>Persona<select autoFocus aria-label="Persona" required value={draft.person_id}
             onChange={event => updateDraft({ person_id: event.target.value })}>
             <option value="">Seleziona una persona</option><PersonOptions people={people}/>
@@ -668,6 +678,9 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
             onChange={event => updateDraft({ allDay: event.target.checked })}/>Giornata intera</label>}
           {timed && <TimePlaceFields slot={draft} work={work} sites={sites} onChange={updateDraft}/>}
         </>}
+        <label>{confirmRemove ? 'Motivo della rimozione' : 'Motivo della rettifica'}
+          <input required minLength={3} maxLength={300} value={reason} onChange={event => setReason(event.target.value)}/>
+        </label>
         {changesMedical && <div className={styles.medicalWarning}>
           <strong>Modifica di una registrazione di malattia</strong>
           <p>Verifica la data e le ore interessate. Questa operazione può cambiare la disponibilità nel Programma e il resoconto delle presenze.</p>
@@ -683,7 +696,7 @@ function AttendanceEditor({ entry, people, sites, filterPerson, onClose, onSave 
         <button ref={back} type="button" className="button secondary" disabled={busy} onClick={confirmRemove ? () => {
           setError(''); setConfirmMedical(false); setConfirmRemove(false);
         } : onClose}>{confirmRemove ? 'Indietro' : 'Annulla'}</button>
-        <button type="submit" className={`button ${confirmRemove ? styles.danger : 'primary'}`} disabled={busy || (changesMedical && !confirmMedical)}>
+        <button type="submit" className={`button ${confirmRemove ? styles.danger : 'primary'}`} disabled={busy || reason.trim().length < 3 || (changesMedical && !confirmMedical)}>
           {busy ? 'Attendi…' : confirmRemove ? 'Conferma rimozione' : 'Salva registrazione'}</button>
       </footer>
     </form>

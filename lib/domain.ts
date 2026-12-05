@@ -47,8 +47,9 @@ export type WorkspaceInput = {
   q: string; status: SiteState | 'all'; page: number; siteId: string | null;
 };
 export type Member = { user_id: string; email: string; role: OrganizationRole; active: boolean; all_sites?: boolean; site_ids?: string[] } & Partial<MemberProfile>;
-export type Invitation = { email: string; created_at: string; role?: ManagedRole; all_sites?: boolean; site_ids?: string[] };
-export type Access = { members: Member[]; invitations: Invitation[]; rolesAvailable?: boolean };
+export type Invitation = { email: string; created_at: string; expires_at?: string; role?: ManagedRole; all_sites?: boolean; site_ids?: string[] };
+export type Access = { members: Member[]; invitations: Invitation[]; rolesAvailable?: boolean; invitationExpiryAvailable?: boolean };
+export const invitationValidityMs = 7 * 24 * 60 * 60 * 1000;
 
 const id = z.uuid();
 const text = (max: number) => z.string().trim().max(max);
@@ -72,6 +73,7 @@ export const actionSchema = z.discriminatedUnion('action', [
     ),
   z.object({ action: z.literal('jobStatus'), id, site_id: id, status: z.enum(jobStates) }),
   z.object({ action: z.literal('invite'), email: z.email().max(254).transform(email => email.toLowerCase()), ...roleScope, role: roleScope.role.optional() }),
+  z.strictObject({ action: z.literal('cancelInvitation'), email: z.email().max(254).transform(email => email.toLowerCase()) }),
   z.object({ action: z.literal('member'), id, active: z.boolean() }),
   z.strictObject({ action: z.literal('memberRole'), id, ...roleScope }),
   z.strictObject({ action: z.literal('memberProfile'), id, ...memberProfileSchema.shape }),

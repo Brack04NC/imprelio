@@ -29,14 +29,18 @@ export function applicableFields(fields: Field[], values: Values) {
     && (!unless || values[unless.key] !== unless.value));
 }
 
-function cleanValues(fields: Field[], values: Values = {}): Values {
+function cleanValues(fields: Field[], values: Values = {}, context = values): Values {
   const result: Values = {};
-  for (const field of applicableFields(fields, values)) {
+  for (const field of applicableFields(fields, context)) {
     const value = (values[field.key] ?? '').trim();
     if (!value) {
       if (field.required) throw new Error(`Compila il campo “${field.label}”.`);
       result[field.key] = '';
       continue;
+    }
+
+    if (field.maxLength && [...value].length > field.maxLength) {
+      throw new Error(`Il campo “${field.label}” accetta fino a ${field.maxLength} caratteri.`);
     }
 
     let valid = true;
@@ -71,7 +75,7 @@ export function validateOperation(input: unknown): OperationWrite {
   if (definition.dateRequired && !record_date) throw new Error('Inserisci la data.');
   if (definition.site === 'required' && !site_id) throw new Error('Seleziona il cantiere.');
   const formFields = kind === 'crew' && fields?.team_type === undefined ? { ...fields, team_type: 'external' } : fields;
-  const cleanFields = cleanValues(definition.fields, formFields);
+  const cleanFields = cleanValues(definition.fields, formFields, { ...formFields, status });
   if (kind === 'article' && fields) Object.assign(cleanFields, validateVehicleMaintenance({ ...fields, category: cleanFields.category }));
   const cleanLines = definition.lineFields ? (lines ?? []).map((line, index) => {
     try { return cleanValues(definition.lineFields!, line); }

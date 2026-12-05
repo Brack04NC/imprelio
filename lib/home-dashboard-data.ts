@@ -28,7 +28,7 @@ export function dashboardAgenda(items: AgendaItem[]): DashboardAgendaItem[] {
   return items.map(({ notes: _, ...item }) => item);
 }
 
-export function dashboardRecords(records: OperationRecord[], today: string, balances = getWarehouseAvailability(records)): DashboardRecord[] {
+export function dashboardRecords(records: OperationRecord[], today: string, balances = getWarehouseAvailability(records, today)): DashboardRecord[] {
   return records.filter(record => !record.archived && record.kind !== 'movement')
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.title.localeCompare(b.title, 'it') || a.id.localeCompare(b.id))
     .map(record => {

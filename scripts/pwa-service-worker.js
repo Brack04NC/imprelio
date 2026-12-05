@@ -4,13 +4,14 @@ const cacheName = cachePrefix + '__IMPRELIO_PWA_VERSION__';
 const publicAssets = new Set(/* __IMPRELIO_PWA_ASSETS__ */ []);
 const offlineUrl = new URL('/offline.html', scope);
 
-const workspacePages = new Set(['/', '/agenda', '/programma', '/clienti', '/notifiche', '/impostazioni', '/accessi', '/accessi/aziende']);
+const workspacePages = new Set(['/', '/agenda', '/programma', '/clienti', '/notifiche', '/impostazioni', '/accessi',
+  '/accessi/aziende', '/accessi/cronologia']);
 const workspaceAreas = new Set([
   'amministrazione', 'archivio-documenti', 'assegnazioni-veicoli', 'bilanci', 'cestino',
-  'computi-metrici', 'magazzino', 'personale', 'presenze', 'preventivi-computo', 'statistiche',
+  'computi-metrici', 'consuntivo-cantieri', 'magazzino', 'personale', 'presenze', 'preventivi-computo', 'statistiche',
 ]);
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
-const workspaceDetail = new RegExp(`^/(?:cantieri(?:/${uuid})?|gestione/(?:veicoli/${uuid}|operai/${uuid}/scadenze|presenze/resoconto))$`, 'i');
+const workspaceDetail = new RegExp(`^/(?:cantieri(?:/${uuid})?|gestione/(?:veicoli/${uuid}|operai/${uuid}/scadenze|squadre/${uuid}/componenti|presenze/resoconto))$`, 'i');
 const pushDetail = new RegExp(`^/gestione/operai/${uuid}/scadenze$`, 'i');
 const pushPages = new Set(['/notifiche', '/agenda', '/gestione/magazzino', '/gestione/amministrazione',
   '/gestione/computi-metrici', '/gestione/preventivi-computo']);

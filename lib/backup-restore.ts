@@ -66,6 +66,8 @@ export const backupDatasetLabels: Record<string, string> = {
   company_settings: 'Anagrafica aziendale', organization_branding: 'Aspetto aziendale', trash_summary: 'Riepilogo cestino',
   regional_catalog_sources: 'Fonti prezzari', regional_catalogs: 'Edizioni prezzari', regional_catalog_entries: 'Voci dei prezzari',
   regional_pricing_beta: 'Preferenze prezzari regionali',
+  site_period_budgets: 'Budget per cantiere e periodo', person_hourly_costs: 'Costi orari del personale',
+  attendance_reviews: 'Conferme e scarti delle proposte presenze',
 };
 
 const [siteSchema, interventionSchema] = actionSchema.options;
@@ -111,6 +113,8 @@ export function buildRestoreSubmission(inspection: BackupInspection, operation: 
   return parseRestoreSubmission(value);
 }
 
-const restoreCounts = z.object({ ready: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative(), blocked: z.number().int().nonnegative() });
+const restoreCounts = z.object({ ready: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(), availability_blocked: z.number().int().nonnegative().optional(),
+}).refine(count => (count.availability_blocked ?? 0) <= count.blocked);
 export const restoreResultSchema = z.object({ clients: restoreCounts, sites: restoreCounts, interventions: restoreCounts });
 export type RestoreResult = z.infer<typeof restoreResultSchema>;
