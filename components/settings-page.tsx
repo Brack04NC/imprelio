@@ -1,7 +1,8 @@
 'use client';
 
+import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, HardDriveDownload, Info, LayoutGrid, MessageSquarePlus, Palette, Plus, Smartphone, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Calculator, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
@@ -57,9 +58,22 @@ export function SettingsPage({ identity, selected, canReadFeedback }: { identity
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}
     {selected === 'backup' && <WorkspaceBackup identity={identity}/>}
     {selected === 'segnalazioni' && <FeedbackSettings identity={identity} canReadInbox={canReadFeedback}/>}
-    {selected === 'crediti' && <section className={styles.panel} aria-labelledby="credits-title">
-      <header className={styles.panelHead}><h2 id="credits-title">Crediti</h2></header>
-      <div className={styles.editor}><p>Imprelio è progettato e sviluppato da <strong>DoubleN</strong>.</p></div>
+    {selected === 'crediti' && <section className={`${styles.panel} ${styles.credits}`} aria-labelledby="credits-title">
+      <header className={`${styles.panelHead} ${styles.creditsHead}`}>
+        <Info size={20} aria-hidden="true"/><h2 id="credits-title">Crediti</h2>
+      </header>
+      <div className={`${styles.editor} ${styles.creditsBody}`}>
+        <Image src="/brand/doublen-logo-dark.svg" alt="DoubleN Digital Solutions" width={390} height={96}
+          className={styles.creditsLogo} unoptimized/>
+        <p>Sviluppo della WebApp e della PWA a cura di DoubleN.</p>
+        <ul className={styles.creditsContacts} aria-label="Contatti DoubleN" role="list">
+          <li><a href="https://doublen.it/" target="_blank" rel="noopener noreferrer"><Globe size={18} aria-hidden="true"/>
+            <span>doublen.it<span className="sr-only"> (si apre in una nuova scheda)</span></span>
+          </a></li>
+          <li><a href="mailto:info@doublen.it"><Mail size={18} aria-hidden="true"/><span>info@doublen.it</span></a></li>
+          <li><a href="tel:+393382809016"><Phone size={18} aria-hidden="true"/><span>338 280 9016</span></a></li>
+        </ul>
+      </div>
     </section>}
   </div>;
 }

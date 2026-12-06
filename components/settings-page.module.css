@@ -31,6 +31,41 @@
 .panelHead h2 { margin-block-end: 5px; font-size: 1.25rem; }
 .panelHead p, .empty { color: var(--muted); line-height: 1.5; }
 .editor { display: grid; gap: 20px; padding: clamp(16px, 3vw, 25px); }
+
+.credits {
+  max-inline-size: 41rem;
+  border-color: #373943;
+  background: #191b20;
+  color: #f8fafc;
+}
+.creditsHead { display: flex; align-items: center; gap: 10px; border-color: #373943; }
+.creditsHead h2 { margin: 0; }
+.creditsHead svg { color: #ff9a54; }
+.creditsBody { gap: 16px; }
+.creditsBody p { color: #c4c7cf; font-size: .9375rem; line-height: 1.55; }
+.creditsLogo { display: block; inline-size: min(100%, 14rem); block-size: auto; }
+.creditsContacts { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.creditsContacts li { min-inline-size: 0; max-inline-size: 100%; }
+.creditsContacts a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 44px;
+  padding: 8px 11px;
+  border: 1px solid #686d7a;
+  border-radius: 9px;
+  font-weight: min(900, calc(650 + var(--reading-weight-increase, 0)));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.creditsContacts a:hover { background: #2b2e37; }
+.creditsContacts a:focus-visible { outline-color: #ffb075; }
+
+@media (forced-colors: active) {
+  .creditsLogo { background: #191b20; forced-color-adjust: none; }
+  .creditsContacts a:focus-visible { outline-color: Highlight; }
+}
+
 .appearanceGrid, .dockEditor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 20px; }
 .fields { display: grid; gap: 14px; }
 .fields > label { display: grid; gap: 6px; min-inline-size: 0; color: var(--ink); }
