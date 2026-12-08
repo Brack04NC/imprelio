@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180080.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180084.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180080. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180084. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -14,6 +14,7 @@ declare
 with
 riferimento(tipo, oggetto, firma) as (values
 -- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.agenda_push_service', ''),
   ('tabella', 'imprelio_private.attendance_changes', ''),
   ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
@@ -240,7 +241,11 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180077', '202611180077_rettifica_presenze_storiche.sql', 1190, '68ad6bea08e0680299924346a9f784d1'),
   ('202611180078', '202611180078_accessi_documenti_prezzari.sql', 1198, 'f2d9301585972543df7b2c99fe642d43'),
   ('202611180079', '202611180079_privacy_segnalazioni.sql', 1203, 'c9f656fc39a9399e577834526e331a79'),
-  ('202611180080', '202611180080_ripristino_disponibilita_interventi.sql', 1203, '43c3a9eb20fb36df8e8276a292334bf0')
+  ('202611180080', '202611180080_ripristino_disponibilita_interventi.sql', 1203, '43c3a9eb20fb36df8e8276a292334bf0'),
+  ('202611180081', '202611180081_stato_promemoria_agenda.sql', 1212, '723fdec24f8ae24f132b1f0e0f30630f'),
+  ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
+  ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
+  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -260,7 +265,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180080' then
+  if partenza = '202611180084' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -11964,9 +11969,233 @@ $$;
 $imprelio_m202611180080$;
   end if;
 
+  if partenza < '202611180081' then
+    raise notice 'Applico %', '202611180081_stato_promemoria_agenda.sql';
+    execute $imprelio_m202611180081$
+create table imprelio_private.agenda_push_service (
+  singleton boolean primary key default true check (singleton),
+  checked_at timestamptz not null,
+  failed boolean not null,
+  last_success_at timestamptz
+);
+
+alter table imprelio_private.agenda_push_service enable row level security;
+revoke all on imprelio_private.agenda_push_service from public, anon, authenticated, service_role;
+
+-- Only the cron endpoint records a check, including runs with no reminders due.
+create function public.imprelio_record_agenda_push_check(succeeded boolean)
+returns void language sql security definer set search_path = '' as $$
+  insert into imprelio_private.agenda_push_service as status (checked_at, failed, last_success_at)
+  values (now(), not succeeded, case when succeeded then now() end)
+  on conflict (singleton) do update set
+    checked_at = excluded.checked_at,
+    failed = excluded.failed,
+    last_success_at = coalesce(excluded.last_success_at, status.last_success_at)
+  where status.checked_at <= excluded.checked_at;
+$$;
+
+revoke all on function public.imprelio_record_agenda_push_check(boolean) from public, anon, authenticated;
+grant execute on function public.imprelio_record_agenda_push_check(boolean) to service_role;
+
+create or replace function public.imprelio_pwa_push_preferences(org uuid, device uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  preferences text[];
+  service imprelio_private.agenda_push_service%rowtype;
+begin
+  if not imprelio_private.has_access(org) then
+    raise exception 'Azienda non accessibile' using errcode = '42501';
+  end if;
+  select sub.categories into preferences from public.pwa_push_subscriptions sub
+    where sub.organization_id = org and sub.user_id = auth.uid() and sub.device_id = device;
+  select * into service from imprelio_private.agenda_push_service where singleton;
+  return jsonb_build_object(
+    'enabled', coalesce((select enabled from public.pwa_push_settings where organization_id = org), false),
+    'subscribed', preferences is not null,
+    'categories', coalesce(preferences, array['agenda','workers','vehicles','deadlines']),
+    'agendaReminders', jsonb_build_object(
+      'state', case
+        when service.checked_at is null then 'waiting'
+        when service.checked_at < now() - interval '5 minutes' then 'delayed'
+        when service.failed then 'failed'
+        else 'working'
+      end,
+      'lastSuccessAt', service.last_success_at
+    )
+  );
+end;
+$$;
+$imprelio_m202611180081$;
+  end if;
+
+  if partenza < '202611180082' then
+    raise notice 'Applico %', '202611180082_paginazione_verifica_presenze.sql';
+    execute $imprelio_m202611180082$
+create function public.imprelio_attendance_month_review(org uuid, date_from date, date_to date,
+  person uuid, site uuid, review_state text, requested_page integer)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  result jsonb;
+  local_now timestamp := statement_timestamp() at time zone 'Europe/Rome';
+  page_size constant integer := 50;
+begin
+  if not (imprelio_private.can_read_attendance(org)
+    or (site is not null and imprelio_private.can_plan_site(org, site))) then
+    raise exception 'Presenze non accessibili.' using errcode = '42501';
+  end if;
+  if date_from is null or date_to is null or date_to - date_from not between 0 and 30
+    or review_state is null or review_state not in ('all', 'pending', 'issues', 'planned')
+    or requested_page is null or requested_page < 1 then
+    raise exception 'Periodo o pagina non validi.' using errcode = '22023';
+  end if;
+
+  with proposals as materialized (
+    select distinct p.item from imprelio_private.attendance_proposals(org, date_from, date_to, person, local_now) p
+    where site is null or (p.item->>'site_id')::uuid = site
+  ), classified as materialized (
+    select item, item->>'status' as status, item->>'reason' as reason,
+      extract(epoch from ((item->>'end_time')::time - (item->>'start_time')::time)) / 60 as minutes
+    from proposals
+  ), summary as (
+    select count(*) filter (where review_state = 'all' or review_state = status
+      or (review_state = 'issues' and (reason is not null or status in ('conflict', 'incomplete')))) as total,
+      coalesce(sum(minutes) filter (where status = 'pending'), 0) as pending_minutes,
+      coalesce(sum(minutes) filter (where status = 'planned' and reason is null), 0) as planned_minutes,
+      count(*) filter (where status = 'planned' and item->>'work_date' = local_now::date::text) > 0 as has_today_plans
+    from classified
+  ), pagination as (
+    select summary.*, least(requested_page, greatest(1, (summary.total - 1) / page_size + 1)) as page
+    from summary
+  ), records as (
+    select c.item, c.item->>'work_date' as work_day, lower(coalesce(r.title, '')) as person_name,
+      c.item->>'person_id' as person_id, c.item->>'start_time' as starts, c.item->>'id' as id
+    from classified c
+    left join public.operation_records r on r.organization_id = org and r.id = nullif(c.item->>'person_id', '')::uuid
+    where review_state = 'all' or review_state = c.status
+      or (review_state = 'issues' and (c.reason is not null or c.status in ('conflict', 'incomplete')))
+    order by work_day, person_name, person_id, starts nulls first, id
+    limit page_size offset ((select page from pagination) - 1) * page_size
+  )
+  select jsonb_build_object(
+    'proposals', coalesce((select jsonb_agg(r.item order by r.work_day, r.person_name, r.person_id, r.starts nulls first, r.id)
+      from records r), '[]'::jsonb),
+    'counts', '{}'::jsonb, 'next', null,
+    'confirmedMinutes', coalesce((select sum(extract(epoch from (a.end_time - a.start_time)) / 60)
+      from public.attendance_entries a where a.organization_id = org and a.kind = 'work'
+        and a.work_date between date_from and date_to
+        and (person is null or a.person_id = person) and (site is null or a.site_id = site)), 0),
+    'monthReview', jsonb_build_object('page', p.page, 'total', p.total,
+      'pendingMinutes', p.pending_minutes, 'plannedMinutes', p.planned_minutes, 'hasTodayPlans', p.has_today_plans))
+  into result from pagination p;
+  return result;
+end;
+$$;
+revoke all on function public.imprelio_attendance_month_review(uuid,date,date,uuid,uuid,text,integer)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_attendance_month_review(uuid,date,date,uuid,uuid,text,integer) to authenticated;
+$imprelio_m202611180082$;
+  end if;
+
+  if partenza < '202611180083' then
+    raise notice 'Applico %', '202611180083_notifiche_noleggi_ponteggi.sql';
+    execute $imprelio_m202611180083$
+create index scaffold_open_rental_deadlines
+  on public.site_scaffold_records (organization_id, rental_end_on, id)
+  where rental_end_on is not null and dismantled_on is null and removed_at is null;
+
+alter table public.notification_history
+  drop constraint notification_history_item_check,
+  add constraint notification_history_item_check check (
+    jsonb_typeof(item) = 'object'
+    and item ?& array['id','category','priority','title','detail','status','date','href','actionLabel']
+    and item - array['id','category','priority','title','detail','status','date','href','actionLabel'] = '{}'::jsonb
+    and jsonb_typeof(item->'id') = 'string' and length(item->>'id') between 1 and 180
+    and jsonb_typeof(item->'category') = 'string'
+    and jsonb_typeof(item->'priority') = 'string' and item->>'priority' in ('urgent','soon','info')
+    and jsonb_typeof(item->'title') = 'string' and length(item->>'title') between 1 and 300
+    and jsonb_typeof(item->'detail') = 'string' and length(item->>'detail') <= 350
+    and jsonb_typeof(item->'status') = 'string' and length(item->>'status') between 1 and 80
+    and jsonb_typeof(item->'actionLabel') = 'string' and length(item->>'actionLabel') between 1 and 100
+    and (item->'date' = 'null'::jsonb or (
+      jsonb_typeof(item->'date') = 'string'
+      and item->>'date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and (item->>'date')::date >= '0001-01-01'::date
+    ))
+    and jsonb_typeof(item->'href') = 'string' and length(item->>'href') <= 300
+    and case when item->>'category' = 'scaffolds' then
+      item->>'href' ~ '^/cantieri/[0-9a-f-]{36}[?]ponteggio=[0-9a-f-]{36}#registro-ponteggi$'
+    else
+      item->>'category' in ('agenda','deadlines','estimates','workers','vehicles')
+      and item->>'href' ~ '^/(agenda|gestione/(amministrazione|computi-metrici|preventivi-computo|magazzino|operai/[0-9a-f-]{36}/scadenze))([?][a-zA-Z0-9_=&%-]+)?(#archivio-pdf)?$'
+    end
+  );
+
+-- Recheck access to the actual cantiere every time history is read or written.
+-- An older deadline remains in history after an extension or a dismantling.
+create or replace function imprelio_private.can_read_notification(org uuid, item jsonb)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select case when item->>'category' = 'scaffolds' then
+    exists (
+      select from public.site_scaffold_records r
+      where r.organization_id = org and r.id = case
+        when item->>'id' ~ '^scaffold-rental:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+          then split_part(item->>'id', ':', 2)::uuid end
+        and item->>'href' = '/cantieri/' || r.site_id || '?ponteggio=' || r.id || '#registro-ponteggi'
+        and imprelio_private.can_plan_site(org, r.site_id)
+        and not imprelio_private.is_trashed(org, 'site', r.site_id)
+    )
+  else imprelio_private.has_access(org) or case item->>'category'
+    when 'workers' then imprelio_private.can_read_attendance(org)
+    when 'vehicles' then imprelio_private.can_use_stock(org)
+    when 'deadlines' then imprelio_private.can_use_accounts(org)
+    when 'estimates' then imprelio_private.can_use_accounts(org)
+    when 'agenda' then case
+      when item->>'id' ~ '^agenda-incomplete-site:[0-9a-f-]{36}$' and pg_input_is_valid(split_part(item->>'id', ':', 2), 'uuid')
+        then imprelio_private.can_plan_site(org, split_part(item->>'id', ':', 2)::uuid)
+      when item->>'id' ~ '^agenda(-incomplete)?:[0-9a-f-]{36}$' and pg_input_is_valid(split_part(item->>'id', ':', 2), 'uuid')
+        then imprelio_private.can_use_trash(org, 'intervention', split_part(item->>'id', ':', 2)::uuid)
+      else false
+    end
+    else false
+  end end is true
+$$;
+$imprelio_m202611180083$;
+  end if;
+
+  if partenza < '202611180084' then
+    raise notice 'Applico %', '202611180084_offline_ruoli_operativi.sql';
+    execute $imprelio_m202611180084$
+alter policy pwa_offline_policy_read on public.pwa_offline_policies
+  using (imprelio_private.can_plan(organization_id));
+
+alter policy pwa_offline_device_read on public.pwa_offline_devices
+  using (imprelio_private.can_plan(organization_id)
+    and (user_id = (select auth.uid()) or imprelio_private.has_access(organization_id, true)));
+
+-- Keep the existing per-company lock and device approval and revocation rules.
+do $$
+declare
+  previous text := pg_catalog.pg_get_functiondef('public.imprelio_pwa_offline_manage(uuid,text,uuid,text,text)'::regprocedure);
+  definition text;
+begin
+  definition := replace(previous, 'if not imprelio_private.has_access(org, false) then',
+    'if not imprelio_private.can_plan(org) then');
+  definition := replace(definition,
+    'where m.organization_id = org and m.user_id = d.user_id and m.active',
+    'where m.organization_id = org and m.user_id = d.user_id and m.active
+            and m.role in (''admin'', ''coordinator'', ''site_manager'', ''foreman'')');
+  if previous = definition or strpos(definition, 'if not imprelio_private.can_plan(org) then') = 0
+    or strpos(definition, 'and m.role in (''admin'', ''coordinator'', ''site_manager'', ''foreman'')') = 0 then
+    raise exception 'Definizione di imprelio_pwa_offline_manage inattesa';
+  end if;
+  execute definition;
+end;
+$$;
+$imprelio_m202611180084$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180080' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180080. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180084' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180084. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -11976,6 +12205,7 @@ $imprelio_aggiornamento$;
 with
 riferimento(tipo, oggetto, firma) as (values
 -- INIZIO FIRME GENERATE
+  ('tabella', 'imprelio_private.agenda_push_service', ''),
   ('tabella', 'imprelio_private.attendance_changes', ''),
   ('tabella', 'imprelio_private.attendance_reviews', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
@@ -12202,7 +12432,11 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180077', '202611180077_rettifica_presenze_storiche.sql', 1190, '68ad6bea08e0680299924346a9f784d1'),
   ('202611180078', '202611180078_accessi_documenti_prezzari.sql', 1198, 'f2d9301585972543df7b2c99fe642d43'),
   ('202611180079', '202611180079_privacy_segnalazioni.sql', 1203, 'c9f656fc39a9399e577834526e331a79'),
-  ('202611180080', '202611180080_ripristino_disponibilita_interventi.sql', 1203, '43c3a9eb20fb36df8e8276a292334bf0')
+  ('202611180080', '202611180080_ripristino_disponibilita_interventi.sql', 1203, '43c3a9eb20fb36df8e8276a292334bf0'),
+  ('202611180081', '202611180081_stato_promemoria_agenda.sql', 1212, '723fdec24f8ae24f132b1f0e0f30630f'),
+  ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
+  ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
+  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -12210,6 +12444,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180080' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180080' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180084' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180084' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

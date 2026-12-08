@@ -4,9 +4,10 @@ import { incompleteIntervention } from './agenda.ts';
 import type { EstimatePdfFile } from './estimate-pdf-archive.ts';
 import type { QuoteSummary } from './estimate-pricing.ts';
 import type { OperationRecord } from './operation-types.ts';
+import { scaffoldExpiry, scaffoldExpiryDays, type ScaffoldRecord } from './site-scaffolds.ts';
 import { workerDeadlineCategoryLabels, workerDeadlineNoticeDays, type WorkerDeadline } from './worker-deadlines.ts';
 
-export const notificationCategories = ['agenda', 'deadlines', 'estimates', 'workers', 'vehicles'] as const;
+export const notificationCategories = ['agenda', 'deadlines', 'estimates', 'workers', 'vehicles', 'scaffolds'] as const;
 export type NotificationCategory = typeof notificationCategories[number];
 export type NotificationPriority = 'urgent' | 'soon' | 'info';
 export type NotificationItem = {
@@ -30,6 +31,10 @@ export type IncompleteInterventionNotice = {
   kind: JobKind | null; zone: string | null; missing_time: boolean; missing_staff: boolean; historical_count: number;
 };
 
+export type ScaffoldRentalNotice = Pick<ScaffoldRecord, 'id' | 'site_id' | 'label' | 'rental_end_on' | 'dismantled_on' | 'removed_at'> & {
+  siteName: string;
+};
+
 export type NotificationSources = {
   agenda: Pick<AgendaItem, 'id' | 'kind' | 'zone' | 'due_date' | 'time' | 'status' | 'site'>[];
   operations: Pick<OperationRecord, 'id' | 'kind' | 'site_id' | 'title' | 'status' | 'record_date' | 'fields' | 'archived' | 'updated_at'>[];
@@ -37,6 +42,7 @@ export type NotificationSources = {
   pendingPdfs: Pick<EstimatePdfFile, 'id' | 'site_id' | 'file_name' | 'uploaded_at'>[];
   workerDeadlines: (Pick<WorkerDeadline, 'id' | 'worker_id' | 'category' | 'title' | 'due_on' | 'archived'> & { workerName: string })[];
   incompleteInterventions?: IncompleteInterventionNotice[];
+  scaffoldRentals?: ScaffoldRentalNotice[];
 };
 
 export const notificationAgendaDays = 7;
@@ -110,6 +116,7 @@ export function buildNotifications(sources: NotificationSources, today: string, 
   const agendaUntil = plusDays(today, notificationAgendaDays);
   const deadlineUntil = plusDays(today, notificationDeadlineDays);
   const readySince = plusDays(today, -notificationReadyDays);
+  const scaffoldUntil = plusDays(today, scaffoldExpiryDays);
   const entries: NotificationItem[] = [];
   const urgency = (date: string) => isUrgentNotificationDate(date, today) ? 'urgent' : 'soon';
   const recent = (date: string | null): date is string => date !== null && date >= readySince && date <= today;
@@ -138,6 +145,21 @@ export function buildNotifications(sources: NotificationSources, today: string, 
       href: gap.intervention_id && gap.due_date ? path('/agenda', { data: gap.due_date, intervento: gap.intervention_id })
         : path('/agenda', { cantiere: gap.site_id, incompleti: '1' }),
       actionLabel: gap.intervention_id ? 'Completa intervento' : 'Apri interventi',
+    });
+  }
+
+  for (const rental of sources.scaffoldRentals ?? []) {
+    const date = rental.rental_end_on;
+    if (!isDate(date)) continue;
+    const expiry = scaffoldExpiry(rental, today);
+    if (past ? expiry !== null || date > scaffoldUntil : !expiry || expiry === 'upcoming') continue;
+    entries.push({
+      id: `scaffold-rental:${rental.id}`, category: 'scaffolds', priority: past ? 'info' : urgency(date), date,
+      title: `Noleggio · ${rental.label}`, detail: detailPreview(rental.siteName),
+      status: past ? rental.removed_at ? 'Registrazione rimossa' : 'Ponteggio smontato'
+        : expiry === 'overdue' ? 'Scaduto' : expiry === 'due' ? 'Scade oggi' : 'In scadenza',
+      href: path('/cantieri/' + rental.site_id, { ponteggio: rental.id }) + '#registro-ponteggi',
+      actionLabel: 'Apri ponteggio',
     });
   }
 

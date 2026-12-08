@@ -5,14 +5,16 @@ import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { database, demoMode } from '@/lib/backend';
 import { internalDocumentReturnPath } from '@/lib/document-share';
-import { pwaPushDeviceCookie } from '@/lib/pwa-push';
+import { agendaReminderReturnPath, pwaPushDeviceCookie } from '@/lib/pwa-push';
 
 export async function signIn(form: FormData) {
   if (demoMode) redirect('/');
   const document = internalDocumentReturnPath(form.get('documento'));
+  const reminder = document ? null : agendaReminderReturnPath(form.get('promemoria'));
   function loginError(code: string) {
     const query = new URLSearchParams({ errore: code });
     if (document) query.set('documento', document);
+    if (reminder) query.set('promemoria', reminder);
     return `/login?${query}`;
   }
   const result = z.object({
@@ -29,7 +31,7 @@ export async function signIn(form: FormData) {
   if (error) redirect(loginError('credenziali'));
   const { error: activationError } = await db.rpc('claim_imprelio_invitations');
   if (activationError) redirect(loginError('attivazione'));
-  redirect(document ?? '/');
+  redirect(document ?? reminder ?? '/');
 }
 
 export async function signOut() {

@@ -1,4 +1,4 @@
-import { dispatchAgendaReminders, isAuthorizedPwaDispatch, pwaPushCredentials } from '@/lib/pwa-push-backend';
+import { dispatchAgendaReminders, isAuthorizedPwaDispatch, pwaPushCredentials, recordAgendaReminderCheck } from '@/lib/pwa-push-backend';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -15,9 +15,11 @@ export async function GET(request: Request) {
   }
   try {
     const delivery = await dispatchAgendaReminders(credentials);
+    await recordAgendaReminderCheck(credentials, !delivery.failed);
     if (delivery.checked || delivery.failed) console.info('Promemoria agenda: esito invio.', delivery);
     return Response.json(delivery, { headers, status: delivery.failed ? 503 : 200 });
   } catch {
+    await recordAgendaReminderCheck(credentials, false);
     console.error('Promemoria agenda: esecuzione non completata.');
     return Response.json({ error: 'Invio non completato.' }, { status: 503, headers });
   }

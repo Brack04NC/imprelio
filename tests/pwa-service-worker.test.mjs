@@ -89,3 +89,15 @@ test('push shows generic copy and opens only approved app routes', async () => {
   await worker.trigger('notificationclick', notification('/api/backup'));
   assert.deepEqual(worker.opened, [origin + url, origin + '/notifiche', origin + '/notifiche']);
 });
+
+test('Il promemoria conserva il collegamento preciso e mostra solo l’orario sul blocco schermo', async () => {
+  const worker = serviceWorker();
+  const intervention = 'fa2a518b-00d0-49d3-a03a-f6755cd1502f';
+  const url = '/agenda?periodo=data&data=2026-12-06&intervento=' + intervention;
+  await worker.trigger('push', { data: { json: () => ({ url, reminderTime: '15:50', body: 'Indirizzo del cliente' }) } });
+  const [notice] = worker.notifications;
+  assert.equal(notice.title, 'Promemoria intervento · Imprelio');
+  assert.equal(notice.body, 'Hai un intervento programmato alle 15:50.');
+  await worker.trigger('notificationclick', { notification: { data: notice.data, close() {} } });
+  assert.deepEqual(worker.opened, [origin + url]);
+});

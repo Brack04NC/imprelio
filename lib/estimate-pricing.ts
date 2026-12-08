@@ -38,6 +38,7 @@ export const quoteLineSchema = quoteLineTextSchema.extend({
   reference: text(40), code: text(80), page: z.number().int().min(1).max(100),
   unit: text(40).min(1).transform(normalizeUnit), quantity: amount(3, true), price: amount(2),
   sourcePrice: z.union([z.literal(''), amount(3)]), sourceTotal: z.union([z.literal(''), amount(3)]),
+  ocr: z.literal(true).optional(),
   sourceTitle: quoteLineTextSchema.shape.title.optional(),
   sourceDescription: quoteLineTextSchema.shape.description.optional(),
   regionalReference: regionalReferenceSchema.optional(),

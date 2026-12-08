@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createEstimateMatcher, matchEstimateRate, reviseQuoteLineText } from '../lib/estimate-pricing.ts';
 import { createEstimateReviewer } from '../lib/estimate-review.ts';
+import { estimateImportWarnings, readEstimatePages } from '../lib/estimate-import.ts';
+import { estimateScanPage } from '../lib/estimate-ocr-layout.ts';
 
 const base = {
   reference: '1', code: 'A.01', page: 1, title: 'Allestimento di ponteggi',
@@ -77,4 +79,38 @@ test('350 righe e 500 prezzi: revisione selettiva, duplicati anche se esclusi, m
   assert.equal(newer([{ ...savedItem, saved: false, manualPrice: null }])[0].line.price, '15');
   assert.equal(newer([{ ...items[0], quantity: '1500' }])[0].sourceMismatch, true);
   assert.equal(newer([{ ...items[0], quantity: '1500', sourceChecked: true }])[0].total, 2_250_000n);
+});
+
+test('Un computo scansionato conserva pagina e colonne e richiede conferma prima di usare il listino', () => {
+  const word = (text, x, y) => ({
+    text,
+    bbox: { x0: x * 2, x1: (x + 25) * 2, y0: (842 - y - 5) * 2, y1: (842 - y + 5) * 2 },
+  });
+  const blocks = [{ paragraphs: [{ lines: [{ words: [
+    word('Indicazione', 95, 763), word('dei', 135, 762), word('lavori', 151, 763),
+    word('Quantità', 412, 763), word('Unitario', 461, 763), word('Totale', 519, 763),
+    word('Nr.', 47, 675), word('1', 64, 675), word('PON.01', 79, 675),
+    word('Montaggio', 79, 660), word('ponteggio', 148, 660),
+    word('Sommano', 170, 602), word('mq', 214, 602),
+    word('1.900,000', 415, 602), word('19,00', 469, 602), word('36.100,00', 515, 602),
+  ] }] }] }];
+  const scanned = estimateScanPage(2, blocks, 1190, 1684);
+  const [item] = readEstimatePages([scanned]);
+  assert.deepEqual([item.page, item.ocr, item.quantity, item.unit, item.sourcePrice, item.sourceTotal],
+    [2, true, '1900', 'm²', '19', '36100']);
+  const draft = { ...item, manualPrice: null, selected: true };
+  const review = createEstimateReviewer(createEstimateMatcher([rate({ code: item.code, phrase: '', kind: 'standard', months: null })]));
+  assert.equal(review([draft])[0].appliedRate, null);
+  assert.equal(review([{ ...draft, manualPrice: '12' }])[0].line, null);
+  const confirmed = review([{ ...draft, sourceChecked: true }])[0];
+  assert.equal(confirmed.line.ocr, true);
+  assert.equal(confirmed.total, 2_280_000n);
+
+  const partial = { ...scanned, items: scanned.items.filter(value => value.y > 602) };
+  const continuation = { ...scanned, number: 4, items: scanned.items.filter(value => value.y > 745 || value.y < 610) };
+  const gap = estimateScanPage(3, null, 1190, 1684);
+  const [missingSubtotal] = readEstimatePages([partial, gap, continuation]);
+  assert.equal(missingSubtotal.quantity, '');
+  assert.deepEqual(estimateImportWarnings([partial, gap, continuation], [missingSubtotal]),
+    ['Pagine senza tabella riconosciuta: 3.']);
 });

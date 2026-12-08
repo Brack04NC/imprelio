@@ -13,7 +13,7 @@ let cached: Snapshot | null = null;
 async function readCount(organization: string, demo: boolean, day: string, signal: AbortSignal): Promise<UrgentNotificationCount> {
   if (demo) {
     const { readDemoUrgentCount } = await import('@/lib/notifications-demo');
-    return readDemoUrgentCount(day);
+    return readDemoUrgentCount(day, organization);
   }
   const query = new URLSearchParams({ azienda: organization });
   const response = await fetch('/api/notifiche?' + query, { signal, cache: 'no-store' });
@@ -75,8 +75,8 @@ export function useUrgentNotificationCount(identity: Identity, feed: Notificatio
     }
     async function storage(event: StorageEvent) {
       if (!demo) return;
-      const { notificationDemoStorageKeys } = await import('@/lib/notifications-demo');
-      if (active && notificationDemoStorageKeys.has(event.key)) invalidate();
+      const { isNotificationDemoStorageKey } = await import('@/lib/notifications-demo');
+      if (active && isNotificationDemoStorageKey(event.key, org.id)) invalidate();
     }
     scheduled = window.setTimeout(refresh, 0);
     const tick = window.setInterval(refresh, 15_000);

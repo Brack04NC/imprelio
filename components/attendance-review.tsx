@@ -55,14 +55,20 @@ function ProposalPeriods({ row, replacement }: { row: AttendanceProposal; replac
   </div> : null;
 }
 
-export function useAttendanceProposals({ identity, month, day, person, site, revision }: {
+export function useAttendanceProposals({ identity, month, day, person, site, revision, review, enabled = true }: {
   identity: Identity; month: string; day?: string; person: string; site: string; revision: number;
+  review?: { state: AttendanceReviewState; page: number }; enabled?: boolean;
 }) {
   const query = new URLSearchParams({ azienda: identity.org.id, mese: month });
   if (day) query.set('giorno', day);
   if (person) query.set('persona', person);
   if (site) query.set('cantiere', site);
-  const endpoint = '/api/presenze/proposte?' + query;
+  if (review) {
+    query.set('stato', review.state);
+    query.set('pagina', String(review.page));
+  }
+  const queryString = query.toString();
+  const endpoint = '/api/presenze/proposte?' + queryString;
   const account = identity.accountId ?? identity.email;
   const key = JSON.stringify([account, identity.org.role, endpoint, revision]);
   const [snapshot, setSnapshot] = useState<{ key: string; feed?: ProposalFeed; failed?: boolean } | null>(null);
@@ -70,10 +76,11 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
   const summary = useRef<{ key: string; readAt: number; totals: Pick<ProposalFeed, 'counts' | 'confirmedMinutes'> } | null>(null);
   const summaryKey = JSON.stringify([identity.org.id, account, identity.org.role, month, person, site, revision, refresh]);
   const current = snapshot?.key === key ? snapshot : null;
-  const hasTodayPlans = current?.feed?.proposals.some(row => row.status === 'planned' && row.work_date === romeDate()) ?? false;
+  const hasTodayPlans = current?.feed?.monthReview?.hasTodayPlans
+    ?? current?.feed?.proposals.some(row => row.status === 'planned' && row.work_date === romeDate()) ?? false;
 
   useEffect(() => {
-    if (identity.demo) return;
+    if (identity.demo || !enabled) return;
     const controller = new AbortController();
     async function read() {
       async function readPage(url: string) {
@@ -92,8 +99,13 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
         }
       }
       setSnapshot({ key, feed });
-      while (feed.next && !controller.signal.aborted) {
-        const page = await readPage(`${endpoint}&dopo=${encodeURIComponent(feed.next)}`);
+      // The daily calendar and older schemas still use the legacy cursor.
+      while (!feed.monthReview && feed.next && !controller.signal.aborted) {
+        const nextPage = new URLSearchParams(queryString);
+        nextPage.delete('pagina');
+        nextPage.delete('stato');
+        nextPage.set('dopo', feed.next);
+        const page = await readPage('/api/presenze/proposte?' + nextPage);
         if (page.next === feed.next) throw new Error();
         const rows = new Map(feed.proposals.map(row => [row.id, row]));
         for (const row of page.proposals) rows.set(row.id, row);
@@ -107,10 +119,10 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
       }));
     });
     return () => controller.abort();
-  }, [identity.demo, day, endpoint, key, summaryKey]);
+  }, [identity.demo, day, enabled, endpoint, key, queryString, summaryKey]);
 
   useEffect(() => {
-    if (identity.demo) return;
+    if (identity.demo || !enabled) return;
     function reload() {
       if (!document.hidden) setRefresh(value => value + 1);
     }
@@ -122,7 +134,7 @@ export function useAttendanceProposals({ identity, month, day, person, site, rev
       window.removeEventListener('online', reload);
       document.removeEventListener('visibilitychange', reload);
     };
-  }, [identity.demo, hasTodayPlans]);
+  }, [identity.demo, enabled, hasTodayPlans]);
 
   return {
     feed: current?.feed,
@@ -195,25 +207,33 @@ const stateFilters = [
   ['all', 'Tutti gli stati'], ['pending', 'Da confermare'], ['issues', 'Anomalie'], ['planned', 'Previste'],
 ] as const;
 
-export function AttendanceMonthReview({ identity, feed, people, sites, onAction, onOpenDay, attendanceReturn, initialState = 'all' }: {
-  identity: Identity; feed: ProposalFeed; people: Map<string, AttendancePerson>; sites: SiteOption[];
+export function AttendanceMonthReview({ identity, month, person, site, revision, people, sites, onAction, onOpenDay,
+  attendanceReturn, initialState = 'all' }: {
+  identity: Identity; month: string; person: string; site: string; revision: number;
+  people: Map<string, AttendancePerson>; sites: SiteOption[];
   attendanceReturn: string; initialState?: AttendanceReviewState;
   onAction: (action: ReviewAction) => void; onOpenDay: (day: string) => void;
 }) {
   const [status, setStatus] = useState(initialState);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [page, setPage] = useState(0);
+  const [selection, setSelection] = useState({ revision, rows: new Map<string, AttendanceProposal>() });
+  const [request, setRequest] = useState({ state: initialState, page: 1 });
+  const [page, setPage] = useState(1);
+  const { feed, loading, failed, retry } = useAttendanceProposals({ identity, month, person, site, revision, review: request });
+  const pagination = feed?.monthReview;
   const heading = useRef<HTMLHeadingElement>(null);
   const siteById = useMemo(() => new Map(sites.map(item => [item.id, item])), [sites]);
-  const rows = useMemo(() => feed.proposals.filter(row => status === 'all' || (status === 'issues'
-    ? row.reason !== null || row.status === 'conflict' || row.status === 'incomplete' : row.status === status)).sort((first, second) =>
-    first.work_date.localeCompare(second.work_date)
-    || (people.get(first.person_id)?.name ?? '').localeCompare(people.get(second.person_id)?.name ?? '', 'it')
-    || first.person_id.localeCompare(second.person_id) || (first.start_time ?? '').localeCompare(second.start_time ?? '')
-    || first.id.localeCompare(second.id)), [feed.proposals, people, status]);
-  const lastPage = Math.max(0, Math.ceil(rows.length / reviewPageSize) - 1);
-  const activePage = Math.min(lastPage, page);
-  const visible = rows.slice(activePage * reviewPageSize, (activePage + 1) * reviewPageSize);
+  const rows = useMemo(() => {
+    if (!feed || feed.monthReview) return feed?.proposals ?? [];
+    return feed.proposals.filter(row => status === 'all' || (status === 'issues'
+      ? row.reason !== null || row.status === 'conflict' || row.status === 'incomplete' : row.status === status)).sort((first, second) =>
+      first.work_date.localeCompare(second.work_date)
+      || (people.get(first.person_id)?.name ?? '').localeCompare(people.get(second.person_id)?.name ?? '', 'it')
+      || first.person_id.localeCompare(second.person_id) || (first.start_time ?? '').localeCompare(second.start_time ?? '')
+      || first.id.localeCompare(second.id));
+  }, [feed, people, status]);
+  const lastPage = Math.max(1, Math.ceil((pagination?.total ?? rows.length) / reviewPageSize));
+  const activePage = pagination?.page ?? Math.min(lastPage, page);
+  const visible = pagination ? rows : rows.slice((activePage - 1) * reviewPageSize, activePage * reviewPageSize);
   const groupedDays = new Map<string, Map<string, AttendanceProposal[]>>();
   for (const row of visible) {
     const peopleOnDay = groupedDays.get(row.work_date) ?? new Map<string, AttendanceProposal[]>();
@@ -222,25 +242,33 @@ export function AttendanceMonthReview({ identity, feed, people, sites, onAction,
     peopleOnDay.set(row.person_id, personRows);
     groupedDays.set(row.work_date, peopleOnDay);
   }
-  const pendingRows = feed.proposals.filter(row => row.status === 'pending');
-  const pendingMinutes = pendingRows.reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
-  const futureMinutes = feed.proposals.filter(row => row.status === 'planned' && !row.reason)
-    .reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0);
-  const canReviewPerson = (id: string) => feed.canReview && people.has(id);
-  const selectedRows = rows.filter(row => row.status === 'pending' && selected.has(row.id) && canReviewPerson(row.person_id));
+  const pendingMinutes = pagination?.pendingMinutes ?? feed?.proposals.filter(row => row.status === 'pending')
+    .reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0) ?? 0;
+  const futureMinutes = pagination?.plannedMinutes ?? feed?.proposals.filter(row => row.status === 'planned' && !row.reason)
+    .reduce((total, row) => total + (attendanceMinutes(row) ?? 0), 0) ?? 0;
+  const canReviewPerson = (id: string) => Boolean(feed?.canReview && people.has(id));
+  const selectedRows = selection.revision === revision
+    ? [...selection.rows.values()].filter(row => canReviewPerson(row.person_id)) : [];
   const selectedPeriods = selectedRows.reduce((total, row) => total + Math.max(row.periods?.length ?? 0, 1), 0);
-  const selectableIds = visible.filter(row => row.status === 'pending' && canReviewPerson(row.person_id)).map(row => row.id);
-  const pageSelected = selectableIds.length > 0 && selectableIds.every(id => selected.has(id));
+  const selectable = visible.filter(row => row.status === 'pending' && canReviewPerson(row.person_id));
+  const isSelected = (id: string) => selection.revision === revision && selection.rows.has(id);
+  const pageSelected = selectable.length > 0 && selectable.every(row => isSelected(row.id));
 
-  function select(ids: string[], checked: boolean) {
-    setSelected(current => {
-      const next = new Set(current);
-      for (const id of ids) {
-        if (checked) next.add(id);
-        else next.delete(id);
+  function select(proposals: AttendanceProposal[], checked: boolean) {
+    setSelection(current => {
+      const next = current.revision === revision ? new Map(current.rows) : new Map<string, AttendanceProposal>();
+      for (const row of proposals) {
+        if (checked) next.set(row.id, row);
+        else next.delete(row.id);
       }
-      return next;
+      return { revision, rows: next };
     });
+  }
+
+  function goToPage(next: number) {
+    if (pagination) setRequest({ state: status, page: next });
+    else setPage(next);
+    heading.current?.focus();
   }
 
   return <section className={`panel ${styles.monthReview}`} aria-labelledby="attendance-review-title">
@@ -249,21 +277,23 @@ export function AttendanceMonthReview({ identity, feed, people, sites, onAction,
         <h2 id="attendance-review-title" ref={heading} tabIndex={-1}>Verifica mese</h2>
         <p className={styles.hint}>Controlla le fasce di lavoro proposte prima di registrarle.</p>
       </div>
-      <dl className={styles.reviewMetrics}>
+      {feed?.reviewEnabled && <dl className={styles.reviewMetrics}>
         {feed.confirmedMinutes !== null && <div><dt>Ore confermate</dt><dd>{minutesLabel(feed.confirmedMinutes)}</dd></div>}
         <div><dt>Ore da confermare</dt><dd>{feed.next ? '—' : minutesLabel(pendingMinutes)}</dd></div>
         <div><dt>Ore previste</dt><dd>{feed.next ? '—' : minutesLabel(futureMinutes)}</dd></div>
-      </dl>
-      <div className={styles.reviewFilters}>
+      </dl>}
+      {feed?.reviewEnabled !== false && <div className={styles.reviewFilters}>
         <label className={styles.personFilter}>Stato<select value={status} onChange={event => {
-          setStatus(event.target.value as AttendanceReviewState);
-          setSelected(new Set());
-          setPage(0);
+          const state = event.target.value as AttendanceReviewState;
+          setStatus(state);
+          setSelection({ revision, rows: new Map() });
+          setPage(1);
+          if (pagination || !feed) setRequest({ state, page: 1 });
         }}>{stateFilters.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-      </div>
-      {feed.canReview && (selectableIds.length > 0 || selectedRows.length > 0) && <div className={styles.monthActions}>
-        {selectableIds.length > 0 && <label className={styles.reviewCheck}><input type="checkbox" checked={pageSelected}
-          onChange={event => select(selectableIds, event.target.checked)}/>Seleziona le fasce verificabili in questa pagina</label>}
+      </div>}
+      {feed?.canReview && (selectable.length > 0 || selectedRows.length > 0) && <div className={styles.monthActions}>
+        {selectable.length > 0 && <label className={styles.reviewCheck}><input type="checkbox" checked={pageSelected}
+          onChange={event => select(selectable, event.target.checked)}/>Seleziona le fasce verificabili in questa pagina</label>}
         <button type="button" className="button primary" aria-haspopup="dialog" disabled={!selectedRows.length || selectedRows.length > maxAttendanceBatchEntries}
           onClick={() => onAction({ rows: selectedRows, action: 'confirm' })}>
           {selectedPeriods ? `Rivedi ${selectedPeriods} ${selectedPeriods === 1 ? 'fascia' : 'fasce'}` : 'Rivedi selezione'}
@@ -271,7 +301,9 @@ export function AttendanceMonthReview({ identity, feed, people, sites, onAction,
         {selectedRows.length > maxAttendanceBatchEntries && <p className={styles.hint} role="status">Seleziona al massimo {maxAttendanceBatchEntries} proposte per conferma.</p>}
       </div>}
     </div>
-    {!rows.length && !feed.next && <div className={`empty ${styles.empty}`}><strong>Nessuna proposta con questi filtri</strong></div>}
+    <ProposalStatus loading={loading} failed={failed} disabled={feed?.reviewEnabled === false} retry={retry}/>
+    {feed?.reviewEnabled && !rows.length && !feed.next && !failed
+      && <div className={`empty ${styles.empty}`}><strong>Nessuna proposta con questi filtri</strong></div>}
     {Array.from(groupedDays, ([day, groups]) => <section key={day} className={styles.reviewDay}>
       <header className={styles.reviewDayHeader}>
         <h3>{formatDate(day, dateOptions)}</h3>
@@ -286,15 +318,15 @@ export function AttendanceMonthReview({ identity, feed, people, sites, onAction,
           <ul className={styles.slots} role="list">{group.map(row => <AttendanceProposalRow key={row.id} row={row}
             identity={identity} attendanceReturn={status === 'all' ? attendanceReturn : attendanceReturn + '&stato=' + status}
             site={row.site_id ? siteById.get(row.site_id) : undefined} name={name} onAction={onAction}
-            owned={canReviewPerson(id)} selected={selected.has(row.id)}
-            onSelect={checked => select([row.id], checked)}/>)}</ul>
+            owned={canReviewPerson(id)} selected={isSelected(row.id)}
+            onSelect={checked => select([row], checked)}/>)}</ul>
         </li>;
       })}</ul>
     </section>)}
-    {lastPage > 0 && <nav aria-label="Pagine delle proposte" className={styles.reviewPagination}>
-      <button type="button" className="button secondary" disabled={!activePage} onClick={() => { setPage(activePage - 1); heading.current?.focus(); }}>Precedente</button>
-      <span>Pagina {activePage + 1} di {lastPage + 1}</span>
-      <button type="button" className="button secondary" disabled={activePage >= lastPage} onClick={() => { setPage(activePage + 1); heading.current?.focus(); }}>Successiva</button>
+    {lastPage > 1 && <nav aria-label="Pagine delle proposte" className={styles.reviewPagination}>
+      <button type="button" className="button secondary" disabled={activePage <= 1} onClick={() => goToPage(activePage - 1)}>Precedente</button>
+      <span>Pagina {activePage} di {lastPage}</span>
+      <button type="button" className="button secondary" disabled={activePage >= lastPage} onClick={() => goToPage(activePage + 1)}>Successiva</button>
     </nav>}
   </section>;
 }

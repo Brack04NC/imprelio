@@ -90,8 +90,10 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
   const [error, setError] = useState('');
   const [rateLoadWarning, setRateLoadWarning] = useState(false);
   const [progress, setProgress] = useState('');
+  const [originalPreview, setOriginalPreview] = useState<{ file: File; url: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const pdfRead = useRef<AbortController | null>(null);
   const focusBack = useRef<HTMLElement | null>(null);
   const draftHeading = useRef<HTMLHeadingElement>(null);
   const pageHeading = useRef<HTMLHeadingElement>(null);
@@ -99,6 +101,8 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
   const savedQuotesHeading = useRef<HTMLElement>(null);
   const removedQuotes = useRef(new Map<string, QuoteSummary>());
   const draftId = draft?.id;
+  const originalFile = draft?.originalFile;
+  const originalUrl = originalPreview && originalPreview.file === originalFile ? originalPreview.url : undefined;
   const dirty = Boolean(draft && draft !== savedDraft);
   const stableSite = availableSites.find(site => site.id === requestedSite)?.id ?? '';
   const draftSite = availableSites.find(site => site.id === draft?.site);
@@ -159,6 +163,18 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
   useEffect(() => {
     if (draftId) draftHeading.current?.focus();
   }, [draftId]);
+
+  useEffect(() => () => pdfRead.current?.abort(), []);
+
+  useEffect(() => {
+    if (!originalFile) {
+      setOriginalPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(originalFile.slice(0, originalFile.size, 'application/pdf'));
+    setOriginalPreview({ file: originalFile, url });
+    return () => URL.revokeObjectURL(url);
+  }, [originalFile]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -239,10 +255,10 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
     closeRegional();
   }
 
-  async function remote(query: URLSearchParams, action?: PricingAction) {
+  async function remote(query: URLSearchParams, action?: PricingAction, signal?: AbortSignal) {
     query.set('azienda', identity.org.id);
     const response = await fetch('/api/prezzi-computo?' + query, {
-      cache: 'no-store',
+      cache: 'no-store', signal,
       ...(action ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action) } : {}),
     });
     const result = await response.json();
@@ -260,16 +276,18 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
 
   async function loadPdf(file: File) {
     await transact(async () => {
+      const read = new AbortController();
+      pdfRead.current = read;
       setProgress('Apertura del PDF…');
       try {
         const { extractEstimate } = await import('@/lib/estimate-pdf');
         const latestRates: Promise<EstimateRate[] | null> = identity.demo ? Promise.resolve(localPrices().rates)
-          : remote(new URLSearchParams({ vista: 'listino' })).catch(() => null);
+          : remote(new URLSearchParams({ vista: 'listino' }), undefined, read.signal).catch(() => null);
         const [{ items, warnings, siteDetails, importIssue, documentExtraction }, refreshedRates] = await Promise.all([
-          extractEstimate(file, (current, total) => setProgress(`Lettura pagina ${current} di ${total}…`)),
+          extractEstimate(file, setProgress, read.signal),
           latestRates,
         ]);
-        if (dirty && !window.confirm(discardDraftMessage)) return;
+        if (read.signal.aborted || (dirty && !window.confirm(discardDraftMessage))) return;
         if (refreshedRates) setRates(refreshedRates);
         setRateLoadWarning(refreshedRates === null);
         const fileName = file.name.slice(0, 250);
@@ -278,7 +296,13 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
         setDraft({ ...makeDraft(items, fileName, site, warnings, siteDetails), clientFilter: sameFile ? draft.clientFilter : undefined,
           importIssue, originalFile: file, documentExtraction });
         setSavedDraft(null); setDraftFilter('all'); setFocusedRow(null); setPage(1);
-      } finally { setProgress(''); }
+      } catch (failure) {
+        if (!read.signal.aborted) throw failure;
+      } finally {
+        read.abort();
+        pdfRead.current = null;
+        setProgress('');
+      }
     });
   }
 
@@ -444,7 +468,9 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
         setDraft(makeDraft([demonstration], 'Esempio ponteggio.pdf', stableSite || availableSites[0]?.id || ''));
         setSavedDraft(null); setPage(1); setDraftFilter('all'); setFocusedRow(null); setError('');
       }}>Prova l’esempio da 1.900 m²</button>}
-      {progress && <p role="status" className={styles.notice}>{progress}</p>}
+      {progress && <div className={styles.archiveActions}><p role="status" className={styles.notice}>{progress}</p>
+        <button type="button" className="button secondary" onClick={() => pdfRead.current?.abort()}>Annulla lettura</button>
+      </div>}
       <StatusToast text={notice} onClose={() => setNotice('')}/>
       {error && <p role="alert" className="form-error">{error}</p>}
       <EstimatePdfArchive identity={identity} archive={archive} sites={availableSites}
@@ -482,14 +508,14 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
         </div>
           {!draft.importIssue && <div className={styles.grandTotal}><span>{pending.length ? 'Totale parziale' : 'Totale lavori'}</span><strong>{formatEuro(total)}</strong><small>IVA esclusa</small></div>}
         </div>
-        {draft.importIssue && <p className={styles.warning}>{draft.importIssue} Puoi creare il cantiere dai dati della testata.</p>}
+        {draft.importIssue && <p className={styles.warning}>{draft.importIssue} Puoi comunque archiviare il PDF originale nel cantiere.</p>}
         {rateLoadWarning && !draft.importIssue && <p role="alert" className={styles.warning}>
           Aggiornamento del listino non riuscito. Verifica i prezzi già caricati oppure importa di nuovo il PDF.
         </p>}
         {draft.warnings.length > 0 && <div className={styles.warning}>
           {draft.warnings.map(warning => <p key={warning}>{warning}</p>)}
-          <label><input type="checkbox" checked={draft.warningsReviewed} disabled={busy} onChange={event => setDraft({ ...draft, warningsReviewed: event.target.checked })}/>
-            Ho verificato che le voci importate coprono il preventivo.</label>
+          {!draft.importIssue && <label><input type="checkbox" checked={draft.warningsReviewed} disabled={busy} onChange={event => setDraft({ ...draft, warningsReviewed: event.target.checked })}/>
+            Ho verificato che le voci importate coprono il preventivo.</label>}
         </div>}
         <div className={`form-grid ${styles.draftFields}`}>
           {!draft.importIssue && <label className={styles.draftTitle}>Titolo preventivo
@@ -521,6 +547,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
           }}><HardHat size={17}/> Crea cantiere dal computo</button>)}
         </div>
         {draft.originalFile && <div className={styles.archiveActions}>
+          {originalUrl && <a className="button secondary" href={originalUrl} target="_blank" rel="noopener noreferrer">Apri PDF originale</a>}
           {archivedOriginal ? <>
             <span role="status">PDF originale salvato nel cantiere.</span>
             <DownloadEstimatePdf identity={identity} file={archivedOriginal} label="Scarica PDF originale"/>
@@ -549,7 +576,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
         <div className={styles.review}>
           {filtered.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage).map(row => {
             const { item, index } = row;
-            const regionalOffer = !item.regionalReference && !row.repeatedCode ? regional.suggestion(item) : null;
+            const regionalOffer = !row.ocrUnchecked && !item.regionalReference && !row.repeatedCode ? regional.suggestion(item) : null;
             const scope = itemBilling(item);
             const term = scope.kind === 'rental' ? (scope.months === 1 ? '1 mese incluso' : scope.months + ' mesi inclusi')
               : scope.kind === 'extension' ? 'Mese aggiuntivo' : scope.kind === 'unknown' ? 'Durata da verificare' : '';
@@ -561,7 +588,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
               }}>
               <div className={styles.rowIntro}><label className={styles.include}><input type="checkbox" checked={item.selected}
                 disabled={busy} aria-label={'Includi voce ' + item.reference} onChange={event => setItem(index, { selected: event.target.checked })}/></label>
-                <div><small>Voce {item.reference} · Pag. {item.page}{item.code && ' · ' + item.code}</small>
+                <div><small>Voce {item.reference} · Pag. {item.page}{item.code && ' · ' + item.code}{item.ocr && ' · OCR'}</small>
                   <h3>{item.title}</h3>{term && <span className={styles.term}>{term}</span>}
                   {item.description && item.description !== item.title && <details className={styles.original}><summary>Descrizione della voce</summary><p>{item.description}</p></details>}
                 </div></div>
@@ -569,7 +596,8 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
                 <label>Quantità<input aria-label={'Quantità voce ' + item.reference} inputMode="decimal" maxLength={14} disabled={busy} value={item.quantity}
                   onChange={event => setItem(index, { quantity: event.target.value, sourceChecked: false })}/></label>
                 <label>Unità<input aria-label={'Unità voce ' + item.reference} maxLength={40} disabled={busy} value={item.unit}
-                  onChange={event => setItem(index, { unit: event.target.value, regionalReference: undefined, saved: false })}/></label>
+                  onChange={event => setItem(index, { unit: event.target.value, regionalReference: undefined, saved: false,
+                    sourceChecked: item.ocr ? false : item.sourceChecked })}/></label>
                 <label>Prezzo tuo (€)<input aria-label={'Prezzo voce ' + item.reference} inputMode="decimal" maxLength={12} disabled={busy} value={row.price}
                   placeholder="Da inserire" onChange={event => setItem(index, { manualPrice: event.target.value, regionalReference: undefined, saved: false })}/></label>
                 <div className={styles.rowAmount}><small>Importo</small><strong>{row.total === null ? '—' : formatEuro(row.total)}</strong></div>
@@ -581,17 +609,18 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
                 {item.regionalReference && <small>{italianRegions[item.regionalReference.region_code]} {item.regionalReference.edition} · {item.regionalReference.code}</small>}
                 {regionalOffer && <small>Prezzo {regionalCatalogName} {formatEuro(BigInt(regionalOffer.price_cents))} / {regionalOffer.unit}</small>}
                 {item.sourceTotal && (!item.sourcePrice || row.sourceMismatch) && <small>Importo PDF {euroOrDash(item.sourceTotal)}</small>}
-                {row.sourceMismatch && <button className="button text-button" type="button" disabled={busy}
-                  onClick={() => setItem(index, { sourceChecked: true })}>Conferma quantità</button>}
+                {(row.sourceMismatch || row.ocrUnchecked) && <button className="button text-button" type="button"
+                  disabled={busy || Boolean(row.ocrUnchecked && (!row.validQuantity || !item.unit.trim()))}
+                  onClick={() => setItem(index, { sourceChecked: true })}>{row.ocrUnchecked ? 'Conferma quantità e unità' : 'Conferma quantità'}</button>}
                 {item.manualPrice !== null && <button className="button text-button" type="button" disabled={busy} onClick={() => setItem(index, { manualPrice: null, regionalReference: undefined, saved: false })}>Usa listino</button>}
-                {regionalCatalogName && <button className="button text-button" type="button" disabled={busy}
+                {regionalCatalogName && <button className="button text-button" type="button" disabled={busy || row.ocrUnchecked}
                   aria-label={`Confronta prezzo ${regionalCatalogName} per voce ${item.reference}`}
                   onClick={event => { focusBack.current = event.currentTarget; setRegionalEditor(index); }}>
                   Confronta prezzo {regionalCatalogName}
                 </button>}
                 <button className="button text-button" type="button" disabled={busy} aria-label={'Modifica testo voce ' + item.reference}
                   onClick={event => { focusBack.current = event.currentTarget; setTextEditor(index); }}><Pencil size={15}/> Modifica testo</button>
-                <button className="button text-button" type="button" disabled={busy}
+                <button className="button text-button" type="button" disabled={busy || row.ocrUnchecked}
                   aria-label={(row.appliedRate ? 'Apri prezzo di listino per voce ' : 'Crea prezzo per voce ') + item.reference} onClick={event => {
                   const rate = row.appliedRate ?? { ...ruleFor(item), price: row.price };
                   openRate(rate, event.currentTarget);
@@ -606,7 +635,7 @@ export function EstimatePricing({ identity, initial, sites, clients, today, inde
           <button className="button secondary" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>Avanti</button></div>}
         <footer className={styles.actions}>
           {dirty && <p>Preventivo in revisione. Salva per ritrovarlo nei preventivi salvati.</p>}
-          {pending.length > 0 && <p>Completa i prezzi o escludi le voci che non vuoi offrire.</p>}
+          {pending.length > 0 && <p>Verifica i dati e i prezzi delle voci incluse.</p>}
           {!draftSite && <p>Seleziona il cantiere per salvare.</p>}
           {!included.length && <p>Includi almeno una voce nel preventivo.</p>}
           <button type="button" className="button secondary" disabled={!ready || busy} onClick={() => window.print()}><Printer size={17}/> Stampa o salva PDF</button>
@@ -640,7 +669,7 @@ const CompanyPriceList = memo(function CompanyPriceList({ listino, openRate }: {
   return <details className={`panel ${styles.details}`}>
     <summary><ClipboardList size={18}/> Listino aziendale <span>{listino.length} {listino.length === 1 ? 'prezzo' : 'prezzi'}</span></summary>
     <div className={styles.panelContent}>
-      <p>All’importazione il listino compila il prezzo delle voci compatibili per codice o testo, unità e durata del noleggio.</p>
+      <p>Il listino compila il prezzo delle voci compatibili per codice o testo, unità e durata del noleggio. Per le righe lette da scansione, conferma prima quantità e unità.</p>
       <button className="button secondary" onClick={event => openRate(newRate(), event.currentTarget)}><Plus size={17}/> Aggiungi prezzo</button>
       {listino.length > 0 && <ul className={styles.entries}>{listino.map(rate =>
         <li key={rate.id}><div><strong>{rate.label}</strong><small>{[rate.code, rate.phrase, priceKindLabels[rate.kind], rate.months ? rate.months + (rate.months === 1 ? ' mese' : ' mesi') : ''].filter(Boolean).join(' · ')}</small></div>
@@ -693,7 +722,7 @@ function PdfImportPanel({ busy, replacing, onFile, onError }: {
       <span className={styles.dropIcon}><FileUp size={25} aria-hidden="true"/></span>
       <div>
         <h2 id={titleId}>{replacing ? 'Importa un altro computo PDF' : 'Trascina qui il computo PDF'}</h2>
-        <p id={hintsId}>PDF con testo selezionabile, fino a 25 MB. Il file viene letto nel browser.</p>
+        <p id={hintsId}>PDF fino a 25 MB. Il browser legge il testo e riconosce fino a 4 pagine scansionate per file.</p>
       </div>
     </div>
     <label className={`button primary ${styles.upload}`}>Importa PDF

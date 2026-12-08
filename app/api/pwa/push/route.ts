@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { session } from '@/lib/backend';
 import { pwaPushCredentials } from '@/lib/pwa-push-backend';
-import { pwaPushAction, pwaPushDeviceCookie, pwaPushPreferences } from '@/lib/pwa-push';
+import { pwaPushAction, pwaPushDeviceCookie, pwaPushStatus } from '@/lib/pwa-push';
 
 const headers = { 'Cache-Control': 'private, no-store' };
 const maxBody = 4096;
@@ -49,7 +49,9 @@ async function push(request: NextRequest) {
     }
     const { data, error } = await db.rpc('imprelio_pwa_push_preferences', { org: org.data, device });
     if (error) throw error;
-    const response = NextResponse.json({ ...pwaPushPreferences.parse(data), publicKey: credentials?.vapidDetails.publicKey ?? null }, { headers });
+    const response = NextResponse.json(pwaPushStatus.parse({
+      ...data, publicKey: credentials?.vapidDetails.publicKey ?? null,
+    }), { headers });
     if (!previousDevice.success) response.cookies.set(pwaPushDeviceCookie, device, {
       path: '/', httpOnly: true, sameSite: 'strict', secure: request.nextUrl.protocol === 'https:', maxAge: 365 * 86_400,
     });

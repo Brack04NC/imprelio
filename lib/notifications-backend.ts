@@ -4,10 +4,11 @@ import { readAgenda } from './agenda-backend';
 import type { database } from './backend';
 import { plusDays } from './domain';
 import { readQuotes } from './estimate-pricing-backend';
+import { scaffoldExpiryDays } from './site-scaffolds';
 import {
   buildNotifications, mergeNotificationHistory, notificationOccurrenceKey, notificationAgendaDays, notificationDeadlineDays, notificationReadyDays,
   incompleteInterventionHistoryDays, vehicleNotificationDeadlines,
-  type NotificationCategory, type NotificationFeed, type NotificationHistoryEntry, type NotificationItem, type NotificationSources,
+  type NotificationCategory, type NotificationFeed, type NotificationHistoryEntry, type NotificationItem, type NotificationSources, type ScaffoldRentalNotice,
 } from './notifications';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -108,10 +109,27 @@ async function readIncompleteInterventions(db: Database, org: string, today: str
   }
 }
 
+async function readScaffoldRentals(db: Database, org: string, today: string, history: boolean) {
+  type Row = Omit<ScaffoldRentalNotice, 'siteName'> & { site: { name: string } };
+  const rentals: ScaffoldRentalNotice[] = [];
+  const until = plusDays(today, scaffoldExpiryDays);
+  for (let offset = 0; ; offset += pageSize) {
+    const query = db.from('site_scaffold_records')
+      .select('id,site_id,label,rental_end_on,dismantled_on,removed_at,site:sites!inner(name)')
+      .eq('organization_id', org).gte('rental_end_on', '0001-01-01').lte('rental_end_on', until);
+    if (!history) query.is('removed_at', null).is('dismantled_on', null);
+    const { data, error } = await query.order('rental_end_on').order('id').range(offset, offset + pageSize - 1)
+      .overrideTypes<Row[], { merge: false }>();
+    if (error) throw error;
+    rentals.push(...data.map(({ site, ...rental }) => ({ ...rental, siteName: site.name })));
+    if (data.length < pageSize) return rentals;
+  }
+}
+
 async function readNotificationSources(db: Database, org: string, today: string, history: boolean) {
   // The full cutoff date in Rome is retained by allowing an extra UTC day before projection.
   const since = `${plusDays(today, -notificationReadyDays - 1)}T00:00:00Z`;
-  const [agenda, documents, estimates, quotes, pendingPdfs, workers, vehicles, incomplete] = await Promise.allSettled([
+  const [agenda, documents, estimates, quotes, pendingPdfs, workers, vehicles, incomplete, scaffolds] = await Promise.allSettled([
     readAgenda(db, org, { to: plusDays(today, notificationAgendaDays), openOnly: !history }),
     readNotificationOperations(db, org, 'documents', since, history),
     readNotificationOperations(db, org, 'estimates', since, history),
@@ -120,6 +138,7 @@ async function readNotificationSources(db: Database, org: string, today: string,
     readWorkerReminders(db, org, history ? undefined : plusDays(today, notificationDeadlineDays)),
     readNotificationOperations(db, org, 'vehicles', since, history),
     readIncompleteInterventions(db, org, today),
+    readScaffoldRentals(db, org, today, history),
   ]);
   const unavailable = new Set<NotificationCategory>();
   function items<T>(result: PromiseSettledResult<T[]>, category: NotificationCategory): T[] {
@@ -134,6 +153,7 @@ async function readNotificationSources(db: Database, org: string, today: string,
     pendingPdfs: items(pendingPdfs, 'estimates'),
     workerDeadlines: items(workers, 'workers'),
     incompleteInterventions: items(incomplete, 'agenda'),
+    scaffoldRentals: items(scaffolds, 'scaffolds'),
   };
   return { sources, unavailable: [...unavailable] };
 }

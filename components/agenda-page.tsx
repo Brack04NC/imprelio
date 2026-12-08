@@ -42,6 +42,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
   const range = incompleteThrough ? { to: incompleteThrough, openOnly: false, from: undefined }
     : calendar ? calendarRange(calendar) : agendaRange(view, today);
   const displayed = demo ? demoAgenda(demo, range) : { items, sites };
+  const ready = !identity.demo || demo !== null;
   if (demo && incompleteSite) displayed.items = displayed.items.filter(job => job.site_id === incompleteSite && incompleteIntervention(job));
   const focused = focusJob && (!identity.demo || demo) ? displayed.items.find(job => job.id === focusJob) ?? (demo
     ? demoAgenda(demo, { to: '9999-12-31', openOnly: false }).items.find(job => job.id === focusJob)
@@ -154,7 +155,7 @@ export function AgendaPage({ identity, today, view, calendar, items, sites, focu
 
   return <Shell identity={identity} section="agenda" detail={calendar ? 'Calendario' : undefined}>
     {attendanceReturn && <Link className="button text-button back-link" href={orgLink(attendanceReturn, identity)} replace>Torna alle presenze</Link>}
-    <header className="page-header agenda-page-header">
+    <header className="page-header agenda-page-header" data-performance-ready={ready ? 'agenda' : undefined}>
       <div><h1>{calendar ? 'Calendario' : 'Agenda'}</h1><p>Programma e consulta gli interventi dei cantieri.</p></div>
       {!incompleteSite && displayed.sites.length > 0 && <button ref={add} className="button primary" onClick={() => openEditor({ date: calendar?.date ?? range.from ?? today })}>
         <Plus size={18}/> Aggiungi intervento

@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { romeDate } from './domain';
 import { romeTime } from './vehicle-periods';
 import { readUrgentNotificationItems } from './notifications-backend';
-import { isSupportedPushEndpoint, pwaPushCategories, pwaPushDestination, urgentPushCandidates } from './pwa-push';
+import { agendaReminderDestination, isSupportedPushEndpoint, pwaPushCategories, pwaPushDestination, urgentPushCandidates } from './pwa-push';
 
 export function pwaPushCredentials() {
   const publicKey = process.env.IMPRELIO_VAPID_PUBLIC_KEY;
@@ -144,6 +144,15 @@ const reminderSchema = z.array(subscriptionsSchema.element.omit({ id: true, cate
   starts_at: z.iso.datetime({ offset: true }),
 }));
 
+export async function recordAgendaReminderCheck(credentials: PushCredentials, succeeded: boolean) {
+  try {
+    const { error } = await pushDatabase(credentials).rpc('imprelio_record_agenda_push_check', { succeeded });
+    if (error && !['PGRST202', '42883'].includes(error.code)) throw error;
+  } catch {
+    console.warn('Promemoria agenda: esito del servizio non registrato.');
+  }
+}
+
 export async function dispatchAgendaReminders(credentials: PushCredentials) {
   const db = pushDatabase(credentials);
   const until = Date.now() + 43_000;
@@ -167,7 +176,7 @@ export async function dispatchAgendaReminders(credentials: PushCredentials) {
       if (!isSupportedPushEndpoint(endpoint)) {
         outcome = 'expired';
       } else if (ttl > 0) {
-        const url = pwaPushDestination('/agenda?periodo=data&data=' + due_date, organization_id);
+        const url = agendaReminderDestination(due_date, occurrence, organization_id);
         const topic = createHash('sha256').update(subscription_id + occurrence).digest('base64url').slice(0, 32);
         try {
           await webPush.sendNotification({ endpoint, keys: { p256dh, auth: auth_secret } },

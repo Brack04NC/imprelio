@@ -4,13 +4,14 @@ import Link from 'next/link';
 import { useRef, useState } from 'react';
 import {
   ArrowRight, Bell, BellOff, CalendarDays, Check, ChevronLeft, ChevronRight,
-  Clock3, FileCheck2, Info, RefreshCw, Truck, Users,
+  Clock3, FileCheck2, HardHat, Info, RefreshCw, Truck, Users,
 } from 'lucide-react';
 import { formatDate, type Identity } from '@/lib/domain';
 import {
   notificationAgendaDays, notificationDeadlineDays,
   type NotificationCategory, type NotificationItem, type NotificationPriority,
 } from '@/lib/notifications';
+import { scaffoldExpiryDays } from '@/lib/site-scaffolds';
 import { orgLink } from './shell';
 import { notificationPriorities } from './notification-priority';
 import tones from './notice-tones.module.css';
@@ -22,6 +23,7 @@ const categories = {
   estimates: { label: 'Computi e preventivi', icon: FileCheck2 },
   workers: { label: 'Operai', icon: Users },
   vehicles: { label: 'Veicoli', icon: Truck },
+  scaffolds: { label: 'Noleggi ponteggi', icon: HardHat },
 } satisfies Record<NotificationCategory, { label: string; icon: typeof Bell }>;
 
 const priorityOrder = ['all', 'urgent', 'soon', 'info'] as const;
@@ -71,7 +73,8 @@ export function NotificationCenter({ identity, items, unavailable, onRefresh, re
       <div>
         <h1>Centro notifiche</h1>
         <p>{history ? 'Avvisi attivi e passati, con accesso alle schede collegate.'
-          : <>Interventi dei prossimi {notificationAgendaDays} giorni, scadenze entro {notificationDeadlineDays} giorni e ritardi ancora aperti.</>}</p>
+          : category === 'scaffolds' ? <>Noleggi aperti scaduti o in scadenza entro {scaffoldExpiryDays} giorni.</>
+            : <>Interventi dei prossimi {notificationAgendaDays} giorni, scadenze entro {notificationDeadlineDays} giorni e ritardi ancora aperti.</>}</p>
       </div>
       <button type="button" className={`button secondary ${styles.refresh}`} aria-disabled={refreshing}
         onClick={() => { if (!refreshing) onRefresh(); }}>

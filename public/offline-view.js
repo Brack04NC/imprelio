@@ -1,14 +1,14 @@
 import { deleteVault, listVaults, openVault } from './pwa-vault.js';
 
 const sections = {
-  dashboard: 'Dashboard', cantieri: 'Cantieri', agenda: 'Agenda', notifiche: 'Notifiche', accessi: 'Gestione accessi',
+  dashboard: 'Dashboard', cantieri: 'Cantieri', programma: 'Programma', agenda: 'Agenda', notifiche: 'Notifiche', accessi: 'Gestione accessi',
   clienti: 'Clienti', magazzino: 'Magazzino', personale: 'Personale e squadre', presenze: 'Presenze',
   amministrazione: 'Documenti', 'archivio-documenti': 'Archivio documenti', 'computi-metrici': 'Computi metrici',
   'preventivi-computo': 'Preventivi da PDF', statistiche: 'Statistiche', bilanci: 'Bilanci e conti', cestino: 'Cestino',
   impostazioni: 'Impostazioni',
 };
 const workspacePages = {
-  dashboard: '/', cantieri: '/cantieri', agenda: '/agenda', notifiche: '/notifiche', accessi: '/accessi',
+  dashboard: '/', cantieri: '/cantieri', programma: '/programma', agenda: '/agenda', notifiche: '/notifiche', accessi: '/accessi',
   clienti: '/clienti', impostazioni: '/impostazioni',
 };
 const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
@@ -16,7 +16,7 @@ const validId = new RegExp(`^${uuid}$`, 'i');
 const crewDetail = new RegExp(`^/gestione/squadre/${uuid}/componenti$`, 'i');
 const workspaceDetail = new RegExp(`^/(?:accessi/aziende|cantieri/${uuid}|gestione/(?:veicoli/${uuid}|operai/${uuid}/scadenze|presenze/resoconto|assegnazioni-veicoli))$`, 'i');
 const onlineOnlyPages = {
-  '/programma': 'il Programma settimanale', '/gestione/consuntivo-cantieri': 'il Consuntivo cantieri',
+  '/gestione/consuntivo-cantieri': 'il Consuntivo cantieri',
   '/accessi/cronologia': 'la Cronologia modifiche',
 };
 
@@ -49,6 +49,7 @@ const fieldLabels = {
   revenue_cents: 'Ricavi', cost_cents: 'Costi', balance_cents: 'Saldo', collected_cents: 'Incassi', paid_cents: 'Pagamenti',
   price_cents: 'Prezzo unitario', from: 'Dal', to: 'Al', stock_available: 'Disponibilità', stock_min: 'Scorta minima',
   stock_below_min: 'Sotto scorta', sidebar_name: 'Nome del menu laterale', absences: 'Assenze',
+  programme_staff: 'Persone e squadre', programme_equipment: 'Attrezzature', programme_vehicles: 'Veicoli',
 };
 
 const enumLabels = {
@@ -58,7 +59,7 @@ const enumLabels = {
   employee: 'Dipendente', worker: 'Operaio', crew: 'Squadra', invoice: 'Fattura', order: 'Ordine', ddt: 'DDT', estimate: 'Computo',
   installation: 'Montaggio', dismantling: 'Smontaggio', inspection: 'Sopralluogo', modification: 'Modifica',
   mounting: 'Montaggio', dismantle: 'Smontaggio', maintenance: 'Manutenzione', urgent: 'Urgente', soon: 'In scadenza',
-  info: 'Informativa', agenda: 'Agenda', deadlines: 'Scadenze', estimates: 'Computi e preventivi', workers: 'Operai',
+  info: 'Informativa', agenda: 'Agenda', deadlines: 'Scadenze', estimates: 'Computi e preventivi', workers: 'Operai', scaffolds: 'Noleggi ponteggi',
   draft: 'Bozza', planned: 'Pianificato', pending: 'In attesa', active: 'Attivo', inactive: 'Fuori uso',
   done: 'Completato', cancelled: 'Annullato', paused: 'Sospeso', closed: 'Chiuso', open: 'Aperto', paid: 'Saldato',
   review: 'Da verificare', approved: 'Approvato', sent: 'Inviato', confirmed: 'Confermato',
@@ -209,10 +210,14 @@ function onlineOnlyLabel(path) {
 }
 
 function updateOnlineNotice() {
-  const label = viewerSelection() ? null : onlineOnlyLabel(originalLocation().pathname);
+  const path = originalLocation().pathname;
+  const manualSelection = viewerSelection();
+  const missingProgramme = !manualSelection && path === '/programma' && unlocked && !group.has('programma');
+  const label = manualSelection ? null : onlineOnlyLabel(path);
   const notice = byId('requires-online');
-  notice.hidden = !label;
-  notice.textContent = label ? `Per aprire ${label}, riconnettiti a Imprelio.` : '';
+  notice.hidden = !label && !missingProgramme;
+  notice.textContent = missingProgramme ? 'Il Programma non è disponibile in questa copia. Riconnettiti per aggiornarla.'
+    : label ? `Per aprire ${label}, riconnettiti a Imprelio.` : '';
 }
 
 function connection(text) {
@@ -394,9 +399,10 @@ function datasetData(key) {
 async function renderSelection(focus = false) {
   validateExpiry();
   if (!unlocked) return;
+  updateOnlineNotice();
   const destination = routeSelection();
   const section = group.has(destination.section) ? destination.section : group.keys().next().value;
-  byId('section-title').textContent = sections[section] || 'Consultazione offline';
+  byId('section-title').textContent = section === 'programma' ? 'Programma di oggi e domani' : sections[section] || 'Consultazione offline';
   if (focus) byId('section-title').focus({ preventScroll: true });
   if (!section) { byId('results').textContent = 'Nessuna scheda disponibile in questa copia.'; return; }
   const tabs = group.get(section);
@@ -613,7 +619,13 @@ function recordCard(row, indexes, index, open = false) {
     validateExpiry();
     if (!unlocked) return;
     if (row.detail) body.append(element('p', row.detail));
-    appendFields(body, Object.entries(row).filter(([key]) => key !== 'detail'), indexes);
+    appendFields(body, Object.entries(row).filter(([key]) => key !== 'detail' && !key.startsWith('programme_')), indexes);
+    for (const key of ['programme_staff', 'programme_equipment', 'programme_vehicles']) {
+      if (!row[key]?.length) continue;
+      const list = element('ul', null, 'nested-list');
+      list.append(...row[key].map(item => element('li', item)));
+      body.append(element('h3', fieldLabels[key]), list);
+    }
     appendRelatedViews(body, row);
     if (fileKey(row.file)) body.append(fileAction(row.file, `file-help-${index}`));
     if (selected.key === 'estimate_quotes' && descriptors.some(entry => entry.key === 'estimate_quote_lines')) {
@@ -712,6 +724,7 @@ async function renderRecords(record = null) {
     filtered.sort((a, b) => recordDate(a).localeCompare(recordDate(b)) || (a.start_time || a.time || '').localeCompare(b.start_time || b.time || '') || a.title.localeCompare(b.title, 'it'));
   }
   const isAttendance = selected.key === 'attendance_entries';
+  const isProgramme = selected.key === 'programme_turns';
   const items = isAttendance ? groupAttendance(filtered) : filtered.map(row => [row]);
   const index = record ? items.findIndex(entries => entries.some(row => row.id === record)) : -1;
   if (index !== -1) page = Math.floor(index / pageSize);
@@ -722,7 +735,9 @@ async function renderRecords(record = null) {
   byId('next').disabled = page === last;
   byId('page').textContent = `Pagina ${page + 1} di ${last + 1}`;
   const count = filtered.length;
-  byId('results').textContent = !count ? 'Nessuna scheda corrispondente.' : `${numberFormat.format(count)} ${count === 1 ? 'risultato' : 'risultati'}`;
+  byId('results').textContent = !count
+    ? (isProgramme && !rows.length ? 'Nessuna assegnazione nei due giorni salvati nella copia.' : 'Nessuna scheda corrispondente.')
+    : `${numberFormat.format(count)} ${count === 1 ? 'risultato' : 'risultati'}`;
   if (relation) {
     const reset = element('a', 'Mostra tutte le schede', 'reset-relation');
     reset.href = routeHash(selected.section, selected.key);
@@ -737,12 +752,12 @@ async function renderRecords(record = null) {
   for (const entries of visible) {
     const first = entries[0];
     const date = recordDate(first);
-    if (usesCalendar() && date && date !== prevDay && dateOnly.test(date)) {
+    if ((usesCalendar() || isProgramme) && date && date !== prevDay && dateOnly.test(date)) {
       cards.append(element('h2', dateFull.format(new Date(date + 'T12:00:00Z'))));
       prevDay = date;
     }
     if (!isAttendance) {
-      const summary = ['dashboard', 'statistics', 'attendance-summary', 'balance'].includes(first.id);
+      const summary = isProgramme || ['dashboard', 'statistics', 'attendance-summary', 'balance'].includes(first.id);
       cards.append(recordCard(first, indexes, ++ordinal, first.id === record || summary));
       continue;
     }

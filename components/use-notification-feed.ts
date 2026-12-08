@@ -7,7 +7,7 @@ import type { NotificationFeed } from '@/lib/notifications';
 
 export function useNotificationFeed(identity: Identity, { enabled, includeHistory = false }: { enabled: boolean; includeHistory?: boolean }) {
   const organization = identity.org.id;
-  const scope = JSON.stringify([organization, identity.email, identity.demo, includeHistory]);
+  const scope = JSON.stringify([organization, identity.accountId ?? identity.email, identity.org.role, identity.demo, includeHistory]);
   const [snapshot, setSnapshot] = useState<{ scope: string; feed: NotificationFeed } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -52,8 +52,8 @@ export function useNotificationFeed(identity: Identity, { enabled, includeHistor
     void refresh();
     async function storage(event: StorageEvent) {
       if (!identity.demo) return;
-      const { notificationDemoStorageKeys } = await import('@/lib/notifications-demo');
-      if (active && notificationDemoStorageKeys.has(event.key)) void refresh();
+      const { isNotificationDemoStorageKey } = await import('@/lib/notifications-demo');
+      if (active && isNotificationDemoStorageKey(event.key, organization)) void refresh();
     }
     function visible() {
       if (document.visibilityState !== 'visible') return;

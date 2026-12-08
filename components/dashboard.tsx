@@ -276,12 +276,13 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
     window.history.pushState(null, '', makeUrl(overview, { stato: status === 'all' ? null : status, pagina: null }));
   }
   const showingSites = search.get('vista') === 'elenco';
+  const ready = !loading && !readError && (!identity.demo || workspace !== initial);
 
   return <Shell identity={identity} section="cantieri" detail={current?.site.name} onSearch={focusSearch}>
     {readError && <div className="load-error" role="alert">{readError}<button className="button secondary" onClick={() => setRevision(value => value + 1)}>Riprova</button></div>}
     {filters.siteId ? current ? <>
       <SiteAnchor className="button text-button back-link" href={overviewHref} onOpen={returnToSites}><ArrowLeft size={17}/> Tutti i cantieri</SiteAnchor>
-      <section className="site-summary panel">
+      <section className="site-summary panel" data-performance-ready={ready ? 'cantieri' : undefined}>
         <div className="site-heading">
           <span className="site-mark big"><Building2 size={25}/></span>
           <div><span className="site-code">{current.site.code}</span><h1 ref={heading} tabIndex={-1}>{current.site.name}</h1></div>
@@ -340,7 +341,7 @@ export function Dashboard({ identity, initial, today }: { identity: Identity; in
       {loading || (!identity.demo && workspace === initial && !readError) ? 'Caricamento cantiere…' : 'Cantiere non disponibile.'}
       <SiteAnchor href={overviewHref} onOpen={returnToSites} className="button secondary">Torna ai cantieri</SiteAnchor>
     </div> : <>
-      <section className="hero" aria-labelledby="dashboard-title">
+      <section className="hero" aria-labelledby="dashboard-title" data-performance-ready={ready ? 'cantieri' : undefined}>
         <div className="hero-copy">
           <div className="hero-date"><CalendarDays size={16}/><DateLabel date={today} full/></div>
           <h1 id="dashboard-title">Cantieri</h1>

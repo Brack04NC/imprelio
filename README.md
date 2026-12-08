@@ -50,7 +50,7 @@ In **Agenda → Calendario**, scegli persone, squadre, attrezzature e veicoli e 
 
 Con un’assenza parziale registrata puoi correggere l’orario oppure scegliere **Continua con disponibilità ridotta**. La persona, anche se assegnata tramite squadra, è esclusa solo durante la fascia indicata. Le proposte di presenza mantengono le ore effettivamente assegnate e richiedono la conferma dell’operatore. Un’assenza che copre tutta l’assegnazione blocca il salvataggio. Il controllo completo richiede lo [schema 070](supabase/aggiorna-schema.sql).
 
-Da **Cantieri → Registro ponteggi e noleggi**, registra una zona o facciata, la superficie e le date di montaggio e smontaggio. Per i ponteggi a noleggio indica inizio, scadenza e, se disponibile, la tariffa mensile al m². Il registro evidenzia i noleggi prossimi alla scadenza e conserva le proroghe. Il canone mensile è indicativo. Le schede rimosse si recuperano dalla vista **Rimossi** del registro. Il salvataggio su Supabase richiede la migrazione 052.
+Da **Cantieri → Registro ponteggi e noleggi**, registra una zona o facciata, la superficie e le date di montaggio e smontaggio. Per i ponteggi a noleggio indica inizio, scadenza e, se disponibile, la tariffa mensile al m². Il registro evidenzia i noleggi prossimi alla scadenza e conserva le proroghe. Dallo schema 083 il **Centro notifiche** raccoglie queste scadenze per i cantieri accessibili e apre la scheda della facciata interessata. Il canone mensile è indicativo. Le schede rimosse si recuperano dalla vista **Rimossi** del registro. Il salvataggio su Supabase richiede la migrazione 052.
 
 In **Magazzino → Assegnazioni veicoli** puoi assegnare un veicolo a una squadra interna o esterna, a un operaio, a un dipendente o direttamente a un cantiere. Con la [migrazione 024](supabase/migrations/202611180024_fasce_orarie_veicoli.sql) puoi combinare giornate intere, intervalli continui con date e orari e fasce ripetute nei giorni scelti. I periodi salvati con le sole date occupano anche la giornata finale. Il database verifica disponibilità e manutenzione nel fuso Europe/Rome.
 
@@ -142,6 +142,7 @@ Per il pilota, applica l’aggiornamento dello schema nell’ambiente di test e 
 
 - Per l’offline, l’utente richiede l’autorizzazione dal dispositivo personale. L’amministratore approva la richiesta in **App e dispositivi**. L’utente sceglie una passphrase e prepara la copia cifrata. La copia resta consultabile per 24 ore dall’ultima preparazione e include i moduli autorizzati. Aggiornala prima di uscire dalla copertura.
 - Offline sono disponibili ricerca, filtri e dettagli in sola lettura. I PDF e le foto già aperti negli archivi restano visibili nella stessa scheda finché i file rimangono in memoria. Un ricaricamento o la chiusura della scheda svuota la memoria. Gli altri allegati appaiono disabilitati.
+- Dallo schema 084, anche gestori dei cantieri e capicantiere possono richiedere l’autorizzazione per consultare offline il **Programma**. La copia raggruppa per cantiere persone, fasce, mezzi e attrezzature assegnate per i due giorni dalla data italiana di sincronizzazione. Controlla l’orario di aggiornamento nella schermata offline. Al capocantiere rimangono disponibili i soli cantieri autorizzati. Se l’amministratore cambia l’elenco, la copia viene invalidata alla successiva verifica online.
 - Tornando online, Imprelio verifica sessione, azienda e autorizzazione. Una revoca può raggiungere il dispositivo al successivo contatto col server. Disattivare la funzione per l’azienda revoca tutte le autorizzazioni. Disconnettersi da Imprelio elimina le copie locali.
 - Per i push, genera una coppia di chiavi con `npx web-push generate-vapid-keys --json` e un segreto con `openssl rand -hex 32`. Compila `IMPRELIO_VAPID_PUBLIC_KEY`, `IMPRELIO_VAPID_PRIVATE_KEY`, `IMPRELIO_VAPID_SUBJECT` e `CRON_SECRET` nelle variabili Vercel. Il mittente VAPID deve essere un contatto `mailto:` valido o un URL HTTPS. Conserva lato server la chiave privata e il segreto del cron.
 - L’amministratore abilita il push per l’azienda e ciascun utente conferma il permesso nel browser, poi sceglie le categorie da ricevere. Su iPhone la web app deve essere installata sulla Home e iOS deve supportare Web Push (16.4 o successivo).
@@ -151,12 +152,14 @@ Per il pilota, applica l’aggiornamento dello schema nell’ambiente di test e 
 
 Gli interventi **Programmati** con data e ora possono generare una push cinque minuti prima dell'inizio. Gli utenti devono attivare le notifiche sul dispositivo e selezionare **Interventi e agenda**. L'invio usa il fuso orario Europe/Rome per la data e l'ora del calendario. La ricezione dipende anche dalla connessione e dal servizio push del dispositivo.
 
+Dallo schema 081, **Impostazioni → App e dispositivi** indica l’esito e l’ora dell’ultimo controllo del servizio promemoria. L’iscrizione del telefono ha uno stato separato. Toccare la notifica apre l’intervento in Agenda dopo l’eventuale accesso.
+
 1. Applica l'aggiornamento dello schema e distribuisci la versione dell'app che espone l'indirizzo `/api/pwa/push/reminders`.
 2. Nel progetto Supabase, esegui [verifica-promemoria-agenda.sql](supabase/verifica-promemoria-agenda.sql) per vedere quali prerequisiti mancano. In **Vault**, usa `imprelio_reminders_site_url` per il dominio di produzione, per esempio `https://app.imprelio.it`, e `imprelio_reminders_cron_secret` per il valore già presente in `CRON_SECRET` su Vercel.
 3. Esegui [attiva-promemoria-agenda.sql](supabase/attiva-promemoria-agenda.sql) dall’SQL Editor di Supabase. Lo script abilita le estensioni Cron e pg_net e registra il job `imprelio-promemoria-agenda` ogni minuto. Ripeti lo script con lo stesso ruolo SQL se devi aggiornare il job. Usa il dominio HTTPS diretto per raggiungere la versione pubblicata.
 4. Attendi due minuti e ripeti la verifica con lo stesso ruolo. Cerca `ACCODAMENTO_HTTP_OSSERVATO` per `imprelio-promemoria-agenda`. Se hai attivato anche il recupero delle segnalazioni, attendi fino a cinque minuti e controlla la sua riga. La query restituisce anche i tentativi falliti degli ultimi 15 minuti. Puoi consultare la cronologia in **Cron → Jobs**.
 5. Nei log di Vercel, filtra per `/api/pwa/push/reminders` e controlla che arrivi una risposta `200` al minuto. Una risposta `401` richiede di verificare che Vercel e Vault abbiano lo stesso `CRON_SECRET`. Una risposta `503` va verificata insieme al messaggio nei log del server. Durante un tentativo vengono registrati solo i conteggi di notifiche esaminate, inviate, scadute e fallite. Lo stato di Supabase indica l’accodamento HTTP, mentre il conteggio `sent` indica che il provider ha accettato l’invio.
-6. Dal profilo di prova, con **Interventi e agenda** attivo, crea un intervento programmato per almeno dieci minuti dopo. Chiudi la PWA e verifica il recapito vicino ai cinque minuti di anticipo, con una tolleranza fino a un minuto per il controllo periodico. Apri la notifica e verifica giorno e azienda in Agenda. Ripeti su Android e iPhone e annota eventuali ritardi separando l’accettazione del provider dalla ricezione sul dispositivo.
+6. Dal profilo di prova, con **Interventi e agenda** attivo, crea un intervento programmato per almeno dieci minuti dopo. Chiudi la PWA e verifica il recapito vicino ai cinque minuti di anticipo, con una tolleranza fino a un minuto per il controllo periodico. Apri la notifica e verifica intervento, giorno e azienda in Agenda. Ripeti su Android e iPhone e annota eventuali ritardi separando l’accettazione del provider dalla ricezione sul dispositivo.
 
 Se usi uno scheduler esterno al posto di Supabase Cron, fagli eseguire ogni minuto `GET /api/pwa/push/reminders` con l’header `Authorization: Bearer <CRON_SECRET>`. Mantieni un solo scheduler attivo per il promemoria. Per sospendere dal progetto Supabase il job documentato, usa `select cron.unschedule('imprelio-promemoria-agenda');` con il ruolo che lo ha attivato.
 
@@ -182,7 +185,7 @@ Il confronto copre colonne, vincoli, indici, funzioni, trigger, permessi dei ruo
 
 ## Collaudo prima del rilascio
 
-In **GitHub → Settings → Rulesets**, proteggi `main` e rendi obbligatorio il controllo **Test e build** sulle pull request. Il workflow esegue `npm ci`, i test e la build. Verifica che il deployment di produzione selezioni il commit che ha superato i controlli.
+In **GitHub → Settings → Rulesets**, proteggi `main` e rendi obbligatorio il controllo **Test e build** sulle pull request. Il workflow installa dal lockfile, verifica il pacchetto SQL ed esegue test, build e prove Chromium su desktop e telefono emulato. Verifica che il deployment di produzione selezioni il commit che ha superato i controlli.
 
 Prima di aggiornare la produzione, prova in staging il pacchetto SQL e controlla che [verifica-schema.sql](supabase/verifica-schema.sql) restituisca `OK`. Usa due aziende di prova e profili distinti per Contabilità, Magazzino e Personale. Verifica consuntivi con fatture archiviate, movimenti futuri, conflitti tra Magazzino e Calendario, rettifiche presenze e revoche dei link. Collauda un promemoria con PWA chiusa su iOS e Android e controlla la consegna di una segnalazione su una casella di prova.
 
@@ -194,6 +197,8 @@ Conserva un backup verificato di database e Storage prima della migrazione. Eseg
 npm run typecheck
 npm test
 npm run build
+npx playwright-core install chromium
+npm run test:browser
 ```
 
 Il [resoconto del collaudo del 21 novembre 2026](docs/verifica-gestionale.md) raccoglie la copertura dei flussi, i problemi riprodotti e la verifica online.

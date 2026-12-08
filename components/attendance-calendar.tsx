@@ -137,14 +137,14 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
 
   const date = selected.startsWith(month) ? selected : defaultDay;
   const attendanceHere = monthLink(identity, month, person, date);
-  const proposal = useAttendanceProposals({ identity, month, day: reviewMonth ? undefined : date, person,
-    site: reviewMonth ? reviewSite : '', revision: proposalRevision });
+  const proposal = useAttendanceProposals({ identity, month, day: date, person,
+    site: '', revision: proposalRevision, enabled: !reviewMonth });
   const [daily, setDaily] = useState<{ day: string; entries: AttendanceEntry[]; error?: boolean } | null>(null);
   const [dayRevision, setDayRevision] = useState(0);
   const totals = useMemo(() => counts && new Map(counts.map(count => [count.work_date, count])), [counts]);
   const hasInitialDay = date === initialDay;
   const initialComplete = hasInitialDay && initial.length < attendanceDayPageSize;
-  const needsDetail = counts !== null && !initialComplete;
+  const needsDetail = !reviewMonth && counts !== null && !initialComplete;
   useEffect(() => {
     if (!needsDetail) return;
     const controller = new AbortController();
@@ -388,14 +388,14 @@ export function AttendanceCalendar({ identity, today: initialToday, month, perso
       </section>
 
       {reviewMonth ? <section id="attendance-view" ref={monthReview} tabIndex={-1} className={styles.detail} aria-label="Verifica del mese di presenze">
-        <ProposalStatus loading={proposal.loading} failed={proposal.failed} disabled={proposal.feed?.reviewEnabled === false} retry={proposal.retry}/>
-        {proposal.feed?.reviewEnabled && <AttendanceMonthReview key={`${month}:${person}:${reviewSite}`} identity={identity} feed={proposal.feed}
+        <AttendanceMonthReview key={`${identity.accountId ?? identity.email}:${identity.org.id}:${identity.org.role}:${month}:${person}:${reviewSite}`}
+          identity={identity} month={month} person={person} site={reviewSite} revision={proposalRevision}
           people={peopleById} sites={data.sites} onAction={openReview} initialState={initialReview?.state}
           attendanceReturn={attendanceHere + '&' + new URLSearchParams({ vista: 'mese', ...(reviewSite ? { cantiere: reviewSite } : {}) })} onOpenDay={day => {
             chooseDate(day, false);
             setReviewMonth(false);
             requestAnimationFrame(() => detail.current?.focus());
-          }}/>}
+          }}/>
       </section> : <section id="attendance-view" ref={detail} tabIndex={-1} className={`panel ${styles.detail}`} aria-labelledby="attendance-day-title">
         <header className={styles.detailHeader}>
           <div><h2 id="attendance-day-title">{formatDate(date, dayOptions)}</h2>

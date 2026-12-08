@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { ArrowRight, CircleAlert, Info } from 'lucide-react';
 import { demoMode } from '@/lib/backend';
 import { internalDocumentReturnPath } from '@/lib/document-share';
+import { agendaReminderReturnPath } from '@/lib/pwa-push';
 import { signIn, signOut } from './actions';
 import tones from '@/components/notice-tones.module.css';
 
@@ -20,9 +21,10 @@ const messages: Record<string, string> = {
   credenziali: 'Email o password non corretti.',
 };
 
-export default async function Login({ searchParams }: { searchParams: Promise<{ errore?: string; documento?: string }> }) {
-  const { errore, documento } = await searchParams;
+export default async function Login({ searchParams }: { searchParams: Promise<{ errore?: string; documento?: string; promemoria?: string }> }) {
+  const { errore, documento, promemoria } = await searchParams;
   const document = internalDocumentReturnPath(documento);
+  const reminder = document ? null : agendaReminderReturnPath(promemoria);
   const message = typeof errore === 'string' && Object.hasOwn(messages, errore) ? messages[errore] : '';
   const passwordSaved = errore === 'rientro';
   const MessageIcon = passwordSaved ? Info : CircleAlert;
@@ -31,12 +33,14 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
       <Image src="/brand/imprelio-simbolo-originale.png" alt="" width={64} height={64} className="login-logo" unoptimized/>
       <h1>Accedi a Imprelio</h1>
       {document && <p>Accedi con il tuo account aziendale per aprire il documento condiviso.</p>}
+      {reminder && <p>Accedi con il tuo account aziendale per aprire l’intervento.</p>}
       {message && <p className={`login-feedback ${passwordSaved ? tones.info : tones.danger}`} role={passwordSaved ? 'status' : 'alert'}>
         <MessageIcon size={19} aria-hidden="true"/>{message}
       </p>}
       {demoMode ? <Link className="button primary" href="/">Apri la demo <ArrowRight size={17} /></Link> :
         <form className="form-grid" action={signIn}>
           {document && <input type="hidden" name="documento" value={document}/>}
+          {reminder && <input type="hidden" name="promemoria" value={reminder}/>}
           <label>Email aziendale<input required type="email" name="email" placeholder="nome@azienda.it" maxLength={254} autoComplete="email" /></label>
           <label>Password<input required type="password" name="password" minLength={8} maxLength={128} autoComplete="current-password" /></label>
           <button className="button primary">Accedi <ArrowRight size={17} /></button>

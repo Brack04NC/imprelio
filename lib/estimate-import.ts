@@ -1,5 +1,5 @@
 export type PdfText = { text: string; x: number; y: number; width: number };
-export type PdfPage = { number: number; items: PdfText[] };
+export type PdfPage = { number: number; items: PdfText[]; ocr?: true };
 export type ImportedItem = {
   reference: string;
   code: string;
@@ -10,6 +10,7 @@ export type ImportedItem = {
   quantity: string;
   sourcePrice: string;
   sourceTotal: string;
+  ocr?: true;
 };
 
 const units: Record<string, string> = {
@@ -76,7 +77,11 @@ function formatOf(page: PdfPage) {
   const price = heading(/^unitario$/i);
   const total = heading(/^totale$/i);
   if (!quantity || !price || !total || quantity.x >= price.x || price.x >= total.x) return null;
-  if (heading(/^d['’]ordine$/i) || heading(/^INDICAZIONE DEI LAVORI$/i)) return { style: 'it' as const, quantity, price, total };
+  if (heading(/^d['’]ordine$/i) || heading(/^INDICAZIONE DEI LAVORI$/i)
+    || (page.ocr && textRows(page.items).some(row => row.y > Math.min(quantity.y, price.y) - 25
+      && /\b(?:d\s*['’]\s*ordine|indicazione dei lavori)\b/i.test(rowText(row.items))))) {
+    return { style: 'it' as const, quantity, price, total };
+  }
   if (heading(/^nome$/i)) return { style: 'en' as const, quantity, price, total };
   return null;
 }
@@ -102,13 +107,18 @@ export function readEstimatePages(pages: PdfPage[]): ImportedItem[] {
     item.title ||= item.description.slice(0, 140) || 'Voce ' + item.reference;
     item.description ||= item.title;
     if (!item.unit) item.unit = unitFromSubtotal(item.description);
+    if (item.ocr && !/\p{L}/u.test(item.unit)) item.unit = '';
     entries.push(item);
     active = undefined;
   }
 
   for (const page of pages) {
     const format = formatOf(page);
-    if (!format) continue;
+    if (!format) {
+      // Do not associate a subtotal on a later page with an item across an unread scan.
+      if (page.ocr) flush();
+      continue;
+    }
     const { style, quantity, price, total } = format;
     const quantityMin = quantity.x - 14;
     const priceMin = price.x - 6;
@@ -131,10 +141,12 @@ export function readEstimatePages(pages: PdfPage[]): ImportedItem[] {
           active = /^[\w.*\/-]{2,80}$/.test(rawCode) || catalogCode
             ? makeDraft(page.number, newItem[1], rawCode)
             : makeDraft(page.number, newItem[1], '', rawCode);
+          if (page.ocr) active.ocr = true;
           if (active.title) active.body.push(active.title);
           continue;
         }
         if (!active) continue;
+        if (page.ocr) active.ocr = true;
         if (subtotal || /^sommano\b/i.test(full)) {
           active.unit = unitFromSubtotal(subtotal?.text ?? full) || unitFromSubtotal(full);
           active.quantity = numberIn(row.items, quantityMin, priceMin, style);
@@ -152,6 +164,7 @@ export function readEstimatePages(pages: PdfPage[]): ImportedItem[] {
           active = makeDraft(page.number, newItem[1], '', newItem[2]);
         }
         if (!active) continue;
+        if (page.ocr) active.ocr = true;
         if (/^totale (?:generale|parziale)/i.test(full)) { flush(); continue; }
         if (left) active.body.push(left);
         active.quantity ||= numberIn(row.items, quantityMin, priceMin, style);

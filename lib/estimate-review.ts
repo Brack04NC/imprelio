@@ -12,7 +12,8 @@ const pdfAmount = amount(3);
 const quantity = amount(3, true);
 
 function reviewLine(item: DraftItem, index: number, match: RateMatch, repeatedCode: boolean) {
-  const appliedRate = item.manualPrice === null ? match.rate : null;
+  const ocrUnchecked = item.ocr && !item.sourceChecked;
+  const appliedRate = item.manualPrice === null && !ocrUnchecked ? match.rate : null;
   const price = item.manualPrice ?? appliedRate?.price ?? '';
   const result = quoteLineSchema.safeParse({
     ...item, price, title: item.title.slice(0, quoteLineTextLimits.title), description: item.description.slice(0, quoteLineTextLimits.description),
@@ -22,14 +23,16 @@ function reviewLine(item: DraftItem, index: number, match: RateMatch, repeatedCo
     sourceTotal: pdfAmount.safeParse(item.sourceTotal).success ? item.sourceTotal : '',
   });
   const sourceMismatch = !item.sourceChecked && sourceAmountDisagrees(item);
+  const validQuantity = quantity.safeParse(item.quantity).success;
   const reason = sourceMismatch ? 'Quantità e importo del PDF da verificare'
     : !item.unit.trim() ? 'Unità da verificare'
-    : !quantity.safeParse(item.quantity).success ? 'Quantità da verificare'
+    : !validQuantity ? 'Quantità da verificare'
+    : ocrUnchecked ? 'Verifica quantità e unità con la scansione'
     : item.manualPrice !== null && !result.success ? 'Prezzo da verificare'
     : item.regionalReference ? `Prezzo ${italianRegions[item.regionalReference.region_code]} confermato`
     : item.saved ? 'Prezzo salvato' : item.manualPrice !== null ? 'Prezzo manuale' : match.reason;
-  const line = result.success && !sourceMismatch ? result.data : null;
-  return { item, index, price, reason, sourceMismatch, appliedRate, match, repeatedCode, line,
+  const line = result.success && !sourceMismatch && !ocrUnchecked ? result.data : null;
+  return { item, index, price, reason, sourceMismatch, ocrUnchecked, validQuantity, appliedRate, match, repeatedCode, line,
     total: line && documentLineTotal('estimate', { quantity: line.quantity, unit_price: line.price }) };
 }
 

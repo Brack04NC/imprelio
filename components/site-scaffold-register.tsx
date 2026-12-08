@@ -1,9 +1,11 @@
 'use client';
 
 import { CalendarClock, HardHat, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { demoKey } from '@/lib/demo';
 import { formatDate, plusDays, romeDate, type Identity } from '@/lib/domain';
+import { notifyUrgentChanges } from '@/lib/notification-changes';
 import {
   formatScaffoldArea, formatScaffoldMoney, maxScaffoldExtensions, parseScaffoldArea, parseScaffoldRate,
   scaffoldExpiry, scaffoldMonthlyCents, scaffoldRecordSchema, scaffoldStatus, validateScaffoldAction,
@@ -40,17 +42,37 @@ function RecordDate({ value }: { value: string }) {
 
 export function SiteScaffoldRegister({ identity, siteId, today: initialToday }: { identity: Identity; siteId: string; today: string }) {
   const today = useRomeToday(initialToday);
+  const search = useSearchParams();
+  const parsedLink = scaffoldRecordSchema.shape.id.safeParse(search.get('ponteggio'));
+  const linkedId = parsedLink.success ? parsedLink.data : null;
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
+  const focusedLink = useRef<string | null>(null);
   const [records, setRecords] = useState<ScaffoldRecord[] | null>(null);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filterSelection, setFilterSelection] = useState<{ link: string | null; value: Filter } | null>(null);
   const [revision, setRevision] = useState(0);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const orgId = identity.org.id;
   const url = '/api/registro-ponteggi?' + new URLSearchParams({ azienda: orgId, cantiere: siteId });
+  const linkedRecord = linkedId ? records?.find(row => row.id === linkedId) : undefined;
+  const filter = filterSelection?.link === linkedId ? filterSelection.value : linkedRecord?.removed_at ? 'removed' : 'all';
+  const setFilter = (value: Filter) => setFilterSelection({ link: linkedId, value });
+
+  useEffect(() => {
+    if (!linkedId) focusedLink.current = null;
+    if (!linkedId || !linkedRecord || loadError || focusedLink.current === linkedId) return;
+    const frame = requestAnimationFrame(() => {
+      const row = document.getElementById('ponteggio-' + linkedId);
+      if (!row) return;
+      focusedLink.current = linkedId;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'start' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [linkedId, linkedRecord, loadError, filter]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -112,6 +134,7 @@ export function SiteScaffoldRegister({ identity, siteId, today: initialToday }: 
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
       })).record);
     setRecords(rows => [saved, ...(rows ?? []).filter(row => row.id !== saved.id)]);
+    notifyUrgentChanges(orgId);
     const messages = {
       save: 'Registrazione salvata.',
       extend: 'Proroga registrata.',
@@ -132,23 +155,24 @@ export function SiteScaffoldRegister({ identity, siteId, today: initialToday }: 
     {loadError ? <div className={styles.state}>
       <p role="alert">{loadError}</p><button className="button secondary" type="button" onClick={refresh}>Riprova</button>
     </div> : !records ? <p className={styles.state} role="status">Caricamento del registro…</p> : <>
+      {linkedId && !linkedRecord && <p className={styles.state} role="status">La registrazione richiesta non è disponibile in questo cantiere.</p>}
       {available.length > 0 && <dl className={styles.summary}>
         <div><dt>Superficie montata</dt><dd>{formatScaffoldArea(mountedArea)} m²</dd></div>
         <div><dt>Ponteggi montati</dt><dd>{mounted.length}</dd></div>
         <div><dt>Noleggi con scadenza entro 7 giorni o scaduti</dt><dd>{attention.length}</dd></div>
       </dl>}
-      {records.length > 0 && <label className={styles.filter}>
-        <span>Mostra</span>
-        <select value={filter} onChange={event => setFilter(event.target.value as Filter)}>
+      {records.length > 0 && <div className={styles.filter}>
+        <label htmlFor={headingId + '-filtro'}>Mostra</label>
+        <select id={headingId + '-filtro'} value={filter} onChange={event => setFilter(event.target.value as Filter)}>
           <option value="all">Tutti i ponteggi</option>
           <option value="planned">Da montare</option>
           <option value="mounted">Montati</option>
           <option value="dismantled">Smontati</option>
           <option value="removed">Rimossi</option>
         </select>
-      </label>}
-      {visible.length > 0 ? <ul className={styles.records}>
-        {visible.map(row => <RecordCard key={row.id} record={row} today={today} onOpen={open}/>)}
+      </div>}
+      {visible.length > 0 ? <ul className={styles.records} role="list">
+        {visible.map(row => <RecordCard key={row.id} record={row} today={today} linked={row.id === linkedId} onOpen={open}/>)}
       </ul> : <p className={styles.state}>{filter !== 'all' || records.length > 0
         ? 'Nessuna registrazione corrisponde al filtro.'
         : 'Il registro è vuoto. Aggiungi un ponteggio oppure un noleggio con Registra ponteggio.'}</p>}
@@ -159,9 +183,10 @@ export function SiteScaffoldRegister({ identity, siteId, today: initialToday }: 
   </section>;
 }
 
-function RecordCard({ record, today, onOpen }: {
+function RecordCard({ record, today, linked, onOpen }: {
   record: ScaffoldRecord;
   today: string;
+  linked: boolean;
   onOpen: (editor: Editor, origin: HTMLElement) => void;
 }) {
   const status = scaffoldStatus(record);
@@ -170,11 +195,13 @@ function RecordCard({ record, today, onOpen }: {
   const canExtend = record.rental_end_on !== null && record.rental_end_on < '9999-12-31'
     && status !== 'dismantled' && record.extensions.length < maxScaffoldExtensions;
   const monthlyAmount = scaffoldMonthlyCents(record);
+  const recordId = 'ponteggio-' + record.id;
 
-  return <li className={styles.record}>
+  return <li id={recordId} className={styles.record} data-linked={linked || undefined}
+    tabIndex={linked ? -1 : undefined} aria-labelledby={linked ? recordId + '-label' : undefined}>
     <header className={styles.recordHeader}>
       <div className={styles.recordHeading}><HardHat size={20} aria-hidden="true"/>
-        <div><h3>{record.label}</h3><span>{formatScaffoldArea(record.area_hundredths)} m²</span></div>
+        <div><h3 id={linked ? recordId + '-label' : undefined}>{record.label}</h3><span>{formatScaffoldArea(record.area_hundredths)} m²</span></div>
       </div>
       <div className={styles.badges}>
         <span data-state={status}>{statusLabels[status]}</span>

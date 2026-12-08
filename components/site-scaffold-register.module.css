@@ -26,6 +26,8 @@
 }
 .records { list-style: none; padding: 0; margin: 0; }
 .record { padding: 14px 20px; border-top: 1px solid var(--line); }
+.record[data-linked] { scroll-margin-block-start: 90px; background: var(--accent-tint); }
+.record[data-linked]:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .recordHeader { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 10px; }
 .recordHeading { display: flex; align-items: start; min-width: 0; gap: 10px; line-height: 1.35; }
 .recordHeading > svg { flex: 0 0 auto; color: var(--brand); margin-top: 2px; }

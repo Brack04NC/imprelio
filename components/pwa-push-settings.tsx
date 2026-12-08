@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, BellOff } from 'lucide-react';
 import type { Identity } from '@/lib/domain';
 import { pwaPushCategories, pwaPushCategoryLabels, pwaPushStatus, type PwaPushCategory, type PwaPushStatus } from '@/lib/pwa-push';
@@ -23,6 +23,16 @@ function applicationKey(publicKey: string) {
   return Uint8Array.from(atob(base64), value => value.charCodeAt(0)).buffer;
 }
 
+const reminderStates = {
+  waiting: 'Il server non ha ancora registrato una verifica dei promemoria.',
+  working: 'Il server ha verificato i promemoria negli ultimi cinque minuti.',
+  delayed: 'Il server non verifica i promemoria da più di cinque minuti.',
+  failed: 'L’ultima verifica dei promemoria ha riscontrato un errore.',
+};
+const reminderTime = new Intl.DateTimeFormat('it-IT', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Rome' });
+const reminderUnavailable = 'Stato del servizio non disponibile.';
+const reminderRefreshError = 'Impossibile aggiornare lo stato del servizio.';
+
 export function PwaPushSettings({ identity }: { identity: Identity }) {
   const endpoint = '/api/pwa/push?' + new URLSearchParams({ azienda: identity.org.id });
   const [status, setStatus] = useState<PwaPushStatus | null>(null);
@@ -33,6 +43,10 @@ export function PwaPushSettings({ identity }: { identity: Identity }) {
   const [feedback, setFeedback] = useState('');
   const [failure, setFailure] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [reminderRefresh, setReminderRefresh] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [reminderAnnouncement, setReminderAnnouncement] = useState('');
+  const reminderRequest = useRef<AbortController | null>(null);
+  const showReminderStatus = Boolean(status?.enabled && status.publicKey);
 
   function preferences(value: PwaPushStatus) {
     setStatus(value);
@@ -54,6 +68,40 @@ export function PwaPushSettings({ identity }: { identity: Identity }) {
     return () => controller.abort();
   }, [endpoint, identity.demo, loadAttempt]);
 
+  const refreshReminders = useCallback(async (announce = false) => {
+    if (!showReminderStatus || busy || reminderRequest.current || document.hidden) return;
+    const request = new AbortController();
+    reminderRequest.current = request;
+    setReminderRefresh('loading');
+    setReminderAnnouncement(announce ? 'Verifica dei promemoria in corso.' : '');
+    try {
+      const current = await readStatus(endpoint, { signal: request.signal });
+      if (request.signal.aborted) return;
+      setStatus(previous => previous && { ...previous, agendaReminders: current.agendaReminders });
+      setReminderRefresh('idle');
+      if (announce) setReminderAnnouncement(current.agendaReminders ? reminderStates[current.agendaReminders.state] : reminderUnavailable);
+    } catch {
+      if (request.signal.aborted) return;
+      setReminderRefresh('failed');
+      if (announce) setReminderAnnouncement(reminderRefreshError);
+    } finally {
+      if (reminderRequest.current === request) reminderRequest.current = null;
+    }
+  }, [busy, endpoint, showReminderStatus]);
+
+  useEffect(() => {
+    if (!showReminderStatus) return;
+    const refresh = () => void refreshReminders();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [refreshReminders, showReminderStatus]);
+
+  useEffect(() => () => reminderRequest.current?.abort(), []);
+
   async function update(action: object, success: string) {
     preferences(await readStatus(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
@@ -62,6 +110,10 @@ export function PwaPushSettings({ identity }: { identity: Identity }) {
   }
 
   async function run(operation: () => Promise<void>) {
+    reminderRequest.current?.abort();
+    reminderRequest.current = null;
+    setReminderRefresh('idle');
+    setReminderAnnouncement('');
     setBusy(true);
     setFeedback('');
     setFailure('');
@@ -93,7 +145,7 @@ export function PwaPushSettings({ identity }: { identity: Identity }) {
       }
       subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       setLocalSubscription(true);
-      await update({ action: 'subscribe', subscription: subscription.toJSON(), categories }, 'Notifiche attive su questo dispositivo.');
+      await update({ action: 'subscribe', subscription: subscription.toJSON(), categories }, 'Iscrizione registrata su questo dispositivo.');
     });
   }
 
@@ -132,7 +184,23 @@ export function PwaPushSettings({ identity }: { identity: Identity }) {
             <Bell size={17} aria-hidden="true"/> {active ? 'Salva categorie' : 'Attiva su questo dispositivo'}
           </button></div>
         </>}
-        {active && <p>Attive su questo dispositivo per {identity.org.name}.</p>}
+        {active && <p>Dispositivo iscritto alle notifiche di {identity.org.name}.</p>}
+        {showReminderStatus && <div>
+          <p>
+            <strong>Promemoria degli interventi.</strong>{' '}
+            {reminderRefresh === 'failed' ? reminderRefreshError :
+              status?.agendaReminders ? reminderStates[status.agendaReminders.state] : reminderUnavailable}
+            {status?.agendaReminders?.lastSuccessAt && <>
+              {' '}Ultima verifica riuscita il{' '}
+              <time dateTime={status.agendaReminders.lastSuccessAt}>{reminderTime.format(new Date(status.agendaReminders.lastSuccessAt))}</time>.
+            </>}
+          </p>
+          <div className={styles.actions}><button type="button" className="button secondary"
+            aria-disabled={busy || reminderRefresh === 'loading'} onClick={() => void refreshReminders(true)}>
+            {reminderRefresh === 'loading' ? 'Aggiornamento stato…' : 'Aggiorna stato dei promemoria'}
+          </button></div>
+          <p className="sr-only" aria-live="polite">{reminderAnnouncement}</p>
+        </div>}
         {status?.subscribed && <div className={styles.actions}><button type="button" className="button secondary" disabled={busy}
           onClick={() => void run(() => update({ action: 'unsubscribe' }, 'Notifiche disattivate su questo dispositivo per l’azienda.'))}>
           <BellOff size={17} aria-hidden="true"/> Disattiva su questo dispositivo

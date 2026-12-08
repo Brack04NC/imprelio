@@ -11,6 +11,7 @@ import { demoAgenda, demoSeed } from '@/lib/demo';
 import { plusDays, romeDate } from '@/lib/domain';
 import { incompleteInterventionHistoryDays } from '@/lib/notifications';
 import { operationSites } from '@/lib/operations-backend';
+import { agendaReminderReturnPath } from '@/lib/pwa-push';
 
 type AgendaProps = {
   searchParams: Promise<{ azienda?: string | string[]; periodo?: string; data?: string; calendario?: string;
@@ -25,7 +26,14 @@ export async function generateMetadata({ searchParams }: AgendaProps): Promise<M
 export default async function Agenda({ searchParams }: AgendaProps) {
   const query = await searchParams;
   const { identity, db, signedIn } = await pageSession(query.azienda, 'agenda');
-  if (!identity) redirect(signedIn ? '/login?errore=accesso' : '/login');
+  if (!identity) {
+    const reminder = agendaReminderReturnPath('/agenda?' + new URLSearchParams({
+      periodo: query.periodo ?? '', data: query.data ?? '', intervento: query.intervento ?? '',
+      azienda: typeof query.azienda === 'string' ? query.azienda : '',
+    }));
+    if (signedIn) redirect('/login?errore=accesso');
+    redirect(reminder ? '/login?' + new URLSearchParams({ promemoria: reminder }) : '/login');
+  }
   const today = romeDate();
   const site = z.uuid().safeParse(query.cantiere);
   const incompleteSite = query.incompleti === '1' && site.success ? site.data.toLowerCase() : undefined;

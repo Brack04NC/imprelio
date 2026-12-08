@@ -1,73 +1,12 @@
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
-import type { Worker as OcrWorker } from 'tesseract.js';
+import { abortable, makeCanvas, maxOcrPages, maxRecognitionDimension, recognizePdfPage, withOcr, type Progress, type Recognize } from './document-ocr';
 import { documentMaxBytes, documentMimeForName, type DocumentExtraction } from './document-intake';
 import { parseDocumentText } from './document-extraction-fields';
 import { estimatePlainText } from './estimate-import';
 
 GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
-const ocrAssets = '/document-ocr/v1';
 const maxPages = 100;
-const maxOcrPages = 4;
-const maxRecognitionDimension = 2450;
-type Progress = (message: string) => void;
-type Recognize = (canvas: HTMLCanvasElement) => Promise<string>;
-
-function abortable<T>(promise: Promise<T>, signal?: AbortSignal) {
-  if (!signal) return promise;
-  return new Promise<T>((resolve, reject) => {
-    const cancel = () => reject(signal.reason ?? new DOMException('Lettura annullata.', 'AbortError'));
-    if (signal.aborted) cancel();
-    else signal.addEventListener('abort', cancel, { once: true });
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
-  });
-}
-
-async function withOcr<T>(onProgress: Progress, signal: AbortSignal | undefined, work: (recognize: Recognize) => Promise<T>) {
-  let worker: OcrWorker | undefined;
-  const cancel = () => { void worker?.terminate(); };
-  signal?.addEventListener('abort', cancel, { once: true });
-  async function recognize(canvas: HTMLCanvasElement) {
-    signal?.throwIfAborted();
-    if (!worker) {
-      onProgress('Caricamento del riconoscimento testo…');
-      const { createWorker, OEM, PSM } = await import('tesseract.js');
-      signal?.throwIfAborted();
-      const pending = new Promise<OcrWorker>((resolve, reject) => {
-        void createWorker(['ita', 'eng'], OEM.LSTM_ONLY, {
-          workerPath: `${ocrAssets}/worker.min.js`,
-          corePath: `${ocrAssets}/tesseract-core-lstm.wasm.js`,
-          langPath: ocrAssets,
-          cachePath: 'imprelio-document-ocr-v1',
-          workerBlobURL: false,
-          errorHandler: reject,
-          logger: ({ status, progress }) => {
-            if (!signal?.aborted && status === 'recognizing text') onProgress(`Riconoscimento del testo… ${Math.round(progress * 100)}%`);
-          },
-        }).then(resolve, reject);
-      });
-      void pending.then(lateWorker => { if (signal?.aborted) void lateWorker.terminate(); }, () => {});
-      worker = await abortable(pending, signal);
-      await abortable(worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO }), signal);
-    }
-    const result = await abortable(worker.recognize(canvas), signal);
-    return result.data.text.trim();
-  }
-
-  try { return await work(recognize); }
-  finally {
-    signal?.removeEventListener('abort', cancel);
-    await worker?.terminate();
-  }
-}
-
-function makeCanvas(width: number, height: number) {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) throw new Error('Dimensioni dell’immagine non valide.');
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.ceil(width);
-  canvas.height = Math.ceil(height);
-  return canvas;
-}
 
 async function photoText(file: File, recognize: Recognize, signal?: AbortSignal) {
   const objectUrl = URL.createObjectURL(file);
@@ -83,7 +22,7 @@ async function photoText(file: File, recognize: Recognize, signal?: AbortSignal)
       context.fillStyle = 'white';
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      return await recognize(canvas);
+      return (await recognize(canvas)).text.trim();
     } finally { canvas.width = canvas.height = 0; }
   } finally { URL.revokeObjectURL(objectUrl); }
 }
@@ -117,17 +56,13 @@ async function readPdf(file: File, recognize: Recognize, onProgress: Progress, s
         if (block.replace(/[^\p{L}\d]/gu, '').length < 18) {
           if (ocrPages < maxOcrPages) {
             ocrPages++;
-            const original = page.getViewport({ scale: 1 });
-            const scale = Math.min(3, maxRecognitionDimension / Math.max(original.width, original.height));
-            const viewport = page.getViewport({ scale });
-            const canvas = makeCanvas(viewport.width, viewport.height);
             try {
-              await abortable(page.render({ canvas, viewport }).promise, signal);
-              block = await recognize(canvas) || block;
+              const { data } = await recognizePdfPage(page, recognize, false, signal);
+              block = data.text.trim() || block;
             } catch {
               signal?.throwIfAborted();
               incomplete = true;
-            } finally { canvas.width = canvas.height = 0; }
+            }
           } else incomplete = true;
         }
         if (block) text += (text ? '\n\n' : '') + block;

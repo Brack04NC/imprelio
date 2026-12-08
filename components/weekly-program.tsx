@@ -405,9 +405,15 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   editor: EditorState; identity: Identity; today: string; data: WeeklyProgramData; onSave: (action: WeeklyProgramAction) => Promise<void>;
   onClose: () => void; onRefresh: () => void;
 }) {
+  const router = useRouter();
   const initialSlots = editor.mode === 'staff' ? weeklyStaffPeriods(editor.row, editor.day)
     : editor.mode === 'equipment' ? weeklyTimeSlots(editor.row) : editor.mode === 'vehicle' ? editor.row.periods : [];
-  const [type, setType] = useState<AssignmentType>(editor.mode === 'add' ? 'staff' : editor.mode);
+  const initialType = editor.mode === 'add' ? 'staff' : editor.mode;
+  const initialPerson = editor.mode === 'add' ? '' : editor.row.assignee_id ?? '';
+  const initialArticle = editor.mode === 'equipment' ? editor.row.article_id : '';
+  const initialVehicle = editor.mode === 'vehicle' ? editor.row.vehicle_id : '';
+  const initialQuantity = editor.mode === 'equipment' ? editor.row.quantity : '1';
+  const [type, setType] = useState<AssignmentType>(initialType);
   const [site, setSite] = useState(editor.siteId);
   const [day, setDay] = useState(editor.day);
   const [timeRows, setTimeRows] = useState<TimeDraft[]>(() => {
@@ -420,11 +426,13 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
   const [people, setPeople] = useState<string[]>([]);
   const [staffResources, setStaffResources] = useState(emptyStaffResources);
   const staffVehicleId = useRef('');
-  const [person, setPerson] = useState(editor.mode === 'add' ? '' : editor.row.assignee_id ?? '');
-  const [articleId, setArticleId] = useState(editor.mode === 'equipment' ? editor.row.article_id : '');
-  const [vehicleId, setVehicleId] = useState(editor.mode === 'vehicle' ? editor.row.vehicle_id : '');
-  const [quantity, setQuantity] = useState(editor.mode === 'equipment' ? editor.row.quantity : '1');
+  const [person, setPerson] = useState(initialPerson);
+  const [articleId, setArticleId] = useState(initialArticle);
+  const [vehicleId, setVehicleId] = useState(initialVehicle);
+  const [quantity, setQuantity] = useState(initialQuantity);
   const [confirm, setConfirm] = useState(false);
+  const [discard, setDiscard] = useState<{ proceed: () => void } | null>(null);
+  const lastField = useRef<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [blocking, setBlocking] = useState<BlockNotice | null>(null);
@@ -707,6 +715,38 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     });
   }
 
+  function hasDraftChanges() {
+    const changedTimes = timeRows.length !== Math.max(1, initialSlots.length) || timeRows.some((row, index) =>
+      row.start_time !== (initialSlots[index]?.start_time ?? '') || row.end_time !== (initialSlots[index]?.end_time ?? ''));
+    return changedTimes || type !== initialType || site !== editor.siteId || day !== editor.day || person !== initialPerson ||
+      articleId !== initialArticle || vehicleId !== initialVehicle || quantity !== initialQuantity ||
+      people.length > 0 || staffResources.equipment.length > 0 || Boolean(staffResources.vehicleId);
+  }
+
+  function requestDiscard(proceed: () => void = onClose) {
+    if (inFlight.current) return;
+    if (hasDraftChanges()) setDiscard({ proceed });
+    else proceed();
+  }
+
+  function resumeDraft() {
+    setDiscard(null);
+    requestAnimationFrame(() => { if (lastField.current?.isConnected) lastField.current.focus(); });
+  }
+
+  function cancelRemoval() {
+    setConfirm(false);
+    setError('');
+    setCanRefresh(false);
+    requestAnimationFrame(() => { if (lastField.current?.isConnected) lastField.current.focus(); });
+  }
+
+  function guardNavigation(event: { preventDefault: () => void }, href: string) {
+    if (!inFlight.current && !hasDraftChanges()) return;
+    event.preventDefault();
+    requestDiscard(() => { onClose(); router.push(href); });
+  }
+
   async function save(confirmed?: { action: WeeklyProgramAction; conflict: ScheduleConflictPayload }) {
     if (inFlight.current || blocking) return;
     const knownBlock = !confirm && !confirmed ? localBlock() : null;
@@ -757,6 +797,10 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     if (!scheduleConfirmation && !blocking) void save();
   }
 
+  const personnelHref = orgLink('/gestione/personale', identity);
+  const warehouseHref = orgLink('/gestione/magazzino', identity);
+  const vehiclesHref = editor.mode === 'vehicle' ? vehicleEditPath(editor.row.id, identity)
+    : orgLink('/gestione/assegnazioni-veicoli', identity);
   let staffFields: ReactNode = null;
   if (type === 'staff' && site && current && validDay) {
     if (editor.mode === 'staff') {
@@ -779,7 +823,7 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
         })}
       </fieldset> : <p className={styles.fieldHint}>{assignees.length
         ? 'Tutte le risorse attive sono già inserite per questo giorno in questo cantiere.'
-        : <>Aggiungi prima una risorsa in <Link href={orgLink('/gestione/personale', identity)}>Personale e squadre</Link>.</>}</p>;
+        : <>Aggiungi prima una risorsa in <Link href={personnelHref} onNavigate={event => guardNavigation(event, personnelHref)}>Personale e squadre</Link>.</>}</p>;
     }
   }
 
@@ -796,7 +840,8 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
       {enteredTimes.length ? 'Disponibilità nelle fasce' : 'Disponibilità per il giorno'} {formatStockQuantity(available < 0n ? 0n : available)} {article?.unit}.
       {shortage > 0n && ` Mancano ${formatStockQuantity(shortage)} ${article?.unit}.`}
     </p>}
-    {articles.length === 0 && <Link className="button secondary" href={orgLink('/gestione/magazzino', identity)}>Apri Magazzino</Link>}
+    {articles.length === 0 && <Link className="button secondary" href={warehouseHref}
+      onNavigate={event => guardNavigation(event, warehouseHref)}>Apri Magazzino</Link>}
   </>;
 
   const staffEquipmentFields = <>
@@ -865,9 +910,11 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
     </select></label>;
   }
 
-  return <Drawer title={title} onClose={blocking || scheduleConfirmation ? returnToEdit : onClose} busy={busy}>
+  const requestClose = blocking || scheduleConfirmation ? returnToEdit : confirm ? cancelRemoval : () => requestDiscard();
+  return <><Drawer title={title} onClose={requestClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
-      <fieldset disabled={busy} className={`form-grid drawer-fields ${styles.drawerFields}`}>
+      <fieldset disabled={busy} className={`form-grid drawer-fields ${styles.drawerFields}`}
+        onFocusCapture={event => { if (!confirm && !blocking && !scheduleConfirmation) lastField.current = event.target; }}>
         {blocking ? <ScheduleBlockNotice block={blocking.block} reason={blocking.reason}>
           {blocking.details?.length ? <ul>{blocking.details.map((detail, index) => <li key={`${detail}-${index}`}>{detail}</li>)}</ul> : null}
           {blocking.absence && <StaffAvailabilityActions conflict={blocking.absence} orgId={identity.org.id}/>}
@@ -950,19 +997,20 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
                   {vehiclePeople.map(item => <option key={item.id} value={item.id}>{item.title} · {roleLabel(item)}</option>)}
                 </select></label>
                 {vehiclePeople.length === 0 && <Link className="button secondary" prefetch={false}
-                  href={orgLink('/gestione/personale', identity)}>Apri Personale e squadre</Link>}
+                  href={personnelHref} onNavigate={event => guardNavigation(event, personnelHref)}>Apri Personale e squadre</Link>}
               </>}
-            <Link className="button secondary" prefetch={false}
-              href={editor.mode === 'vehicle' ? vehicleEditPath(editor.row.id, identity) : orgLink('/gestione/assegnazioni-veicoli', identity)}>
+            <Link className="button secondary" prefetch={false} href={vehiclesHref}
+              onNavigate={event => guardNavigation(event, vehiclesHref)}>
               Apri Assegnazioni veicoli in Magazzino
             </Link>
           </>}
         </>}
         {error && <p className="form-error" role="alert">{error}</p>}
-        {canRefresh && <button type="button" className="button secondary" onClick={() => { onClose(); onRefresh(); }}>Chiudi e aggiorna il programma</button>}
+        {canRefresh && <button type="button" className="button secondary"
+          onClick={() => requestDiscard(() => { onClose(); onRefresh(); })}>Chiudi e aggiorna il programma</button>}
       </fieldset>
       <footer className={`drawer-footer ${styles.drawerFooter}`}>
-        {blocking ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={onClose}/> : scheduleConfirmation ? <>
+        {blocking ? <ScheduleBlockButtons onEdit={returnToEdit} onCancel={() => requestDiscard()}/> : scheduleConfirmation ? <>
           <button type="button" className="button secondary" disabled={busy} onClick={returnToEdit}>Vai alla modifica</button>
           <button type="button" className={`button primary ${scheduleStyles.confirmButton}`} disabled={busy} onClick={() => void save(scheduleConfirmation)}>
             {busy ? 'Salvataggio…' : scheduleAbsenceConfirmLabel}
@@ -970,14 +1018,20 @@ function ProgramEditor({ editor, identity, today, data, onSave, onClose, onRefre
         </> : <>
           {editor.mode !== 'add' && !confirm && <button type="button" className={`button text-button ${styles.remove}`}
             disabled={busy} onClick={() => { setConfirm(true); setError(''); setCanRefresh(false); }}>Rimuovi</button>}
-          <button type="button" className="button secondary" disabled={busy} onClick={confirm ? () => {
-            setConfirm(false); setError(''); setCanRefresh(false);
-          } : onClose}>Annulla</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={requestClose}>Annulla</button>
           <button type="submit" className={`button ${confirm ? styles.danger : 'primary'}`} disabled={busy || (!confirm && !ready)}>
             {busy ? 'Salvataggio…' : confirm ? 'Conferma rimozione' : 'Salva assegnazione'}
           </button>
         </>}
       </footer>
     </form>
-  </Drawer>;
+  </Drawer>
+    {discard && <Drawer title="Scartare la bozza?" onClose={resumeDraft} presentation="popup">
+      <p className="drawer-fields">Se esci adesso, perderai le modifiche a questa assegnazione.</p>
+      <footer className="drawer-footer">
+        <button type="button" className="button secondary" ref={focusOnDialogOpen} onClick={resumeDraft}>Continua a modificare</button>
+        <button type="button" className={`button ${styles.danger}`} onClick={discard.proceed}>Scarta bozza</button>
+      </footer>
+    </Drawer>}
+  </>;
 }

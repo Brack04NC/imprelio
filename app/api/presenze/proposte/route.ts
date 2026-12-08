@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { attendanceMonthRange, attendanceOverlapError, type AttendanceEntry } from '@/lib/attendance';
 import { isAttendanceMigrationMissing } from '@/lib/attendance-backend';
+import { attendanceReviewStates } from '@/lib/attendance-navigation';
 import { attendanceReview, type AttendanceProposalPage } from '@/lib/attendance-proposals';
 import { session } from '@/lib/backend';
 import { canManageAttendance } from '@/lib/organization-roles';
@@ -21,13 +22,16 @@ const query = z.object({
   giorno: z.iso.date().optional(),
   dopo: z.string().regex(/^(?:\d{4}-\d{2}-\d{2}~)?[0-9a-f]{32}$/).optional(),
   riepilogo: z.literal('0').optional(),
+  pagina: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().int().max(2147483647)).optional(),
+  stato: z.enum(attendanceReviewStates).optional(),
 });
 
 export async function GET(request: NextRequest) {
   const params = query.safeParse(Object.fromEntries(request.nextUrl.searchParams));
   if (!params.success) return fail('Controlla azienda, mese e filtri.', 400);
-  const { azienda, mese, persona, cantiere, giorno, dopo, riepilogo } = params.data;
+  const { azienda, mese, persona, cantiere, giorno, dopo, riepilogo, pagina, stato } = params.data;
   if (giorno && !giorno.startsWith(mese + '-')) return fail('Scegli un giorno del mese selezionato.', 400);
+  if ((pagina || stato) && (giorno || dopo || riepilogo)) return fail('Controlla i filtri della verifica mensile.', 400);
   const { identity, db } = await session(azienda);
   if (!identity || identity.org.id !== azienda) return fail('Azienda non accessibile.', 403);
   const { from, to } = attendanceMonthRange(mese);
@@ -37,7 +41,12 @@ export async function GET(request: NextRequest) {
     chosen_day: giorno ?? null, after_id: dopo ?? null,
   };
   let result;
-  if (giorno && riepilogo === '0') {
+  if (pagina || stato) {
+    result = await db.rpc('imprelio_attendance_month_review', {
+      org: azienda, date_from: from, date_to: to, person: persona ?? null, site: cantiere ?? null,
+      review_state: stato ?? 'all', requested_page: pagina ?? 1,
+    }).abortSignal(request.signal);
+  } else if (giorno && riepilogo === '0') {
     result = await db.rpc('imprelio_attendance_proposal_page', { ...args, include_summary: false }).abortSignal(request.signal);
   }
   if (!result || isAttendanceMigrationMissing(result.error)) {

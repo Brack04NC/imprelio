@@ -32,6 +32,13 @@ export type AttendanceProposalPage = {
   counts: Record<string, { planned: number; pending: number; issue: number }>;
   confirmedMinutes: number | null;
   next: string | null;
+  monthReview?: {
+    page: number;
+    total: number;
+    pendingMinutes: number;
+    plannedMinutes: number;
+    hasTodayPlans: boolean;
+  };
 };
 
 const date = z.iso.date().refine(value => !value.startsWith('0000-'));

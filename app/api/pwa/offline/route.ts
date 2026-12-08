@@ -5,6 +5,7 @@ import { demoMode, readAccess, session } from '@/lib/backend';
 import { listOfflineDatasets, readOfflineDataset, readOfflineRegionalRevision, readRegionalManifest, readRegionalBlock } from '@/lib/offline-projections';
 import { performanceEnabled } from '@/lib/performance-rollout';
 import { hasPlatformAccess } from '@/lib/platform-overview-backend';
+import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,13 +94,19 @@ export async function GET(request: NextRequest) {
     if (!device) return failure(403, 'Dispositivo non autorizzato.');
 
     // Older service workers and vaults retain their original revision protocol.
-    const incremental = params.get('format') === '2' && (mode !== 'index' || performanceEnabled('prezzari', org, identity.demo));
-    const [platform, manifest, legacyRevision] = await Promise.all([hasPlatformAccess(db),
-      incremental ? readRegionalManifest(db, org) : null, incremental ? null : readOfflineRegionalRevision(db, org)]);
+    const fullWorkspace = hasLegacyWorkspaceAccess(identity.org.role);
+    const incremental = fullWorkspace && params.get('format') === '2' && (mode !== 'index' || performanceEnabled('prezzari', org, identity.demo));
+    const [platform, manifest, legacyRevision, foremanScope] = await Promise.all([fullWorkspace && hasPlatformAccess(db),
+      incremental ? readRegionalManifest(db, org) : null, !fullWorkspace || incremental ? 'disabled' : readOfflineRegionalRevision(db, org),
+      identity.org.role === 'foreman' ? db.from('organization_members').select('all_sites,site_ids')
+        .eq('organization_id', org).eq('user_id', identity.accountId).eq('active', true)
+        .single().then(({ data, error }) => {
+          if (error) throw error;
+          return data.all_sites ? ['all'] : [...data.site_ids].sort();
+        }) : null]);
     const regional = incremental ? manifest !== null : legacyRevision !== 'disabled';
-    const scopeRevision = incremental
-      ? hash(JSON.stringify([2, policy.data.revision, device.revision, identity.org.role, platform, regional]))
-      : hash(JSON.stringify([1, policy.data.revision, device.revision, identity.org.role, platform, legacyRevision]));
+    const scopeRevision = hash(JSON.stringify([incremental ? 2 : 1, policy.data.revision, device.revision,
+      identity.org.role, platform, incremental ? regional : legacyRevision, ...(foremanScope ? [foremanScope] : [])]));
     const catalogRevision = incremental ? hash(JSON.stringify(manifest)) : undefined;
     const status = { ok: true, accountId: identity.accountId, role: identity.org.role, scopeRevision,
       format: incremental ? 2 : 1, catalogRevision,

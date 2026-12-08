@@ -31,3 +31,5 @@ jobs:
           git diff --exit-code -- supabase/aggiorna-schema.sql supabase/verifica-schema.sql
       - run: npm test
       - run: npm run build
+      - run: npx playwright-core install --with-deps --only-shell chromium
+      - run: npm run test:browser

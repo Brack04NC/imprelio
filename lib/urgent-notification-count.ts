@@ -40,6 +40,9 @@ export async function readUrgentNotificationCount(db: Database, org: string, tod
     db.from('worker_deadlines').select('id,worker:operation_records!inner(kind,archived)', head)
       .eq('organization_id', org).eq('archived', false).eq('worker.kind', 'worker').eq('worker.archived', false)
       .gte('due_on', '0001-01-01').lte('due_on', today).then(exact),
+    db.from('site_scaffold_records').select('id', head).eq('organization_id', org)
+      .is('removed_at', null).is('dismantled_on', null)
+      .gte('rental_end_on', '0001-01-01').lte('rental_end_on', today).then(exact),
     ...(['invoice', 'order', 'article'] as const).map(kind => countOperationDates(db, org, today, kind)),
   ]);
   return { count: results.reduce((sum, entry) => sum + (entry.status === 'fulfilled' ? entry.value : 0), 0),

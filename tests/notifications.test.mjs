@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildNotifications } from '../lib/notifications.ts';
+import { buildNotifications, mergeNotificationHistory, notificationOccurrenceKey } from '../lib/notifications.ts';
 
 const today = '2026-11-20';
 const sources = { agenda: [], operations: [], quotes: [], pendingPdfs: [], workerDeadlines: [] };
@@ -141,4 +141,33 @@ test('La cronologia usa gli interventi conclusi e aggiorna un avviso già rileva
   assert.equal(result.length, 1);
   assert.equal(result[0].status, 'Completato');
   assert.equal(result[0].past, true);
+});
+
+test('Il noleggio rimanda alla facciata, entra nella finestra di sette giorni e si aggiorna dopo proroga o smontaggio', () => {
+  const recordId = 'cee89091-20ba-46ec-82b5-366d4e5e9d76';
+  const siteId = '24d0bc03-e5da-408d-a395-e648b5869c09';
+  const open = {
+    id: recordId, site_id: siteId, siteName: 'Palazzo Verdi', label: 'Facciata est',
+    rental_end_on: today, removed_at: null, dismantled_on: null,
+  };
+  const rentals = (scaffoldRentals, past = false) => buildNotifications({ ...sources, scaffoldRentals }, today, past);
+  const [before] = rentals([open]);
+  assert.deepEqual([before.category, before.priority, before.status, before.href], [
+    'scaffolds', 'urgent', 'Scade oggi', `/cantieri/${siteId}?ponteggio=${recordId}#registro-ponteggi`,
+  ]);
+  assert.equal(before.title, 'Noleggio · Facciata est');
+  assert.equal(before.detail, 'Palazzo Verdi');
+  assert.deepEqual(rentals([{ ...open, rental_end_on: '2026-11-28' }, { ...open, rental_end_on: null }]), []);
+  const active = rentals([{ ...open, rental_end_on: '2026-11-27' }]);
+  const saved = [{ key: notificationOccurrenceKey(before), item: before, recorded_at: today + 'T09:00:00Z' }];
+  const history = mergeNotificationHistory(active, [], saved);
+  assert.deepEqual(history.map(entry => [entry.date, entry.priority, entry.past]), [
+    ['2026-11-27', 'soon', false], [today, 'urgent', true],
+  ]);
+  const dismantled = { ...open, dismantled_on: today, rental_end_on: '2026-11-27' };
+  const removed = { ...open, removed_at: today + 'T10:00:00Z' };
+  assert.deepEqual(rentals([dismantled, removed]), []);
+  assert.deepEqual(rentals([dismantled, removed], true).map(entry => [entry.priority, entry.status]), [
+    ['info', 'Ponteggio smontato'], ['info', 'Registrazione rimossa'],
+  ]);
 });

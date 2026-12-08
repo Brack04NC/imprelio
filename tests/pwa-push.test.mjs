@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { isSupportedPushEndpoint, pwaPushDestination, urgentPushCandidates } from '../lib/pwa-push.ts';
+import { agendaReminderDestination, agendaReminderReturnPath, isSupportedPushEndpoint, pwaPushDestination, pwaPushStatus, urgentPushCandidates } from '../lib/pwa-push.ts';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 
 test('I push usano solo destinazioni interne e servizi di consegna riconosciuti', () => {
@@ -24,6 +24,20 @@ test('La spedizione rispetta categorie e occorrenze urgenti', () => {
   const future = { ...vehicle, priority: 'soon', date: '2026-11-28' };
   const worker = { ...vehicle, id: 'worker:abc', category: 'workers' };
   assert.deepEqual([...urgentPushCandidates([vehicle, future, worker], ['vehicles'])], [['vehicle-review:abc|2026-11-27', vehicle]]);
+});
+
+test('Un promemoria apre il suo intervento anche dopo il login, con ritorno solo interno', () => {
+  const org = randomUUID();
+  const intervention = randomUUID();
+  const date = '2026-12-06';
+  const target = agendaReminderDestination(date, 'agenda-reminder:' + intervention + '|1796553600', org);
+  assert.equal(target, '/agenda?periodo=data&data=' + date + '&intervento=' + intervention + '&azienda=' + org);
+  assert.equal(agendaReminderReturnPath(target), target);
+  assert.equal(agendaReminderReturnPath(target + '&ritorno=https://esempio.com'), target);
+  assert.equal(agendaReminderReturnPath('//esempio.com' + target), null);
+  assert.equal(agendaReminderReturnPath(target.replace(intervention, 'invalid')), null);
+  assert.equal(agendaReminderDestination(date, 'previous-format', org),
+    '/agenda?periodo=data&data=' + date + '&azienda=' + org);
 });
 
 test('Il database isola sottoscrizioni, esclude utenze revocate e deduplica ogni occorrenza', async t => {
@@ -147,4 +161,35 @@ test('I promemoria Agenda si prenotano nella finestra dei cinque minuti, una vol
   const { rows: [rescheduled] } = await claim(nextLease);
   assert.ok(rescheduled.occurrence.startsWith('agenda-reminder:' + scheduled + '|'));
   assert.notEqual(rescheduled.occurrence, row.occurrence);
+});
+
+test('Lo stato del servizio promemoria distingue verifica mancata, errore e ultima riuscita', async t => {
+  const db = await openReferenceSchema('202611180081');
+  t.after(() => db.close());
+  const [org, otherOrg, user, device] = Array.from({ length: 4 }, randomUUID);
+  await db.query("insert into public.organizations values ($1,'Imprelio'),($2,'Altra azienda')", [org, otherOrg]);
+  await db.query('insert into auth.users (id) values ($1)', [user]);
+  await db.query(`insert into public.organization_members (organization_id,user_id,role,email)
+    values ($1,$2,'admin','admin@example.test')`, [org, user]);
+  async function preferences(target = org) {
+    await db.exec('reset role; set role authenticated;');
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)", [user]);
+    const { rows: [{ prefs }] } = await db.query('select public.imprelio_pwa_push_preferences($1,$2) as prefs', [target, device]);
+    return pwaPushStatus.parse({ ...prefs, publicKey: null }).agendaReminders;
+  }
+  const record = success => db.query('select public.imprelio_record_agenda_push_check($1)', [success]);
+
+  assert.deepEqual(await preferences(), { state: 'waiting', lastSuccessAt: null });
+  await assert.rejects(record(true), { code: '42501' });
+  await assert.rejects(preferences(otherOrg), { code: '42501' });
+  await db.exec('reset role; set role service_role;');
+  await record(true);
+  const first = await preferences();
+  assert.equal(first.state, 'working');
+  assert.ok(first.lastSuccessAt);
+  await db.exec('reset role; set role service_role;');
+  await record(false);
+  assert.deepEqual(await preferences(), { state: 'failed', lastSuccessAt: first.lastSuccessAt });
+  await db.exec("reset role; update imprelio_private.agenda_push_service set checked_at=now()-interval '6 minutes'");
+  assert.deepEqual(await preferences(), { state: 'delayed', lastSuccessAt: first.lastSuccessAt });
 });

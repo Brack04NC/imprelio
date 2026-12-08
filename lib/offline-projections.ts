@@ -9,24 +9,27 @@ import { buildBusinessReport, parseReportFilters } from './business-reports';
 import { readBusinessReportData } from './business-reports-backend';
 import { companySettingsColumns, companySettingsLegacyColumns, emptyCompanySettings } from './company-settings';
 import { documentExtractionSchema } from './document-intake';
-import { kindLabels, romeDate, type Identity, type JobKind } from './domain';
+import { kindLabels, plusDays, romeDate, type Identity, type JobKind } from './domain';
 import { quoteLineSchema } from './estimate-pricing';
 import { readDashboard } from './home-dashboard-backend';
 import { readNotificationPreview } from './notifications-backend';
+import { offlineProgrammeDays, offlineProgrammeRows } from './offline-program';
 import { formatStockQuantity, getWarehouseAvailability, isBelowMinimum, isStockArticle, stockMinimum } from './operation-resources';
 import { areas, operationKinds, type OperationKind, type OperationRecord } from './operation-types';
 import { operationDefinition } from './operations';
 import { readOperations, operationSites } from './operations-backend';
+import { canAccessSection, hasLegacyWorkspaceAccess } from './organization-roles';
 import { hasPlatformAccess, readPlatformCompany, readPlatformDirectory } from './platform-overview-backend';
 import { readRegionalCatalogSettings } from './regional-catalog-settings-backend';
 import { trashKinds, trashLabels, type TrashKind } from './trash';
 import { romeTime } from './vehicle-periods';
+import { weeklyProgramData, weeklyProgramSelection, type WeeklyProgramData } from './weekly-program';
 
 type Database = Awaited<ReturnType<typeof database>>;
 type RawRow = Record<string, unknown>;
 type Page = { rows: OfflineRow[]; nextCursor: string | null };
 type FileRef = { source: 'intake' | 'estimate-pdf'; id: string };
-type Scope = 'admin' | 'platform' | 'regional';
+type Scope = 'admin' | 'platform' | 'regional' | 'programme';
 type Context = { db: Database; identity: Identity; org: string; cursor: string | null };
 type Table = {
   name: string; columns: string; key?: string; size?: number;
@@ -323,6 +326,39 @@ async function stock({ db, org, cursor }: Context) {
   }), cursor);
 }
 
+async function offlineProgramme({ db, org, cursor }: Context): Promise<Page> {
+  const now = romeDate();
+  const [start, offset, extra] = cursor?.split(':') ?? [];
+  if (cursor && (!start || !offset || extra !== undefined || ![now, plusDays(now, -1)].includes(start))) {
+    throw new Error('Pagina del Programma offline non valida.');
+  }
+  const from = offsetFrom(offset ?? null);
+  const today = start ?? now;
+  const days = offlineProgrammeDays(today).map(date => ({ date, week: weeklyProgramSelection(date, today).weekStart }));
+  const weeks = [...new Set(days.map(({ week }) => week))];
+  const results = await Promise.all(weeks.map(async week => ({
+    week, result: await db.rpc('imprelio_programme_week_v3', { org, week_start: week, site_filter: null }),
+  })));
+  const byWeek = new Map<string, WeeklyProgramData>();
+  for (const { week, result } of results) {
+    if (result.error && ['PGRST202', '42883'].includes(result.error.code)) return finiteRows([]);
+    if (result.error) throw result.error;
+    byWeek.set(week, weeklyProgramData(result.data, week));
+  }
+  const assignments = days.flatMap(({ date, week }) => offlineProgrammeRows(byWeek.get(week)!, date));
+  const rows = assignments.slice(from, from + 30);
+  const ids = [...new Set(rows.map(row => row.site_id))];
+  const addresses = new Map<string, string>();
+  if (ids.length) {
+    const { data, error } = await db.from('sites').select('id,address').eq('organization_id', org)
+      .in('id', ids);
+    if (error) throw error;
+    for (const site of data) addresses.set(site.id, site.address);
+  }
+  return { rows: rows.map(row => ({ ...row, address: addresses.get(row.site_id) })),
+    nextCursor: from + rows.length < assignments.length ? today + ':' + (from + rows.length) : null };
+}
+
 const projections: Projection[] = [
   view('dashboard', 'dashboard', 'Riepilogo operativo', dashboard),
   tab('sites', 'cantieri', 'Cantieri', { name: 'sites', columns: 'id,number,name,city,address,manager,status,client_id,region_code' },
@@ -333,6 +369,7 @@ const projections: Projection[] = [
   tab('interventions', 'agenda', 'Calendario e interventi', {
     name: 'interventions', columns: 'id,site_id,kind,zone,due_date,time,notes,status',
   }, row => titled(row, row.id, [kindLabels[row.kind as JobKind], row.zone].filter(Boolean).join(' · '), 'Intervento')),
+  view('programme_turns', 'programma', 'Programma di oggi e domani', offlineProgramme, 'programme'),
   view('notifications', 'notifiche', 'Notifiche', currentNotifications),
   view('notification_history', 'notifiche', 'Cronologia notifiche', historyNotifications),
   tab('organization_members', 'accessi', 'Utenti', {
@@ -405,16 +442,18 @@ async function allowed(db: Database, identity: Identity, scope?: Scope) {
   if (scope === 'admin') return identity.org.role === 'admin';
   if (scope === 'platform') return hasPlatformAccess(db);
   if (scope === 'regional') return (await readOfflineRegionalRevision(db, identity.org.id)) !== 'disabled';
+  if (scope === 'programme') return canAccessSection(identity.org.role, 'programma');
   return true;
 }
 
 export async function listOfflineDatasets(db: Database, identity: Identity, permissions?: { platform: boolean; regional: boolean }): Promise<OfflineDataset[]> {
   if (identity.demo) return [];
-  const platform = permissions?.platform ?? await allowed(db, identity, 'platform');
-  const regional = permissions?.regional ?? await allowed(db, identity, 'regional');
-  const permitted = { admin: identity.org.role === 'admin', platform, regional };
+  const fullWorkspace = hasLegacyWorkspaceAccess(identity.org.role);
+  const platform = fullWorkspace && (permissions?.platform ?? await allowed(db, identity, 'platform'));
+  const regional = fullWorkspace && (permissions?.regional ?? await allowed(db, identity, 'regional'));
+  const permitted = { admin: identity.org.role === 'admin', platform, regional, programme: canAccessSection(identity.org.role, 'programma') };
   return projections
-    .filter(projection => !projection.scope || permitted[projection.scope])
+    .filter(({ scope }) => scope === 'programme' ? permitted.programme : fullWorkspace && (!scope || permitted[scope]))
     .map(({ key, section, label }) => ({ key, section, label }));
 }
 
@@ -422,6 +461,7 @@ export async function listOfflineDatasets(db: Database, identity: Identity, perm
 // Use its authenticated client here so database RLS remains the authority for visible records.
 export async function readOfflineDataset(db: Database, identity: Identity, datasetKey: string, cursor: string | null): Promise<Page | null> {
   const projection = projections.find(({ key }) => key === datasetKey);
+  if (!hasLegacyWorkspaceAccess(identity.org.role) && projection?.scope !== 'programme') return null;
   if (!projection || !await allowed(db, identity, projection.scope)) return null;
   return projection.read({ db, identity, org: identity.org.id, cursor });
 }
