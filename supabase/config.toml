@@ -26,6 +26,10 @@ content_path = "./supabase/templates/invite.html"
 subject = "Accedi a Imprelio"
 content_path = "./supabase/templates/magic-link.html"
 
+[auth.email.template.recovery]
+subject = "Reimposta la password di Imprelio"
+content_path = "./supabase/templates/recovery.html"
+
 [inbucket]
 enabled = true
 port = 54324
