@@ -12,6 +12,24 @@
   flex-wrap: wrap;
 }
 
+.recoveryDetails {
+  overflow-wrap: anywhere;
+}
+
+.recoveryDetails dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.recoveryDetails dt {
+  font-weight: 650;
+}
+
+.recoveryDetails dd {
+  margin: 2px 0 0;
+}
+
 .platformLinks {
   display: flex;
   flex-wrap: wrap;

@@ -32,6 +32,17 @@
 .panelHead p, .empty { color: var(--muted); line-height: 1.5; }
 .editor { display: grid; gap: 20px; padding: clamp(16px, 3vw, 25px); }
 
+.passwordForm { max-inline-size: 34rem; }
+.passwordForm fieldset {
+  display: grid;
+  gap: 14px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.passwordHint { margin-block-start: -8px; color: var(--muted); font-size: .875rem; }
+
 .credits {
   max-inline-size: 41rem;
   border-color: #373943;

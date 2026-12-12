@@ -1,7 +1,10 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
 import Link from 'next/link';
+import { cookies } from 'next/headers';
 import { ArrowRight, CircleAlert, Info } from 'lucide-react';
+import { PwaPasswordChangeCleanup } from '@/components/pwa-session-lifecycle';
+import { passwordChangedCookie } from '@/lib/password-change';
 import { demoMode } from '@/lib/backend';
 import { internalDocumentReturnPath } from '@/lib/document-share';
 import { agendaReminderReturnPath } from '@/lib/pwa-push';
@@ -27,14 +30,16 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   const reminder = document ? null : agendaReminderReturnPath(promemoria);
   const message = typeof errore === 'string' && Object.hasOwn(messages, errore) ? messages[errore] : '';
   const passwordSaved = errore === 'rientro';
+  const passwordChanged = !demoMode && password === 'modificata' && (await cookies()).get(passwordChangedCookie)?.value === '1';
   const MessageIcon = passwordSaved ? Info : CircleAlert;
   return <main className="login-screen">
     <section className="login-panel">
       <Image src="/brand/imprelio-simbolo-originale.png" alt="" width={64} height={64} className="login-logo" unoptimized/>
       <h1>Accedi a Imprelio</h1>
+      {passwordChanged && <PwaPasswordChangeCleanup/>}
       {document && <p>Accedi con il tuo account aziendale per aprire il documento condiviso.</p>}
       {reminder && <p>Accedi con il tuo account aziendale per aprire l’intervento.</p>}
-      {(password === 'salvata' || password === 'recuperata') && !message && <p className={`login-feedback ${tones.info}`} role="status">
+      {(password === 'salvata' || password === 'recuperata' || passwordChanged) && !message && <p className={`login-feedback ${tones.info}`} role="status">
         <Info size={19} aria-hidden="true"/>{password === 'salvata'
           ? 'Password salvata. Accedi con l’email del profilo demo e la nuova password.'
           : 'Password aggiornata. Accedi con la tua email e la nuova password.'}

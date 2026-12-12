@@ -583,6 +583,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_list_advanced_document_shares(uuid, text, uuid)', 'e5837362ce20f7097b40d7594cb0a093'),
   ('funzione', 'public.imprelio_list_document_shares(uuid, text, uuid)', 'a544f891f8f2dc0f5efca8ea820ab68c'),
   ('funzione', 'public.imprelio_manage_membership(uuid, jsonb)', '9e6b091644b1c5ff7685c85dbeebd649'),
+  ('funzione', 'public.imprelio_member_password_recovery_email(uuid, uuid)', '46a8aad2d4f9d258da6b46e51a18dd4b'),
   ('funzione', 'public.imprelio_offline_regional_block(uuid, uuid, text, uuid)', 'a44f76f929906f8a268040592f4e6c89'),
   ('funzione', 'public.imprelio_offline_regional_catalogs(uuid, uuid)', '4bd1863af86421f44427fee03f43ff8b'),
   ('funzione', 'public.imprelio_offline_regional_entries(uuid, uuid)', '8a03547f482dd8bcfa82d2400bc97050'),
@@ -1409,7 +1410,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
   ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
-  ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed')
+  ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed'),
+  ('202611180086', '202611180086_recupero_password_membri.sql', 1218, 'd381b54079c93e5baf1e834a24f8c0b5')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -1427,11 +1429,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180085' then 'OK'
+  case when v.migrazione = '202611180086' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180085' as migrazione_attesa,
+  '202611180086' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)

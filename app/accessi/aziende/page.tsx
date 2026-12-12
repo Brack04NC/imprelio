@@ -1,4 +1,6 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
+import styles from '@/components/settings-page.module.css';
 import { notFound, redirect } from 'next/navigation';
 import { LogOut } from 'lucide-react';
 import { z } from 'zod';
@@ -41,9 +43,12 @@ export default async function Aziende({ searchParams }: {
 
   return identity ? <Shell identity={identity} section="accessi">{overview}</Shell> :
     <main className="content">
-      <header className="page-header"><strong>Imprelio</strong><form action={signOut} data-pwa-signout="">
-        <button className="button secondary"><LogOut size={16} aria-hidden="true"/> Esci</button>
-      </form></header>
+      <header className="page-header"><strong>Imprelio</strong><div className={styles.actions}>
+        <Link className="button secondary" href="/impostazioni?sezione=account">Account</Link>
+        <form action={signOut} data-pwa-signout="">
+          <button className="button secondary"><LogOut size={16} aria-hidden="true"/> Esci</button>
+        </form>
+      </div></header>
       {overview}
     </main>;
 }

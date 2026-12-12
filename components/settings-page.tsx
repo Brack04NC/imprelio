@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Calculator, CircleUserRound, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
@@ -10,6 +10,7 @@ import { dashboardStorageKey, defaultDashboardWidgets, parseDashboardWidgets, ty
 import { canVisitSection, dockSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
 import { defaultAppearance, defaultWorkspacePreferences, sidebarPreferenceKey, workspaceFonts, workspaceSizes, workspaceThemes,
   type AppearancePreferences, type DockPreferences } from '@/lib/workspace-preferences';
+import { AccountSettings } from './account-settings';
 import { CompanySettings } from './company-settings';
 import { OrganizationBrandingSettings } from './organization-branding-settings';
 import { RegionalCatalogSettings } from './regional-catalog-settings';
@@ -23,6 +24,7 @@ import { PwaPushSettings } from './pwa-push-settings';
 import styles from './settings-page.module.css';
 
 const sections = [
+  { id: 'account', label: 'Account', icon: CircleUserRound },
   { id: 'aspetto', label: 'Aspetto', icon: Palette },
   { id: 'scorciatoie', label: 'Scorciatoie', icon: LayoutGrid },
   { id: 'dispositivi', label: 'App e dispositivi', icon: Smartphone },
@@ -42,6 +44,7 @@ export function SettingsPage({ identity, selected, canReadFeedback }: { identity
         <Link key={id} href={orgLink(id === 'aspetto' ? '/impostazioni' : `/impostazioni?sezione=${id}`, identity)}
           aria-current={id === selected ? 'page' : undefined} prefetch={false}><Icon size={18} aria-hidden="true"/> {label}</Link>)}
     </nav>
+    {selected === 'account' && <AccountSettings demo={identity.demo}/>}
     {selected === 'aspetto' && <AppearanceSettings/>}
     {selected === 'scorciatoie' && <DockSettings identity={identity}/>}
     {selected === 'dispositivi' && <>

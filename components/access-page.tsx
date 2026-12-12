@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { StatusToast } from './feedback-toast';
 import { ArrowUpRight, Building2, Mail, Plus, Users } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { sendMemberPasswordRecovery } from '@/app/accessi/password-actions';
 import { requestWorkspace } from '@/lib/client-api';
 import { demoKey, getDemo, getDemoBacking, updateDemo } from '@/lib/demo';
 import { actionSchema, invitationValidityMs, type Access, type Action, type Identity, type Invitation, type Member } from '@/lib/domain';
@@ -30,6 +31,12 @@ function memberStatus(person: Member) {
 
 function memberDefaultName(person: Member, identity: Identity) {
   return person.email === identity.email ? identity.name : person.email.split('@')[0];
+}
+
+function canOfferPasswordRecovery(person: Member, identity: Identity) {
+  const email = person.email.trim().toLowerCase();
+  return !identity.demo && person.active && person.role !== 'admin' && person.user_id !== identity.accountId
+    && !email.endsWith('.local') && email !== 'admin@imprelio.it';
 }
 
 function MemberProfileEditor({ person, defaultName, busy, error, onClose, onSave }: {
@@ -130,6 +137,7 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
   const [profile, setProfile] = useState<Member | null>(null);
   const [memberScope, setMemberScope] = useState<Member | null>(null);
   const [invitationToCancel, setInvitationToCancel] = useState<Invitation | null>(null);
+  const [recoveryTarget, setRecoveryTarget] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -139,8 +147,23 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
 
   useEffect(() => { if (identity.demo) setAccess(getDemo(today).access); }, [identity.demo, today]);
   function close() {
-    setInvite(false); setProfile(null); setMemberScope(null); setInvitationToCancel(null); setError('');
+    setInvite(false); setProfile(null); setMemberScope(null); setInvitationToCancel(null); setRecoveryTarget(null); setError('');
     requestAnimationFrame(() => (trigger.current?.isConnected ? trigger.current : inviteButton.current)?.focus());
+  }
+  async function sendRecovery() {
+    if (!recoveryTarget || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await sendMemberPasswordRecovery(identity.org.id, recoveryTarget.user_id);
+      if (result.status === 'error') setError(result.message);
+      else {
+        close();
+        setNotice('Richiesta di recupero accettata. Il link verrà inviato all’utente.');
+      }
+    } catch {
+      setError('Impossibile inviare il recupero password. Riprova tra poco.');
+    } finally { setBusy(false); inFlight.current = false; }
   }
   async function run(action: Action) {
     if (inFlight.current) return;
@@ -198,7 +221,7 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
       </div>
     </section>}
     <StatusToast text={notice} onClose={() => setNotice('')}/>
-    {error && !invite && !profile && !memberScope && !invitationToCancel && <p role="alert" className="form-error">{error}</p>}
+    {error && !invite && !profile && !memberScope && !invitationToCancel && !recoveryTarget && <p role="alert" className="form-error">{error}</p>}
     <section className="panel access-panel">
       <header className="panel-header"><div><h2>Utenti</h2><p>{access.members.length} profili</p></div><span className="agenda-heading-icon"><Users size={20}/></span></header>
       <ul className={`access-list ${styles.members}`}>{access.members.map(person => <li key={person.user_id}>
@@ -211,6 +234,11 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
             onClick={event => { trigger.current = event.currentTarget; setError(''); setProfile(person); }}>Modifica profilo</button>
           {rolesAvailable && person.role !== 'admin' && <button className="button secondary" disabled={busy} aria-haspopup="dialog"
             onClick={event => { trigger.current = event.currentTarget; setError(''); setMemberScope(person); }}>Modifica ruolo</button>}
+          {canOfferPasswordRecovery(person, identity)
+            && <button type="button" className="button secondary" disabled={busy} aria-haspopup="dialog"
+              onClick={event => { trigger.current = event.currentTarget; setError(''); setRecoveryTarget(person); }}>
+              Invia recupero password<span className="sr-only"> a {person.email}</span>
+            </button>}
           {person.role !== 'admin' && <button className="button secondary" disabled={busy} onClick={() => run({ action: 'member', id: person.user_id, active: !person.active })}>{person.active ? 'Disattiva' : 'Riattiva'}</button>}
         </span>
       </li>)}</ul>
@@ -237,6 +265,22 @@ export function AccessPage({ identity, initial, sites, today, platformAccess }: 
         </li>;
       })}</ul> : <div className="empty">Nessun invito in attesa.</div>}
     </section>
+    {recoveryTarget && <Drawer title="Invia recupero password" busy={busy} onClose={close} presentation="popup">
+      <form className="editor-form" action={sendRecovery} aria-busy={busy}>
+        <div className={`form-grid drawer-fields ${styles.recoveryDetails}`}>
+          <p>Imprelio invierà all’utente un’email con il link per scegliere una nuova password.</p>
+          <dl>
+            <div><dt>Azienda</dt><dd>{identity.org.name}</dd></div>
+            <div><dt>Utente</dt><dd>{recoveryTarget.profile_alias && <strong>{recoveryTarget.profile_alias} · </strong>}{recoveryTarget.email}</dd></div>
+          </dl>
+          {error && <p role="alert" className="form-error">{error}</p>}
+        </div>
+        <footer className={`drawer-footer ${styles.confirmationActions}`}>
+          <button ref={focusOnDialogOpen} type="button" className="button secondary" disabled={busy} onClick={close}>Annulla</button>
+          <button type="submit" className="button primary" disabled={busy}>{busy ? 'Invio in corso…' : 'Invia email'}</button>
+        </footer>
+      </form>
+    </Drawer>}
     {invitationToCancel && <Drawer title="Annulla invito" busy={busy} onClose={close} presentation="popup">
       <form className="editor-form" onSubmit={event => {
         event.preventDefault();
