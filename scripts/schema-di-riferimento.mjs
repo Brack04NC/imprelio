@@ -18,7 +18,8 @@ export async function openReferenceSchema(through) {
       create schema auth;
       create table auth.users (
         id uuid primary key, email text, email_confirmed_at timestamptz,
-        raw_app_meta_data jsonb, banned_until timestamptz
+        raw_app_meta_data jsonb, banned_until timestamptz,
+        encrypted_password text, raw_user_meta_data jsonb, last_sign_in_at timestamptz
       );
       create function auth.uid() returns uuid language sql stable as $$
         select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid

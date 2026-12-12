@@ -21,8 +21,8 @@ const messages: Record<string, string> = {
   credenziali: 'Email o password non corretti.',
 };
 
-export default async function Login({ searchParams }: { searchParams: Promise<{ errore?: string; documento?: string; promemoria?: string }> }) {
-  const { errore, documento, promemoria } = await searchParams;
+export default async function Login({ searchParams }: { searchParams: Promise<{ errore?: string; documento?: string; promemoria?: string; password?: string }> }) {
+  const { errore, documento, promemoria, password } = await searchParams;
   const document = internalDocumentReturnPath(documento);
   const reminder = document ? null : agendaReminderReturnPath(promemoria);
   const message = typeof errore === 'string' && Object.hasOwn(messages, errore) ? messages[errore] : '';
@@ -34,6 +34,9 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
       <h1>Accedi a Imprelio</h1>
       {document && <p>Accedi con il tuo account aziendale per aprire il documento condiviso.</p>}
       {reminder && <p>Accedi con il tuo account aziendale per aprire l’intervento.</p>}
+      {password === 'salvata' && !message && <p className={`login-feedback ${tones.info}`} role="status">
+        <Info size={19} aria-hidden="true"/>Password salvata. Accedi con l’email del profilo demo e la nuova password.
+      </p>}
       {message && <p className={`login-feedback ${passwordSaved ? tones.info : tones.danger}`} role={passwordSaved ? 'status' : 'alert'}>
         <MessageIcon size={19} aria-hidden="true"/>{message}
       </p>}
@@ -45,6 +48,9 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
           <label>Password<input required type="password" name="password" minLength={8} maxLength={128} autoComplete="current-password" /></label>
           <button className="button primary">Accedi <ArrowRight size={17} /></button>
         </form>}
+      {!demoMode && <details><summary>Primo accesso o password dimenticata del profilo demo?</summary>
+        <p>Chiedi all’amministratore di Imprelio il link personale. Aprilo per scegliere la password e poi accedi con la tua email.</p>
+      </details>}
       {errore === 'accesso' && <form action={signOut} data-pwa-signout=""><button className="button secondary">Esci</button></form>}
     </section>
   </main>;

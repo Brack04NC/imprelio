@@ -18,6 +18,11 @@ export const platformAccountDirectorySchema = z.object({
   })),
 });
 
+export const demoPasswordTargetsSchema = z.array(z.object({
+  user_id: z.uuid(), email: z.string().email(), password_configured: z.boolean(),
+}));
+export type DemoPasswordTarget = z.infer<typeof demoPasswordTargetsSchema>[number];
+
 export const platformCompanySchema = company.extend({
   members: z.array(z.object({ user_id: z.uuid(), email: z.string(), role: z.string(), active: z.boolean() })),
   pending_invitations: count,

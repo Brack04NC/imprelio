@@ -1,6 +1,6 @@
 import 'server-only';
 import type { database } from './backend';
-import { platformAccountDirectorySchema, platformCompanySchema, platformDirectorySchema } from './platform-overview';
+import { demoPasswordTargetsSchema, platformAccountDirectorySchema, platformCompanySchema, platformDirectorySchema } from './platform-overview';
 
 type Database = Awaited<ReturnType<typeof database>>;
 const missingFunction = (code?: string) => code === 'PGRST202' || code === '42883';
@@ -37,4 +37,12 @@ export async function readPlatformCompanyOverview(db: Database, companyId: strin
   if (missingFunction(error?.code)) return readPlatformCompany(db, companyId);
   if (error) throw error;
   return platformCompanySchema.nullable().parse(data);
+}
+
+export async function readPlatformDemoPasswordTargets(db: Database, companyId: string) {
+  const { data, error } = await db.rpc('imprelio_platform_demo_password_targets', { org: companyId });
+  if (missingFunction(error?.code)) return null;
+  if (error?.code === '42501') return [];
+  if (error) throw error;
+  return demoPasswordTargetsSchema.parse(data);
 }

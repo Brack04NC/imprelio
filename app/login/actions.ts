@@ -3,7 +3,7 @@
 import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
-import { database, demoMode } from '@/lib/backend';
+import { database, demoMode, needsInvitationPassword } from '@/lib/backend';
 import { internalDocumentReturnPath } from '@/lib/document-share';
 import { agendaReminderReturnPath, pwaPushDeviceCookie } from '@/lib/pwa-push';
 
@@ -27,8 +27,9 @@ export async function signIn(form: FormData) {
   if (!result.success) redirect(loginError('credenziali'));
 
   const db = await database();
-  const { error } = await db.auth.signInWithPassword(result.data);
+  const { data, error } = await db.auth.signInWithPassword(result.data);
   if (error) redirect(loginError('credenziali'));
+  if (needsInvitationPassword(data.user)) redirect('/auth/imposta-password');
   const { error: activationError } = await db.rpc('claim_imprelio_invitations');
   if (activationError) redirect(loginError('attivazione'));
   redirect(document ?? reminder ?? '/');

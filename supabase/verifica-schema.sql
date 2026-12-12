@@ -452,6 +452,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'imprelio_private.confirm_schedule_absences(uuid, jsonb, jsonb)', '2f3fc79899d542dc65f1bd5878cf70ea'),
   ('funzione', 'imprelio_private.crew_members_on(uuid, uuid, date)', '6c6ac36bd59579acbd15bfad2338d155'),
   ('funzione', 'imprelio_private.current_schedule_absences(uuid, uuid, date)', 'c39b6caab03683523e854dbbbad3ba10'),
+  ('funzione', 'imprelio_private.demo_password_targets(uuid, uuid)', '513c6f83818640718cfb099ff6164a8d'),
   ('funzione', 'imprelio_private.document_file_suffix(text)', '9d78b5f0d251d4ae59d765def7ebd530'),
   ('funzione', 'imprelio_private.document_share_issuer_allowed(uuid, uuid)', '8b233735adf288ffcc870e9efd47e972'),
   ('funzione', 'imprelio_private.finish_schedule_exclusions(uuid, text)', '10b59c29c06fcc5a01e5cf40b8a35286'),
@@ -562,6 +563,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_crew_membership_write(uuid, jsonb)', '1e9343207ebee82b5653310888cbf850'),
   ('funzione', 'public.imprelio_dashboard_calendar(uuid, date, uuid)', '08456abba57981768a443638a0802785'),
   ('funzione', 'public.imprelio_dashboard_operations(uuid, text, uuid, integer)', '21bcf7b3eb85b148bbdab4a2e582e4ea'),
+  ('funzione', 'public.imprelio_demo_password_self_eligible(uuid)', 'd359d1ce6eb263092ab755d08bcf2038'),
   ('funzione', 'public.imprelio_document_page(uuid, text, text, integer)', '60aece8b79bec27678db8c91e812c28b'),
   ('funzione', 'public.imprelio_feedback_inbox(integer)', '52d62f025a8df3593c6ee56b5ec8b0e3'),
   ('funzione', 'public.imprelio_feedback_lookup(uuid)', '3b50938a3827bf976afb0c609ff4c750'),
@@ -594,6 +596,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('funzione', 'public.imprelio_platform_companies(text, integer)', '1ee935f5f6177d08953305640e01252e'),
   ('funzione', 'public.imprelio_platform_company(uuid)', 'f7171ba2b81b2db0175a1815a6a0041d'),
   ('funzione', 'public.imprelio_platform_company_v2(uuid)', 'fab9701a83f9799f692da702f49508c9'),
+  ('funzione', 'public.imprelio_platform_demo_password_targets(uuid)', '953c68d92664ea43f2fb2a590f0b71fa'),
   ('funzione', 'public.imprelio_prepare_document(uuid, uuid, text, text, text, integer, uuid)', 'c7d3f2c26e459e6736766c03652d20c6'),
   ('funzione', 'public.imprelio_prepare_estimate_pdf(uuid, uuid, uuid, text, integer)', 'fba9de8e78a7a38f9054653b2b76c2cf'),
   ('funzione', 'public.imprelio_programme_availability(uuid, date, uuid)', 'ddc3b95326de97f02cb15ff0e07564e3'),
@@ -1405,7 +1408,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180081', '202611180081_stato_promemoria_agenda.sql', 1212, '723fdec24f8ae24f132b1f0e0f30630f'),
   ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
-  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8')
+  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
+  ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -1423,11 +1427,11 @@ differenze as (
   where r.firma is distinct from a.firma
 )
 select
-  case when v.migrazione = '202611180084' then 'OK'
+  case when v.migrazione = '202611180085' then 'OK'
     when v.migrazione is not null then 'AGGIORNAMENTO_DISPONIBILE'
     else 'SCHEMA_DA_VERIFICARE' end as esito,
   v.migrazione as migrazione_rilevata,
-  '202611180084' as migrazione_attesa,
+  '202611180085' as migrazione_attesa,
   (select count(*) from riferimento) as controlli,
   i.controlli as controlli_rilevati,
   case when v.migrazione is not null then coalesce((select jsonb_agg(file_sql order by migrazione)

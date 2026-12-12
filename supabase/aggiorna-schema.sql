@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180084.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180085.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180084. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180085. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -245,7 +245,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180081', '202611180081_stato_promemoria_agenda.sql', 1212, '723fdec24f8ae24f132b1f0e0f30630f'),
   ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
-  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8')
+  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
+  ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -265,7 +266,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180084' then
+  if partenza = '202611180085' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -12193,9 +12194,80 @@ $$;
 $imprelio_m202611180084$;
   end if;
 
+  if partenza < '202611180085' then
+    raise notice 'Applico %', '202611180085_password_profili_demo.sql';
+    execute $imprelio_m202611180085$
+-- Auth credentials apply to the entire account, even when the supervisor is viewing one company.
+create function imprelio_private.demo_password_targets(org uuid, subject uuid)
+returns table (user_id uuid, email text, password_configured boolean)
+language sql stable set search_path = '' as $$
+  select account.id, account.email::text,
+    nullif(account.encrypted_password, '') is not null
+      and (account.raw_user_meta_data->'imprelio_password_pending') is distinct from 'true'::jsonb
+      -- GoTrue may set a random password hash on creation even when no password was supplied.
+      and (account.last_sign_in_at is not null
+        or (account.raw_user_meta_data->'imprelio_demo_password_configured') is not distinct from 'true'::jsonb)
+  from public.organization_members as member
+  join public.organizations as company on company.id = member.organization_id
+  join auth.users as account on account.id = member.user_id
+  where member.organization_id = org and member.active
+    and (subject is null or account.id = subject)
+    and account.email_confirmed_at is not null and nullif(btrim(account.email), '') is not null
+    and (account.banned_until is null or account.banned_until <= now())
+    and lower(btrim(account.email)) not like '%@imprelio.local'
+    and lower(btrim(account.email)) <> 'admin@imprelio.it'
+    and not exists (select from imprelio_private.platform_admins as owner where owner.user_id = account.id)
+    and (account.raw_app_meta_data->'imprelio_demo' = 'true'::jsonb
+      or (lower(btrim(company.name)), lower(btrim(account.email))) in (
+        ('ponteggi srls', 'ponteggisrls@imprelio.it'),
+        ('ponteggi tubolari', 'ponteggitubolari@imprelio.it')
+      ))
+    and not exists (
+      select from public.organization_members as other
+      where other.user_id = account.id and other.organization_id <> org
+    )
+    and not exists (
+      select from public.invitations as other
+      where other.email = lower(btrim(account.email)) and other.organization_id <> org and other.expires_at > now()
+    );
+$$;
+revoke all on function imprelio_private.demo_password_targets(uuid, uuid) from public, anon, authenticated;
+
+create function public.imprelio_platform_demo_password_targets(org uuid)
+returns table (user_id uuid, email text, password_configured boolean)
+language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not public.imprelio_platform_access() or not exists (
+    select from auth.users as owner where owner.id = (select auth.uid())
+      and lower(btrim(owner.email)) in ('admin@imprelio.local', 'admin@imprelio.it')
+      and (owner.banned_until is null or owner.banned_until <= now())
+  ) then
+    raise exception 'Accesso riservato al proprietario di Imprelio.' using errcode = '42501';
+  end if;
+  return query select target.user_id, target.email, target.password_configured
+    from imprelio_private.demo_password_targets(org, null) as target
+    where target.user_id <> (select auth.uid()) order by lower(target.email), target.user_id;
+end;
+$$;
+
+create function public.imprelio_demo_password_self_eligible(org uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select from imprelio_private.demo_password_targets(org, (select auth.uid())) as target
+    where target.user_id = (select auth.uid())
+  );
+$$;
+
+revoke all on function public.imprelio_platform_demo_password_targets(uuid),
+  public.imprelio_demo_password_self_eligible(uuid) from public, anon, authenticated;
+grant execute on function public.imprelio_platform_demo_password_targets(uuid),
+  public.imprelio_demo_password_self_eligible(uuid) to authenticated;
+$imprelio_m202611180085$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180084' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180084. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180085' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180085. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -12436,7 +12508,8 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180081', '202611180081_stato_promemoria_agenda.sql', 1212, '723fdec24f8ae24f132b1f0e0f30630f'),
   ('202611180082', '202611180082_paginazione_verifica_presenze.sql', 1213, '39031c8a373835c8e7a8139f7e22b656'),
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
-  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8')
+  ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
+  ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -12444,6 +12517,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180084' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180084' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180085' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180085' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

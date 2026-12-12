@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { organizationRoleLabels } from '@/lib/organization-roles';
 import { ArrowLeft, Building2, Calculator, ChevronLeft, ChevronRight, ClipboardList, FileText, HardHat, Search, ShieldCheck, Trash2, Users, Wallet, Warehouse, type LucideIcon } from 'lucide-react';
-import type { PlatformAccountDirectory, PlatformCompany, PlatformDirectory, PlatformDirectoryView } from '@/lib/platform-overview';
+import type { DemoPasswordTarget, PlatformAccountDirectory, PlatformCompany, PlatformDirectory, PlatformDirectoryView } from '@/lib/platform-overview';
+import { DemoPasswordControl } from './demo-password-control';
 import styles from './platform-overview.module.css';
 
 const directoryPath = '/accessi/aziende';
@@ -55,6 +56,7 @@ type OverviewProps = {
   directory: PlatformDirectory | null;
   accounts: PlatformAccountDirectory | null;
   company: PlatformCompany | null;
+  demoPasswordTargets: DemoPasswordTarget[] | null;
   query: string;
   page: number;
   view: PlatformDirectoryView;
@@ -63,7 +65,7 @@ type OverviewProps = {
   canManageAccess?: boolean;
 };
 
-export function PlatformOverview({ directory, accounts, company, query, page, view, accountsAvailable, workspaceId, canManageAccess = true }: OverviewProps) {
+export function PlatformOverview({ directory, accounts, company, demoPasswordTargets, query, page, view, accountsAvailable, workspaceId, canManageAccess = true }: OverviewProps) {
   const isCompanies = view === 'aziende';
   const result = isCompanies ? directory : accounts;
   const currentPage = result?.page ?? page;
@@ -71,7 +73,8 @@ export function PlatformOverview({ directory, accounts, company, query, page, vi
   const pages = result ? Math.ceil(total / result.page_size) : 0;
   const listHeading = isCompanies ? 'elenco-aziende' : 'elenco-account';
   const listingHref = (targetPage: number) => directoryHref(view, query, targetPage, workspaceId);
-  const companyHref = (companyId: string) => directoryHref(view, query, currentPage, workspaceId, companyId) + '#dettaglio-azienda';
+  const companyHref = (companyId: string, userId?: string) =>
+    directoryHref(view, query, currentPage, workspaceId, companyId) + (userId ? '#profilo-' + userId : '#dettaglio-azienda');
   const focusRow = isCompanies && company ? 'azienda-' + company.id : listHeading;
   const icon = isCompanies ? <Building2 size={19} aria-hidden="true"/> : <Users size={19} aria-hidden="true"/>;
   const backLabel = isCompanies ? 'Torna all’elenco aziende' : view === 'demo' ? 'Torna agli account demo' : 'Torna agli account attivi';
@@ -87,7 +90,7 @@ export function PlatformOverview({ directory, accounts, company, query, page, vi
     {company ? <>
       <Link className={`button text-button ${styles.back}`} href={listingHref(currentPage) + '#' + focusRow} prefetch={false}>
         <ArrowLeft size={16} aria-hidden="true"/>{backLabel}</Link>
-      <CompanyDetails company={company}/>
+      <CompanyDetails company={company} targets={demoPasswordTargets}/>
     </> : <>
       <nav className={styles.views} aria-label="Viste di supervisione">
         {(Object.keys(directoryViews) as PlatformDirectoryView[]).map(option => <Link key={option}
@@ -138,32 +141,39 @@ function CompanyList({ companies, query, href }: { companies: PlatformDirectory[
 }
 
 function AccountList({ accounts, query, showDemo, href }: {
-  accounts: PlatformAccountDirectory['accounts']; query: string; showDemo: boolean; href: (id: string) => string;
+  accounts: PlatformAccountDirectory['accounts']; query: string; showDemo: boolean; href: (id: string, userId?: string) => string;
 }) {
   if (!accounts.length) return <p className="empty">{query ? 'Nessun account corrisponde alla ricerca.'
     : showDemo ? 'Nessun account attivo.' : 'Nessun account demo abilitato.'}</p>;
   return <ul className={styles.companies} role="list">{accounts.map(item => <li key={item.user_id + ':' + item.company_id}>
-    <Link className={styles.accountLink} prefetch={false} href={href(item.company_id)}>
+    <Link className={styles.accountLink} prefetch={false} href={href(item.company_id, item.user_id)}>
       <span className={styles.identity}><strong>{item.email}</strong><small>{memberRole(item.role)}</small></span>
       <span className={styles.companyName}><Building2 size={17} aria-hidden="true"/><strong>{item.company_name}</strong></span>
       {item.demo && showDemo && <span className={`badge ${styles.demoBadge}`}>Demo</span>}
-      <span className={styles.openSummary}>Apri riepilogo <ChevronRight size={17} aria-hidden="true"/></span>
+      <span className={styles.openSummary}>{item.demo ? 'Riepilogo e accesso demo' : 'Apri riepilogo'} <ChevronRight size={17} aria-hidden="true"/></span>
     </Link>
   </li>)}</ul>;
 }
 
-function CompanyDetails({ company }: { company: PlatformCompany }) {
+function CompanyDetails({ company, targets }: { company: PlatformCompany; targets: DemoPasswordTarget[] | null }) {
+  const byUser = new Map(targets?.map(target => [target.user_id, target]));
   return <section className={styles.details} aria-labelledby="dettaglio-azienda">
     <header className={styles.companyHeader}><Building2 size={23} aria-hidden="true"/><h2 id="dettaglio-azienda" tabIndex={-1}>{company.name}</h2></header>
     <section className="panel" aria-labelledby="utenti-azienda">
       <header className="panel-header"><div><h3 id="utenti-azienda">Utenti</h3><p>
         {number.format(company.members.length)} {company.members.length === 1 ? 'utente' : 'utenti'} · {number.format(company.pending_invitations)} {company.pending_invitations === 1 ? 'invito in attesa' : 'inviti in attesa'}
       </p></div><Users size={20} aria-hidden="true"/></header>
-      {company.members.length ? <ul className={styles.members} role="list">{company.members.map(member =>
-        <li key={member.user_id}><span className={styles.identity}><strong>{member.email}</strong>
+      {targets === null && <p className={styles.passwordNotice}>Per gestire le password demo applica la migrazione Supabase 085.</p>}
+      {company.members.length ? <ul className={styles.members} role="list">{company.members.map(member => {
+        const target = byUser.get(member.user_id);
+        return <li key={member.user_id} id={'profilo-' + member.user_id} tabIndex={-1}><span className={styles.identity}><strong>{target?.email ?? member.email}</strong>
           <small>{memberRole(member.role)}</small></span>
-          <span className={`badge ${member.active ? 'badge-active' : 'badge-paused'}`}>{member.active ? 'Attivo' : 'Disattivato'}</span>
-        </li>)}</ul> : <p className="empty">Nessun utente associato a questa azienda.</p>}
+          <div className={styles.memberActions}>
+            <span className={`badge ${member.active ? 'badge-active' : 'badge-paused'}`}>{member.active ? 'Attivo' : 'Disattivato'}</span>
+            {target && <DemoPasswordControl key={company.id + target.user_id} companyId={company.id} companyName={company.name} target={target}/>}
+          </div>
+        </li>;
+      })}</ul> : <p className="empty">Nessun utente associato a questa azienda.</p>}
     </section>
     <section aria-labelledby="conteggi-azienda">
       <h3 id="conteggi-azienda" className={styles.sectionTitle}><ClipboardList size={19} aria-hidden="true"/> Dati per area</h3>

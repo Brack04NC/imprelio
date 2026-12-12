@@ -36,6 +36,21 @@
 .companyHeader h2 { font-size: clamp(1.3125rem, calc(3vw * var(--reading-size-scale, 1)), 1.75rem); letter-spacing: -.035em; }
 .details h3 { font-size: 1.125rem; line-height: 1.3; letter-spacing: -.025em; }
 .members li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 11px 19px; border-top: 1px solid var(--line); }
+.members li:target { background: var(--accent-tint); }
+.memberActions, .passwordActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.passwordActions { justify-content: flex-end; }
+.passwordNotice { padding: 0 19px 12px; color: var(--muted); line-height: 1.5; }
+.passwordDialog {
+  width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 20px;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.passwordDialog::backdrop { background: #0c192a86; }
+.passwordContent { display: grid; gap: 14px; overflow-wrap: anywhere; }
+.passwordContent h2 { font-size: 1.25rem; }
+.passwordContent p { line-height: 1.5; }
+.passwordContent label { display: grid; gap: 5px; font-weight: 600; }
+.passwordContent input { width: 100%; min-width: 0; min-height: 44px; padding-inline: 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface); font-size: 1rem; }
 .sectionTitle { margin-bottom: 12px; }
 .countGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); align-items: start; gap: 10px; }
 .countCard { padding: 14px; }
