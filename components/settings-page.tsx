@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, CircleUserRound, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Building2, Calculator, CircleUserRound, Database, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
@@ -16,6 +16,7 @@ import { OrganizationBrandingSettings } from './organization-branding-settings';
 import { RegionalCatalogSettings } from './regional-catalog-settings';
 import { BackupSettings } from './backup-settings';
 import { FeedbackSettings } from './feedback-settings';
+import { DocumentIndexSettings } from './document-index-settings';
 import { orgLink } from './shell';
 import { appearancePreviewStyle, useWorkspacePreferences } from './workspace-preferences';
 import { PwaInstall } from './pwa-install';
@@ -30,6 +31,7 @@ const sections = [
   { id: 'dispositivi', label: 'App e dispositivi', icon: Smartphone },
   { id: 'azienda', label: 'Azienda', icon: Building2, admin: true },
   { id: 'prezzari', label: 'Prezzari regionali', icon: Calculator, admin: true },
+  { id: 'indicizzazione-documenti', label: 'Indicizzazione documenti', icon: Database, admin: true, onlineOnly: true },
   { id: 'backup', label: 'Backup', icon: HardDriveDownload, admin: true },
   { id: 'segnalazioni', label: 'Segnalazioni', icon: MessageSquarePlus },
   { id: 'crediti', label: 'Crediti', icon: Info },
@@ -40,7 +42,7 @@ export function SettingsPage({ identity, selected, canReadFeedback }: { identity
   return <div className={styles.workspace} data-performance-ready={selected === 'aspetto' ? 'impostazioni' : undefined}>
     <header className="page-header"><div><h1>Impostazioni</h1><p>{identity.org.name}</p></div></header>
     <nav className={styles.sections} aria-label="Sezioni impostazioni">
-      {sections.filter(item => !('admin' in item) || identity.org.role === 'admin').map(({ id, label, icon: Icon }) =>
+      {sections.filter(item => (!('admin' in item) || identity.org.role === 'admin') && (!('onlineOnly' in item) || !identity.demo)).map(({ id, label, icon: Icon }) =>
         <Link key={id} href={orgLink(id === 'aspetto' ? '/impostazioni' : `/impostazioni?sezione=${id}`, identity)}
           aria-current={id === selected ? 'page' : undefined} prefetch={false}><Icon size={18} aria-hidden="true"/> {label}</Link>)}
     </nav>
@@ -59,6 +61,7 @@ export function SettingsPage({ identity, selected, canReadFeedback }: { identity
     </>}
     {selected === 'azienda' && <><CompanySettings identity={identity}/><OrganizationBrandingSettings identity={identity}/></>}
     {selected === 'prezzari' && <RegionalCatalogSettings identity={identity}/>}
+    {selected === 'indicizzazione-documenti' && <DocumentIndexSettings organization={identity.org.id}/>}
     {selected === 'backup' && <WorkspaceBackup identity={identity}/>}
     {selected === 'segnalazioni' && <FeedbackSettings identity={identity} canReadInbox={canReadFeedback}/>}
     {selected === 'crediti' && <section className={`${styles.panel} ${styles.credits}`} aria-labelledby="credits-title">

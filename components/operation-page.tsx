@@ -12,6 +12,7 @@ import { SiteFromEstimate } from './site-from-estimate';
 import { Shell, orgLink } from './shell';
 import { useTrashRemoval } from './trash-removal';
 import { documentIntakeHref } from '@/lib/document-intake';
+import type { OperationDocumentDraft } from '@/lib/document-registry';
 import { useWarehousePage, warehouseRequest } from './use-warehouse-page';
 import { collectOptions, type OptionPage } from '@/lib/option-pages';
 import { warehouseKey, warehouseStart, type WarehousePage } from '@/lib/warehouse';
@@ -60,9 +61,10 @@ function effectiveStatus(record: OperationRecord, today: string) {
   return period && vehicleMaintenanceState(period, today) === 'active' ? 'inactive' : record.status;
 }
 
-export function OperationPage({ identity, area, today: initialToday, initial, sites, warehouse, requestedSite, requestedKind, requestedVehicle, requestedRecord, requestedArticle, editVehicle }: {
+export function OperationPage({ identity, area, today: initialToday, initial, sites, warehouse, requestedSite, requestedKind, requestedVehicle, requestedRecord, requestedArticle, editVehicle, documentDraft }: {
   identity: Identity; area: OperationArea; today: string; initial: OperationRecord[]; sites: SiteOption[]; warehouse?: WarehousePage;
   requestedSite?: string; requestedKind?: string; requestedVehicle?: string; requestedRecord?: string; requestedArticle?: string; editVehicle?: boolean;
+  documentDraft?: OperationDocumentDraft;
 }) {
   const router = useRouter();
   const today = useRomeToday(initialToday, area === 'magazzino');
@@ -71,7 +73,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const linkedId = area === 'magazzino' && typeof requestedVehicle === 'string' && /^[a-f0-9-]{36}$/i.test(requestedVehicle)
     ? requestedVehicle.toLowerCase() : '';
   const fleetView = area === 'magazzino' && (requestedKind === 'veicoli' || Boolean(linkedId));
-  const [kind, setKind] = useState(fleetView ? 'article' : kinds.find(value => value === requestedKind) ?? kinds[0]);
+  const [kind, setKind] = useState(documentDraft?.kind ?? (fleetView ? 'article' : kinds.find(value => value === requestedKind) ?? kinds[0]));
   const [articleFilter, setArticleFilter] = useState(requestedArticle ?? '');
   const [vehicleFilter, setVehicleFilter] = useState(linkedId);
   const [records, setRecords] = useState(initial);
@@ -80,9 +82,12 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   const [siteFilter, setSiteFilter] = useState(typeof requestedSite === 'string' && /^[a-f0-9-]{36}$/i.test(requestedSite) ? requestedSite : '');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
-  const [archive, setArchive] = useState(() => warehouse?.archive ?? Boolean(linkedId && initial.some(record => record.id === linkedId && record.archived)));
+  const [archive, setArchive] = useState(() => {
+    const target = linkedId || requestedRecord;
+    return warehouse?.archive ?? Boolean(target && initial.some(record => record.id === target && record.archived));
+  });
   const [page, setPage] = useState(1);
-  const [editor, setEditor] = useState<Editing | null>(null);
+  const [editor, setEditor] = useState<Editing | null>(documentDraft ? 'create' : null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
   const focusBack = useRef<HTMLElement | null>(null);
@@ -190,6 +195,10 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
   }
   function closeView() {
     setEditor(null);
+    if (documentDraft && editor === 'create') {
+      router.replace(orgLink('/gestione/amministrazione?' + new URLSearchParams({ tipo: kind }), identity));
+      return;
+    }
     if (returnToVehicle) {
       router.replace(vehicleHref(identity, linkedId));
       return;
@@ -214,15 +223,19 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
         }
         record = await saveLocalOperation(today, action);
       } else {
-        const response = await fetch('/api/operativita?' + new URLSearchParams({ azienda: identity.org.id }), {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action),
+        const importDraft = editor === 'create' ? documentDraft : undefined;
+        const params = new URLSearchParams({ azienda: identity.org.id });
+        if (importDraft) params.set('id', importDraft.documentId);
+        const response = await fetch((importDraft ? '/api/registro-documenti?' : '/api/operativita?') + params, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(importDraft ? { action: 'create-draft', operation: action } : action),
         });
         const result = await response.json().catch(() => null);
-        if (response.status === 409) throw new OperationConflict();
+        if (response.status === 409 && !importDraft) throw new OperationConflict();
         if (!response.ok || !result?.record) throw new Error(result?.error || 'Salvataggio non riuscito. Riprova.');
         record = result.record;
         if (warehouse) setRevision(value => value + 1);
-        else if (!returnToVehicle) router.refresh();
+        else if (!returnToVehicle && !importDraft) router.refresh();
       }
       if (['article', 'worker', 'order', 'invoice'].includes(record.kind)) notifyUrgentChanges(identity.org.id);
       if (!warehouse) setRecords(previous => [record, ...previous.filter(item => item.id !== record.id)]);
@@ -240,7 +253,10 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
           ? 'Fattura archiviata. Resta nei resoconti.' : 'Scheda archiviata.'
         : action.action === 'restore' ? 'Scheda ripristinata.' : 'Scheda salvata.' });
       if (editor) setEditor(null);
-      if (returnToVehicle) router.replace(vehicleHref(identity, linkedId));
+      if (documentDraft && editor === 'create') router.replace(orgLink('/gestione/amministrazione?' + new URLSearchParams({
+        tipo: record.kind, scheda: record.id,
+      }), identity));
+      else if (returnToVehicle) router.replace(vehicleHref(identity, linkedId));
       else requestAnimationFrame(() => {
         if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) opener.focus({ preventScroll: true });
         else listHeading.current?.focus();
@@ -270,7 +286,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
     && record.fields.category === 'vehicles');
   const filterByArticle = kind === 'movement' && articleFilter;
   const linkedArticle = warehouse ? remote.page?.linkedArticle : filterByArticle && records.find(record => record.id === articleFilter && isStockArticle(record));
-  const linkedRecord = warehouse ? remote.page?.linkedRecord : requestedRecord && records.find(record => record.id === requestedRecord && record.kind === kind && !record.archived);
+  const linkedRecord = warehouse ? remote.page?.linkedRecord : requestedRecord && records.find(record => record.id === requestedRecord && record.kind === kind);
   const hasFilters = Boolean(needle || status || filterBySite || filterByVehicle || filterByArticle);
   const kindRecords = pageRecords.filter(record => record.kind === kind && (!fleetView || record.fields.category === 'vehicles'));
   const active = remote.page?.active ?? kindRecords.filter(record => !record.archived).length;
@@ -514,7 +530,7 @@ export function OperationPage({ identity, area, today: initialToday, initial, si
     {editor && <OperationEditor key={kind + ':' + (movementFor || editingRecord?.id || 'new')}
       definition={editingRecord ? operationDefinition(editingRecord.kind) : movementFor ? operationDefinition('movement') : definition} record={editingRecord} today={today}
       identity={identity} sites={availableSites} articles={editorArticles} movementFor={movementFor} fleetView={fleetView && !movementFor}
-      selectedSite={selectedSite?.id ?? ''} onClose={closeView} save={persist}
+      selectedSite={selectedSite?.id ?? ''} onClose={closeView} save={persist} draft={editor === 'create' ? documentDraft : undefined}
       onSiteCreated={site => setAvailableSites(previous => [site, ...previous.filter(item => item.id !== site.id)])}/>}
     {trash.feedback}
   </Shell>;
@@ -540,26 +556,27 @@ function InputField({ field, value, change, articles = [] }: {
     placeholder={field.placeholder} onChange={event => change(event.target.value)}/></label>;
 }
 
-function OperationEditor({ definition, record, today, identity, sites, articles, movementFor, fleetView, selectedSite, onClose, save, onSiteCreated }: {
+function OperationEditor({ definition, record, today, identity, sites, articles, movementFor, fleetView, selectedSite, onClose, save, onSiteCreated, draft }: {
   definition: Definition; record?: OperationRecord; today: string; sites: SiteOption[]; articles: Option[];
   identity: Identity; onSiteCreated: (site: SiteOption) => void;
   movementFor: string; fleetView: boolean; selectedSite: string; onClose: () => void; save: (action: OperationWrite) => Promise<void>;
+  draft?: OperationDocumentDraft;
 }) {
   const lineFields = definition.lineFields ?? [];
-  const [title, setTitle] = useState(record?.title ?? '');
+  const [title, setTitle] = useState(record?.title ?? draft?.title ?? '');
   const [status, setStatus] = useState(record?.status ?? definition.defaultStatus);
-  const [date, setDate] = useState(record?.record_date ?? (definition.dateRequired ? today : ''));
-  const [site, setSite] = useState(record ? record.site_id ?? '' : selectedSite);
+  const [date, setDate] = useState(record?.record_date ?? draft?.date ?? (definition.dateRequired ? today : ''));
+  const [site, setSite] = useState(record || draft ? (record?.site_id ?? draft?.siteId ?? '') : selectedSite);
   const [siteEditor, setSiteEditor] = useState(false);
   const [siteNotice, setSiteNotice] = useState('');
   const siteSelect = useRef<HTMLSelectElement>(null);
   const [fields, setFields] = useState(() => initialValues(definition.fields,
-    fleetView ? { ...record?.fields, category: 'vehicles' } : record?.fields ?? { article_id: movementFor }));
+    fleetView ? { ...record?.fields, category: 'vehicles' } : record?.fields ?? draft?.fields ?? { article_id: movementFor }));
   const [maintenance, setMaintenance] = useState(() => {
     const period = record ? vehicleMaintenance(record) : null;
     return { enabled: Boolean(period), start_date: period?.start_date ?? '', end_date: period?.end_date ?? '' };
   });
-  const [lines, setLines] = useState(() => (record?.lines ?? (lineFields.length ? [{}] : []))
+  const [lines, setLines] = useState(() => (record?.lines ?? (draft?.lines.length ? draft.lines : lineFields.length ? [{}] : []))
     .map((row, key) => ({ key, fields: initialValues(lineFields, row) })));
   const rowId = useRef(lines.length);
   const descriptionToFocus = useRef<number | null>(null);
@@ -620,7 +637,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
   }
 
   const subject = isVehicle ? 'veicolo' : definition.singular.toLocaleLowerCase('it');
-  const editorTitle = record ? (readOnly ? record.title : 'Modifica ' + subject) : isVehicle ? 'Nuovo veicolo' : 'Aggiungi ' + subject;
+  const editorTitle = draft ? 'Bozza da documento' : record ? (readOnly ? record.title : 'Modifica ' + subject) : isVehicle ? 'Nuovo veicolo' : 'Aggiungi ' + subject;
   const editorFields = applicableFields(definition.fields, { ...fields, status }).filter(field => !fixedVehicleKind || field.key !== 'category');
   const createSite = definition.kind === 'estimate' && !readOnly && !site;
   function closeSiteEditor() {
@@ -631,6 +648,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
   return <><Drawer title={editorTitle} onClose={onClose} busy={busy}>
     <form className="editor-form" onSubmit={submit}>
       <div className={attendancePerson ? `drawer-fields ${styles.personDrawerFields}` : 'drawer-fields'}>
+        {draft && <p className={styles.fieldHelp}>Controlla i valori estratti e completa i campi prima di salvare la bozza collegata.</p>}
         {attendancePerson && <div className={styles.attendanceAction}>
           {personChanged || busy ? <p role="status">Salva o annulla le modifiche per consultare {attendancePerson.kind === 'worker' ? 'presenze e scadenze' : 'le presenze'}.</p>
             : <>
@@ -646,7 +664,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
         <fieldset className={`form-grid ${styles.editorFields}`} disabled={busy || readOnly}>
           <label>{isVehicle ? 'Nome veicolo' : definition.titleLabel}<input autoFocus maxLength={160} required value={title} onChange={event => setTitle(event.target.value)}/></label>
           <div className={definition.statuses.length > 1 && definition.dateLabel ? 'form-pair' : undefined}>
-            {definition.statuses.length > 1 && <label>Stato<select aria-label="Stato" value={status} onChange={event => setStatus(event.target.value)}>
+            {definition.statuses.length > 1 && <label>Stato<select aria-label="Stato" value={status} disabled={Boolean(draft)} onChange={event => setStatus(event.target.value)}>
               {definition.statuses.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
             {definition.dateLabel && <label>{definition.dateLabel}<input type="date" required={definition.dateRequired} value={date} onChange={event => setDate(event.target.value)}/></label>}
           </div>
@@ -708,7 +726,7 @@ function OperationEditor({ definition, record, today, identity, sites, articles,
           tipo: 'movement', articolo: record.id,
         }), identity)}>Storico movimenti <ArrowUpRight size={16}/></Link>}
         <button type="button" disabled={busy} className="button secondary" onClick={onClose}>{readOnly ? 'Torna all’elenco' : 'Annulla'}</button>
-        {!readOnly && <button type="submit" className="button primary" disabled={busy}>{busy ? 'Salvataggio…' : 'Salva scheda'}</button>}</footer>
+        {!readOnly && <button type="submit" className="button primary" disabled={busy}>{busy ? 'Salvataggio…' : draft ? 'Salva bozza' : 'Salva scheda'}</button>}</footer>
     </form>
   </Drawer>
     {siteEditor && <SiteFromEstimate prefill={{ name: title, city: '', address: '', clientName: '' }} identity={identity} today={today}

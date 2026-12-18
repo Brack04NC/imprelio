@@ -1,6 +1,6 @@
--- Imprelio · Aggiornamento unico fino alla migrazione 202611180086.
+-- Imprelio · Aggiornamento unico fino alla migrazione 202611180091.
 -- File generato da scripts/rigenera-verifica-schema.mjs. Esegui tutto nel SQL Editor di Supabase.
--- Riconosce gli schemi da 202611180011 a 202611180086. Verifica lo stato prima delle modifiche.
+-- Riconosce gli schemi da 202611180011 a 202611180091. Verifica lo stato prima delle modifiche.
 -- Applica solo le migrazioni successive in una sola transazione. Un errore annulla l’intero blocco.
 -- Contiene le sole migrazioni dello schema. Bootstrap e dati iniziali si gestiscono a parte.
 
@@ -17,6 +17,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.agenda_push_service', ''),
   ('tabella', 'imprelio_private.attendance_changes', ''),
   ('tabella', 'imprelio_private.attendance_reviews', ''),
+  ('tabella', 'imprelio_private.document_index_settings', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
   ('tabella', 'imprelio_private.feedback_reports', ''),
@@ -35,7 +36,11 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
   ('tabella', 'public.crew_memberships', ''),
+  ('tabella', 'public.document_content', ''),
   ('tabella', 'public.document_imports', ''),
+  ('tabella', 'public.document_links', ''),
+  ('tabella', 'public.document_processing_queue', ''),
+  ('tabella', 'public.document_registry', ''),
   ('tabella', 'public.estimate_pdf_files', ''),
   ('tabella', 'public.estimate_quotes', ''),
   ('tabella', 'public.estimate_rates', ''),
@@ -247,7 +252,12 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
   ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
   ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed'),
-  ('202611180086', '202611180086_recupero_password_membri.sql', 1218, 'd381b54079c93e5baf1e834a24f8c0b5')
+  ('202611180086', '202611180086_recupero_password_membri.sql', 1218, 'd381b54079c93e5baf1e834a24f8c0b5'),
+  ('202611180087', '202611180087_registro_documenti.sql', 1316, '200b94e3ad81d7f1287a2cbb0a337259'),
+  ('202611180088', '202611180088_ricerca_documenti.sql', 1327, '4da56096d476538ee71a7c3fb6be6606'),
+  ('202611180089', '202611180089_indicizzazione_documenti.sql', 1373, '1c990d9c011e243f932d58ab9bd81bc5'),
+  ('202611180090', '202611180090_formati_originali_documentali.sql', 1376, '03001885c1d59bd9e1d0554e38b232e5'),
+  ('202611180091', '202611180091_ripristino_indice_documenti.sql', 1377, '2496e290fbb01abb0f5ce014b2992a1f')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -267,7 +277,7 @@ begin
     raise exception 'Schema Imprelio non riconosciuto. Esegui verifica-schema.sql per vedere le differenze.'
       using detail = format('Controlli rilevati %s. Nessuna migrazione applicata.', controlli);
   end if;
-  if partenza = '202611180086' then
+  if partenza = '202611180091' then
     raise notice 'Schema Imprelio già aggiornato a %.', partenza;
     perform pg_catalog.set_config('search_path', percorso, true);
     return;
@@ -12303,9 +12313,1344 @@ grant execute on function public.imprelio_member_password_recovery_email(uuid, u
 $imprelio_m202611180086$;
   end if;
 
+  if partenza < '202611180087' then
+    raise notice 'Applico %', '202611180087_registro_documenti.sql';
+    execute $imprelio_m202611180087$
+-- Keep original records and objects authoritative. The registry extends them in place.
+create table public.document_registry (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null references public.organizations on delete cascade,
+  source text not null check (source in ('intake', 'estimate-pdf', 'estimate-quote', 'operation')),
+  source_id uuid not null,
+  kind text not null check (kind in ('invoice', 'order', 'ddt', 'quote', 'estimate', 'other')),
+  site_id uuid,
+  file_name text,
+  mime_type text,
+  size_bytes integer check (size_bytes between 1 and 26214400),
+  page_count integer check (page_count > 0),
+  uploaded_by uuid,
+  uploaded_at timestamptz,
+  record_date date,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  archived boolean not null default false,
+  operational_status text,
+  base_title text not null check (length(base_title) between 1 and 250),
+  title text check (length(title) between 1 and 250),
+  description text not null default '' check (length(description) <= 2000),
+  author text not null default '' check (length(author) <= 160),
+  notes text not null default '' check (length(notes) <= 2000),
+  tags text[] not null default '{}' check (cardinality(tags) <= 20 and array_position(tags, null) is null),
+  structured jsonb not null default '{}' check (jsonb_typeof(structured) = 'object'),
+  extracted jsonb not null default '{}' check (jsonb_typeof(extracted) = 'object'),
+  status text not null check (status in ('pending', 'processing', 'ready', 'error', 'review')),
+  checksum text check (checksum ~ '^[0-9a-f]{64}$'),
+  extractor_version text check (length(extractor_version) between 1 and 80),
+  processing_error text,
+  search_excluded boolean not null default false,
+  unique (organization_id, id),
+  unique (organization_id, source, source_id)
+);
+
+create index document_registry_page on public.document_registry (organization_id, created_at desc, id);
+create index document_registry_site on public.document_registry (organization_id, site_id, created_at desc);
+create index document_registry_digest on public.document_registry (organization_id, checksum, extractor_version)
+  where status = 'ready' and not search_excluded;
+
+create table public.document_content (
+  organization_id uuid not null,
+  document_id uuid not null,
+  page_number integer not null check (page_number between 1 and 1000),
+  native_text text not null default '' check (length(native_text) <= 24000),
+  ocr_text text not null default '' check (length(ocr_text) <= 24000),
+  truncated boolean not null default false,
+  primary key (organization_id, document_id, page_number),
+  foreign key (organization_id, document_id) references public.document_registry (organization_id, id) on delete cascade
+);
+
+create table public.document_links (
+  organization_id uuid not null,
+  document_id uuid not null,
+  target_type text not null check (target_type in ('site', 'client', 'intervention', 'operation')),
+  target_id uuid not null,
+  primary key (organization_id, document_id, target_type, target_id),
+  foreign key (organization_id, document_id) references public.document_registry (organization_id, id) on delete cascade
+);
+create index document_links_target on public.document_links (organization_id, target_type, target_id, document_id);
+
+-- The invoker queries the live source with its RLS. Explicit role and trash checks also
+-- protect the same function when called by a security-definer mutation.
+create function imprelio_private.can_read_document_source(org uuid, source_name text, source_key uuid)
+returns boolean language sql stable security invoker set search_path = '' as $$
+  select case source_name
+    when 'intake' then imprelio_private.can_use_accounts(org) and exists (
+      select from public.document_imports f where f.organization_id = org and f.id = source_key
+        and f.uploaded_at is not null and not imprelio_private.is_trashed(org, 'document_import', f.id)
+        and not imprelio_private.is_trashed(org, 'site', f.site_id))
+    when 'estimate-pdf' then imprelio_private.can_use_accounts(org) and exists (
+      select from public.estimate_pdf_files f where f.organization_id = org and f.id = source_key
+        and f.uploaded_at is not null and not imprelio_private.is_trashed(org, 'estimate_pdf', f.id)
+        and not imprelio_private.is_trashed(org, 'site', f.site_id))
+    when 'estimate-quote' then imprelio_private.can_use_accounts(org) and exists (
+      select from public.estimate_quotes r where r.organization_id = org and r.id = source_key
+        and not imprelio_private.is_trashed(org, 'quote', r.id)
+        and not imprelio_private.is_trashed(org, 'site', r.site_id))
+    when 'operation' then exists (
+      select from public.operation_records r where r.organization_id = org and r.id = source_key
+        and r.kind in ('invoice', 'order', 'ddt', 'estimate')
+        and imprelio_private.can_operate_records(org, r.kind)
+        and not imprelio_private.is_trashed(org, 'operation', r.id)
+        and not imprelio_private.is_trashed(org, 'site', r.site_id))
+    else false
+  end
+$$;
+
+create function imprelio_private.can_read_document_link(org uuid, target_type text, target_key uuid)
+returns boolean language sql stable security invoker set search_path = '' as $$
+  select case target_type
+    when 'client' then imprelio_private.can_use_accounts(org) and exists (
+      select from public.clients c where c.organization_id = org and c.id = target_key
+        and not imprelio_private.is_trashed(org, 'client', c.id))
+    when 'site' then imprelio_private.can_view_site(org, target_key) and exists (
+      select from public.sites s where s.organization_id = org and s.id = target_key
+        and not imprelio_private.is_trashed(org, 'site', s.id))
+    when 'intervention' then exists (
+      select from public.interventions i where i.organization_id = org and i.id = target_key
+        and imprelio_private.can_plan_site(org, i.site_id)
+        and not imprelio_private.is_trashed(org, 'intervention', i.id)
+        and not imprelio_private.is_trashed(org, 'site', i.site_id))
+    when 'operation' then imprelio_private.can_read_document_source(org, 'operation', target_key)
+    else false
+  end
+$$;
+
+alter table public.document_registry enable row level security;
+alter table public.document_content enable row level security;
+alter table public.document_links enable row level security;
+revoke all on public.document_registry, public.document_content, public.document_links from public, anon, authenticated;
+grant select on public.document_registry, public.document_content, public.document_links to authenticated, service_role;
+revoke all on function imprelio_private.can_read_document_source(uuid,text,uuid),
+  imprelio_private.can_read_document_link(uuid,text,uuid) from public, anon, authenticated;
+grant execute on function imprelio_private.can_read_document_source(uuid,text,uuid),
+  imprelio_private.can_read_document_link(uuid,text,uuid) to authenticated;
+
+create policy document_registry_read on public.document_registry for select to authenticated
+  using (imprelio_private.can_read_document_source(organization_id, source, source_id));
+create policy document_content_read on public.document_content for select to authenticated
+  using (exists (select from public.document_registry r
+    where r.organization_id = document_content.organization_id and r.id = document_content.document_id
+      and not r.search_excluded));
+create policy document_links_read on public.document_links for select to authenticated
+  using (imprelio_private.can_read_document_link(organization_id, target_type, target_id)
+    and exists (select from public.document_registry r
+      where r.organization_id = document_links.organization_id and r.id = document_links.document_id));
+
+-- Only the financial document sources are indexed. Personnel, deadlines, feedback,
+-- attendance and technical data are never projected into the registry.
+create view imprelio_private.document_source_rows with (security_invoker = true) as
+select f.organization_id, 'intake'::text as source, f.id as source_id, f.kind, f.site_id,
+  f.file_name, f.mime_type, f.size_bytes, f.created_by as uploaded_by, f.uploaded_at,
+  null::date as record_date, f.created_at, f.uploaded_at as updated_at, false as archived,
+  null::text as operational_status, coalesce(nullif(f.extraction #>> '{fields,title}', ''), f.file_name) as base_title,
+  coalesce((f.extraction->'fields') - 'text', '{}'::jsonb) as structured, 'pending'::text as status
+from public.document_imports f where f.uploaded_at is not null
+union all
+select f.organization_id, 'estimate-pdf', f.id, 'estimate', f.site_id, f.file_name, 'application/pdf', f.size_bytes,
+  null::uuid, f.uploaded_at, null::date, f.created_at, f.uploaded_at, false, null::text,
+  coalesce(nullif(f.document_extraction #>> '{fields,title}', ''), f.file_name),
+  coalesce((f.document_extraction->'fields') - 'text', '{}'::jsonb), 'pending'
+from public.estimate_pdf_files f where f.uploaded_at is not null
+union all
+select r.organization_id, 'estimate-quote', r.id, 'quote', r.site_id, r.source_name, null::text, null::integer,
+  null::uuid, null::timestamptz, null::date, r.created_at, r.created_at, false, null::text, r.title,
+  jsonb_build_object('lines', r.lines), 'ready'
+from public.estimate_quotes r
+union all
+select r.organization_id, 'operation', r.id, r.kind, r.site_id, null::text, null::text, null::integer,
+  null::uuid, null::timestamptz, r.record_date, r.updated_at, r.updated_at, r.archived, r.status, r.title,
+  jsonb_build_object('fields', coalesce((
+    select jsonb_object_agg(f.key, f.value) from jsonb_each(r.fields) f
+    where f.key in ('party', 'supplier', 'sender', 'recipient', 'destination', 'reason', 'carrier',
+      'packages', 'vat', 'notes', 'revision', 'due_date', 'paid_date', 'expected_date', 'direction')
+  ), '{}'::jsonb), 'lines', r.lines), 'ready'
+from public.operation_records r where r.kind in ('invoice', 'order', 'ddt', 'estimate');
+revoke all on imprelio_private.document_source_rows from public, anon, authenticated, service_role;
+
+create function imprelio_private.sync_document_registry()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  source_name text := case tg_table_name
+    when 'document_imports' then 'intake'
+    when 'estimate_pdf_files' then 'estimate-pdf'
+    when 'estimate_quotes' then 'estimate-quote'
+    when 'operation_records' then 'operation'
+  end;
+begin
+  insert into public.document_registry (organization_id, source, source_id, kind, site_id, file_name, mime_type,
+    size_bytes, uploaded_by, uploaded_at, record_date, created_at, updated_at, archived,
+    operational_status, base_title, structured, status)
+  select r.* from imprelio_private.document_source_rows r
+    where r.organization_id = new.organization_id and r.source = source_name and r.source_id = new.id
+  on conflict (organization_id, source, source_id) do update
+    set site_id = excluded.site_id, base_title = excluded.base_title, structured = excluded.structured,
+      record_date = excluded.record_date, updated_at = clock_timestamp(),
+      file_name = excluded.file_name, operational_status = excluded.operational_status,
+      archived = case when excluded.source = 'operation' then excluded.archived else document_registry.archived end;
+  return new;
+end;
+$$;
+revoke all on function imprelio_private.sync_document_registry() from public, anon, authenticated, service_role;
+
+create trigger document_registry_from_intake after insert or update on public.document_imports
+  for each row when (new.uploaded_at is not null) execute function imprelio_private.sync_document_registry();
+create trigger document_registry_from_estimate after insert or update on public.estimate_pdf_files
+  for each row when (new.uploaded_at is not null) execute function imprelio_private.sync_document_registry();
+create trigger document_registry_from_quote after insert or update on public.estimate_quotes
+  for each row execute function imprelio_private.sync_document_registry();
+create trigger document_registry_from_operation after insert or update on public.operation_records
+  for each row when (new.kind in ('invoice', 'order', 'ddt', 'estimate')) execute function imprelio_private.sync_document_registry();
+
+-- Register existing records without opening or reprocessing any Storage object.
+insert into public.document_registry (organization_id, source, source_id, kind, site_id, file_name, mime_type,
+    size_bytes, uploaded_by, uploaded_at, record_date, created_at, updated_at, archived,
+    operational_status, base_title, structured, status)
+select r.* from imprelio_private.document_source_rows r
+on conflict (organization_id, source, source_id) do nothing;
+
+create function public.imprelio_document_can_edit(org uuid, document_id uuid)
+returns boolean language sql stable security invoker set search_path = '' as $$
+  select imprelio_private.can_use_accounts(org) and exists (
+    select from public.document_registry r where r.organization_id = org and r.id = document_id
+      and imprelio_private.can_read_document_source(org, r.source, r.source_id))
+$$;
+
+create function public.imprelio_document_update(org uuid, document_id uuid, metadata jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.imprelio_document_can_edit(org, document_id) then
+    raise exception 'Documento non accessibile' using errcode = '42501';
+  end if;
+  if jsonb_typeof(metadata) is distinct from 'object' or octet_length(metadata::text) > 16000
+    or (metadata - array['title','description','author','notes','tags','search_excluded','archived']) <> '{}'::jsonb
+    or exists (select from jsonb_each(metadata) item where
+      (item.key in ('title','description','author','notes') and jsonb_typeof(item.value) <> 'string') or
+      (item.key in ('search_excluded','archived') and jsonb_typeof(item.value) <> 'boolean'))
+    or (metadata ? 'tags' and jsonb_typeof(metadata->'tags') <> 'array') then
+    raise exception 'Metadati non validi' using errcode = '22023';
+  end if;
+  if metadata ? 'tags' and exists (
+    select from jsonb_array_elements(metadata->'tags') as tag
+    where jsonb_typeof(tag) <> 'string' or length(btrim(tag #>> '{}')) not between 1 and 60) then
+    raise exception 'Tag non validi' using errcode = '22023';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  if not public.imprelio_document_can_edit(org, document_id) then
+    raise exception 'Documento non accessibile' using errcode = '42501';
+  end if;
+  update public.document_registry r set
+    title = case when metadata ? 'title' then nullif(btrim(metadata->>'title'), '') else r.title end,
+    description = coalesce(btrim(metadata->>'description'), r.description),
+    author = coalesce(btrim(metadata->>'author'), r.author),
+    notes = coalesce(btrim(metadata->>'notes'), r.notes),
+    tags = case when metadata ? 'tags' then array(
+      select distinct btrim(value) from jsonb_array_elements_text(metadata->'tags') order by 1) else r.tags end,
+    search_excluded = coalesce((metadata->>'search_excluded')::boolean, r.search_excluded),
+    archived = case when r.source <> 'operation' then coalesce((metadata->>'archived')::boolean, r.archived) else r.archived end,
+    updated_at = clock_timestamp()
+  where r.organization_id = org and r.id = document_id;
+end;
+$$;
+
+create function public.imprelio_document_link(org uuid, document_id uuid, target_type text, target_id uuid, remove boolean default false)
+returns void language plpgsql security definer set search_path = '' as $$
+begin
+  if not public.imprelio_document_can_edit(org, document_id) then
+    raise exception 'Documento non accessibile' using errcode = '42501';
+  end if;
+  perform imprelio_private.lock_live_records(org);
+  perform from public.document_registry r where (r.organization_id, r.id) = (org, document_id) for update;
+  if not public.imprelio_document_can_edit(org, document_id) then
+    raise exception 'Documento non accessibile' using errcode = '42501';
+  end if;
+  if not remove and not imprelio_private.can_read_document_link(org, target_type, target_id) then
+    raise exception 'Collegamento non disponibile' using errcode = '42501';
+  end if;
+  if not remove and not exists (select from public.document_links l
+    where (l.organization_id, l.document_id, l.target_type, l.target_id) = (org, $2, $3, $4))
+    and 100 <= (select count(*) from public.document_links l where l.organization_id = org and l.document_id = $2) then
+    raise exception 'Numero massimo di collegamenti raggiunto' using errcode = '22023';
+  end if;
+  if remove then
+    delete from public.document_links d where (d.organization_id, d.document_id, d.target_type, d.target_id) = (org, $2, $3, $4);
+  else
+    insert into public.document_links values (org, document_id, target_type, target_id) on conflict do nothing;
+  end if;
+end;
+$$;
+
+revoke all on function public.imprelio_document_can_edit(uuid,uuid),
+  public.imprelio_document_update(uuid,uuid,jsonb), public.imprelio_document_link(uuid,uuid,text,uuid,boolean)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_document_can_edit(uuid,uuid),
+  public.imprelio_document_update(uuid,uuid,jsonb), public.imprelio_document_link(uuid,uuid,text,uuid,boolean)
+  to authenticated;
+
+create function imprelio_private.delete_document_registry()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  if tg_argv[0] = 'estimate-quote' and (exists (
+    select from imprelio_private.trashed_records t
+    where (t.organization_id,t.entity,t.id) = (old.organization_id,'quote',old.id)
+  ) or exists (select from public.estimate_quotes q where (q.organization_id,q.id) = (old.organization_id,old.id)))
+  then return old; end if;
+  delete from public.document_registry r where (r.organization_id,r.source,r.source_id) =
+    (old.organization_id,tg_argv[0],old.id);
+  return old;
+end;
+$$;
+revoke all on function imprelio_private.delete_document_registry() from public, anon, authenticated, service_role;
+create trigger delete_document_registry_intake after delete on public.document_imports
+  for each row execute function imprelio_private.delete_document_registry('intake');
+create trigger delete_document_registry_estimate after delete on public.estimate_pdf_files
+  for each row execute function imprelio_private.delete_document_registry('estimate-pdf');
+create constraint trigger delete_document_registry_quote after delete on public.estimate_quotes
+  deferrable initially deferred for each row execute function imprelio_private.delete_document_registry('estimate-quote');
+create trigger delete_document_registry_operation after delete on public.operation_records
+  for each row when (old.kind in ('invoice','order','ddt','estimate')) execute function imprelio_private.delete_document_registry('operation');
+$imprelio_m202611180087$;
+  end if;
+
+  if partenza < '202611180088' then
+    raise notice 'Applico %', '202611180088_ricerca_documenti.sql';
+    execute $imprelio_m202611180088$
+create extension if not exists pg_trgm with schema extensions;
+
+create function imprelio_private.document_metadata_text(display_title text, file_name text, description text, author text,
+  notes text, tags text[], structured jsonb, extracted jsonb)
+returns text language sql immutable parallel safe set search_path = '' as $$
+  select lower(coalesce(display_title, '') || ' ' || coalesce(file_name, '') || ' ' || description || ' ' ||
+    author || ' ' || notes || ' ' || array_to_string(tags, ' ') || ' ' ||
+    structured::text || ' ' || coalesce((extracted->'fields')::text, ''))
+$$;
+revoke all on function imprelio_private.document_metadata_text(text,text,text,text,text,text[],jsonb,jsonb)
+  from public, anon, authenticated;
+grant execute on function imprelio_private.document_metadata_text(text,text,text,text,text,text[],jsonb,jsonb) to authenticated;
+
+-- Supabase usually installs extensions in extensions, while existing installations may use another schema.
+do $$
+declare
+  trgm_schema text;
+begin
+  select n.nspname into strict trgm_schema from pg_catalog.pg_extension e join pg_catalog.pg_namespace n on n.oid = e.extnamespace
+    where e.extname = 'pg_trgm';
+  execute format('create index document_registry_metadata_trgm on public.document_registry using gin
+    (imprelio_private.document_metadata_text(coalesce(title,base_title),file_name,description,author,notes,tags,structured,extracted) %I.gin_trgm_ops)
+    where not search_excluded', trgm_schema);
+  execute format('create index document_content_native_trgm on public.document_content using gin (lower(native_text) %I.gin_trgm_ops)
+    where native_text <> %L', trgm_schema, '');
+  execute format('create index document_content_ocr_trgm on public.document_content using gin (lower(ocr_text) %I.gin_trgm_ops)
+    where ocr_text <> %L', trgm_schema, '');
+  execute format('create index document_related_clients_trgm on public.clients using gin (lower(name) %I.gin_trgm_ops)', trgm_schema);
+  execute format('create index document_related_sites_trgm on public.sites using gin (lower(name || %L || city || %L || address) %I.gin_trgm_ops)',
+    ' ', ' ', trgm_schema);
+  execute format('create index document_related_interventions_trgm on public.interventions using gin (lower(zone || %L || notes) %I.gin_trgm_ops)',
+    ' ', trgm_schema);
+end;
+$$;
+
+create index document_registry_exact_title on public.document_registry
+  (organization_id, lower(coalesce(title,base_title)), created_at desc, id) where not search_excluded;
+
+create function imprelio_private.document_snippet(body text, term text)
+returns text language sql immutable parallel safe set search_path = '' as $$
+  select case when position > 80 then '…' else '' end
+    || substring(body from greatest(1, position - 79) for 280)
+    || case when length(body) > greatest(1, position - 79) + 279 then '…' else '' end
+  from (select strpos(lower(body), lower(term)) as position) hit
+$$;
+revoke all on function imprelio_private.document_snippet(text,text) from public, anon, authenticated;
+grant execute on function imprelio_private.document_snippet(text,text) to authenticated;
+
+-- Use explicit, set-based access checks inside the search so that PostgreSQL can
+-- use trigram indexes before evaluating document visibility. Table RLS stays in
+-- effect for direct reads. Every source and link is confined to the same tenant.
+create function imprelio_private.document_search_live(r public.document_registry)
+returns boolean language sql stable as $$
+  select not exists (select from imprelio_private.trashed_records t
+      where t.organization_id = r.organization_id and t.entity = 'site' and t.id = r.site_id)
+    and (case r.source
+      when 'intake' then exists (select from public.document_imports f
+        where f.organization_id = r.organization_id and f.id = r.source_id and f.uploaded_at is not null)
+      when 'estimate-pdf' then exists (select from public.estimate_pdf_files f
+        where f.organization_id = r.organization_id and f.id = r.source_id and f.uploaded_at is not null)
+      when 'estimate-quote' then exists (select from public.estimate_quotes q
+        where q.organization_id = r.organization_id and q.id = r.source_id)
+      when 'operation' then exists (select from public.operation_records o
+        where o.organization_id = r.organization_id and o.id = r.source_id and o.kind in ('invoice','order','ddt','estimate'))
+      else false end)
+    and not exists (select from imprelio_private.trashed_records t
+      where t.organization_id = r.organization_id and t.id = r.source_id and t.entity = case r.source
+        when 'intake' then 'document_import' when 'estimate-pdf' then 'estimate_pdf'
+        when 'estimate-quote' then 'quote' when 'operation' then 'operation' end)
+$$;
+revoke all on function imprelio_private.document_search_live(public.document_registry) from public, anon, authenticated, service_role;
+
+create function public.imprelio_search_documents(org uuid, term text default '', filters jsonb default '{}', page integer default 1)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+declare
+  member_role text := imprelio_private.organization_role(org);
+  accounts_allowed boolean := imprelio_private.can_use_accounts(org);
+  can_plan_all boolean := member_role in ('admin','coordinator','site_manager');
+  can_see_all_sites boolean := can_plan_all or member_role in ('accounting','personnel','warehouse');
+  assigned_sites uuid[] := '{}';
+  can_plan_assigned boolean := member_role = 'foreman';
+  all_assigned boolean := false;
+  needle text := lower(btrim(coalesce(term, '')));
+  pattern text;
+  page_num integer := coalesce(page, 1);
+  candidate_limit integer;
+  filter_kind text := nullif(filters->>'kind', '');
+  filter_site uuid := nullif(filters->>'site_id', '')::uuid;
+  filter_client uuid := nullif(filters->>'client_id', '')::uuid;
+  filter_status text := nullif(filters->>'status', '');
+  filter_match text := nullif(filters->>'match_source', '');
+  filter_start date := nullif(filters->>'start_date', '')::date;
+  filter_end date := nullif(filters->>'end_date', '')::date;
+begin
+  if member_role is null then
+    raise exception 'Azienda non accessibile' using errcode = '42501';
+  end if;
+  if length(needle) > 250 or page_num not between 1 and 1000 or jsonb_typeof(filters) is distinct from 'object'
+    or (filter_start is not null and filter_end is not null and filter_start > filter_end)
+    or coalesce(filter_match, '') not in ('','metadata','native','ocr','linked') then
+    raise exception 'Ricerca non valida' using errcode = '22023';
+  end if;
+
+  candidate_limit := 12 * page_num + 1;
+  if can_plan_assigned then
+    select m.all_sites, m.site_ids into all_assigned, assigned_sites
+    from public.organization_members m where m.organization_id = org and m.user_id = auth.uid() and m.active;
+  end if;
+
+  -- Skip content, related records and ranking for the default listing. The list
+  -- can scan the organization/date index directly and asks for one extra result.
+  if needle = '' then
+    return (
+      with listing as materialized (
+        select r.id, r.source, r.source_id, r.kind, coalesce(r.title, r.base_title) as title,
+          ''::text as snippet, 'metadata'::text as match_source, null::integer as page_number,
+          r.created_at, r.status, r.site_id, r.archived
+        from public.document_registry r
+        where r.organization_id = org and accounts_allowed and imprelio_private.document_search_live(r)
+          and (filter_kind is null or r.kind = filter_kind)
+          and (filter_status is null or r.status = filter_status)
+          and (filter_site is null or r.site_id = filter_site)
+          and (filter_start is null or coalesce(r.record_date, (r.created_at at time zone 'UTC')::date) >= filter_start)
+          and (filter_end is null or coalesce(r.record_date, (r.created_at at time zone 'UTC')::date) <= filter_end)
+          and (filter_client is null or exists (select from public.sites s
+            where s.organization_id = org and s.id = r.site_id and s.client_id = filter_client
+              and not exists (select from imprelio_private.trashed_records t where t.organization_id = org
+                and t.entity = 'client' and t.id = filter_client))
+            or exists (select from public.document_links l where l.organization_id = org and l.document_id = r.id
+              and l.target_type = 'client' and l.target_id = filter_client
+              and exists (select from public.clients c where c.organization_id = org and c.id = filter_client)
+              and not exists (select from imprelio_private.trashed_records t where t.organization_id = org
+                and t.entity = 'client' and t.id = filter_client)))
+        order by r.created_at desc, r.id limit 13 offset (page_num - 1) * 12
+      )
+      select jsonb_build_object('page', page_num, 'has_more', (select count(*) > 12 from listing), 'results',
+        coalesce((select jsonb_agg(to_jsonb(row) order by row.created_at desc, row.id)
+          from (select * from listing order by created_at desc, id limit 12) row), '[]'::jsonb))
+    );
+  end if;
+
+  pattern := '%' || replace(replace(replace(needle, chr(92), chr(92) || chr(92)), '%', chr(92) || '%'), '_', chr(92) || '_') || '%';
+  return (
+    with documents as not materialized (
+      select r.* from public.document_registry r
+      where accounts_allowed and r.organization_id = org and not r.search_excluded and imprelio_private.document_search_live(r)
+        and (filter_kind is null or r.kind = filter_kind)
+        and (filter_status is null or r.status = filter_status)
+        and (filter_site is null or r.site_id = filter_site)
+        and (filter_start is null or coalesce(r.record_date, (r.created_at at time zone 'UTC')::date) >= filter_start)
+        and (filter_end is null or coalesce(r.record_date, (r.created_at at time zone 'UTC')::date) <= filter_end)
+        and (filter_client is null or exists (select from public.sites s
+          where s.organization_id = org and s.id = r.site_id and s.client_id = filter_client
+              and not exists (select from imprelio_private.trashed_records t where t.organization_id = org
+                and t.entity = 'client' and t.id = filter_client))
+          or exists (select from public.document_links l where l.organization_id = org and l.document_id = r.id
+            and l.target_type = 'client' and l.target_id = filter_client
+              and exists (select from public.clients c where c.organization_id = org and c.id = filter_client)
+              and not exists (select from imprelio_private.trashed_records t where t.organization_id = org
+                and t.entity = 'client' and t.id = filter_client)))
+    ), exact_metadata as materialized (
+      select r.id from documents r
+      where (filter_match is null or filter_match = 'metadata')
+        and lower(coalesce(r.title,r.base_title)) = needle
+      order by r.created_at desc, r.id limit candidate_limit
+    ), missing_metadata as materialized (
+      select candidate_limit - count(*) as amount from exact_metadata
+    ), recent_metadata as materialized (
+      select r.* from documents r
+      where (filter_match is null or filter_match = 'metadata') and (select amount > 0 from missing_metadata)
+        and lower(coalesce(r.title,r.base_title)) <> needle
+      order by r.created_at desc, r.id limit least(512, greatest(64, candidate_limit * 3))
+    ), metadata_probe as materialized (
+      select r.id from recent_metadata r
+      where imprelio_private.document_metadata_text(coalesce(r.title,r.base_title),r.file_name,
+          r.description,r.author,r.notes,r.tags,r.structured,r.extracted) like pattern
+      order by r.created_at desc, r.id limit (select amount from missing_metadata)
+    ), metadata_ids as materialized (
+      select id, 0 as priority from exact_metadata
+      union all
+      select id, 1 from metadata_probe
+      where (select count(*) from metadata_probe) >= (select amount from missing_metadata)
+      union all
+      (select r.id, 1 from documents r
+      where (filter_match is null or filter_match = 'metadata')
+        and (select count(*) from metadata_probe) < (select amount from missing_metadata)
+        and lower(coalesce(r.title,r.base_title)) <> needle
+        and imprelio_private.document_metadata_text(coalesce(r.title,r.base_title),r.file_name,
+          r.description,r.author,r.notes,r.tags,r.structured,r.extracted) like pattern
+      order by r.created_at desc, r.id limit (select amount from missing_metadata))
+    ), metadata_matches as materialized (
+      select r.id, r.source, r.source_id, r.kind, coalesce(r.title, r.base_title) as title,
+        null::text as body, 'metadata'::text as match_source, null::integer as page_number,
+        r.created_at, r.status, r.site_id, r.archived, m.priority
+      from metadata_ids m join public.document_registry r on r.organization_id = org and r.id = m.id
+    ), missing_content as materialized (
+      select candidate_limit - count(*) as amount from metadata_matches
+    ), recent as materialized (
+      -- A probe bounded by document count makes very broad text queries cheap.
+      -- Using the same ordering as the final page makes a full probe exact.
+      select r.id, r.source, r.source_id, r.kind, coalesce(r.title,r.base_title) as title,
+        r.created_at, r.status, r.site_id, r.archived
+      from documents r
+      where (select amount > 0 from missing_content) and coalesce(filter_match,'native') in ('native','ocr')
+        and not exists (select from metadata_matches m where m.id = r.id)
+      order by r.created_at desc, r.id limit least(512, greatest(64, candidate_limit * 3))
+    ), native_recent as materialized (
+      select r.id, r.source, r.source_id, r.kind, r.title, null::text as body, 'native'::text as match_source,
+        c.page_number, r.created_at, r.status, r.site_id, r.archived, 2 as priority
+      from recent r cross join lateral (
+        select c.page_number from public.document_content c
+        where c.organization_id = org and c.document_id = r.id and c.native_text <> '' and lower(c.native_text) like pattern
+        order by c.page_number limit 1
+      ) c
+      where filter_match is null or filter_match = 'native'
+      order by r.created_at desc, r.id limit (select amount from missing_content)
+    ), native_matches as materialized (
+      select * from native_recent where (select count(*) from native_recent) >= (select amount from missing_content)
+      union all
+      (select m.* from (
+        select distinct on (r.id) r.id, r.source, r.source_id, r.kind, coalesce(r.title, r.base_title),
+          null::text, 'native'::text, c.page_number, r.created_at, r.status, r.site_id, r.archived, 2
+        from public.document_content c join documents r on r.id = c.document_id
+        where (select count(*) from native_recent) < (select amount from missing_content)
+          and c.organization_id = org and (filter_match is null or filter_match = 'native')
+          and c.native_text <> '' and lower(c.native_text) like pattern
+          and not exists (select from metadata_matches m where m.id = r.id)
+        order by r.id, c.page_number
+      ) m order by m.created_at desc, m.id limit (select amount from missing_content))
+    ), missing_ocr as materialized (
+      select (select amount from missing_content) - count(*) as amount from native_matches
+    ), ocr_recent as materialized (
+      select r.id, r.source, r.source_id, r.kind, r.title, null::text as body, 'ocr'::text as match_source,
+        c.page_number, r.created_at, r.status, r.site_id, r.archived, 3 as priority
+      from recent r cross join lateral (
+        select c.page_number from public.document_content c
+        where c.organization_id = org and c.document_id = r.id and c.ocr_text <> '' and lower(c.ocr_text) like pattern
+        order by c.page_number limit 1
+      ) c
+      where (filter_match is null or filter_match = 'ocr')
+        and not exists (select from native_matches m where m.id = r.id)
+      order by r.created_at desc, r.id limit (select amount from missing_ocr)
+    ), ocr_matches as materialized (
+      select * from ocr_recent where (select count(*) from ocr_recent) >= (select amount from missing_ocr)
+      union all
+      (select m.* from (
+        select distinct on (r.id) r.id, r.source, r.source_id, r.kind, coalesce(r.title, r.base_title),
+          null::text, 'ocr'::text, c.page_number, r.created_at, r.status, r.site_id, r.archived, 3
+        from public.document_content c join documents r on r.id = c.document_id
+        where (select count(*) from ocr_recent) < (select amount from missing_ocr)
+          and c.organization_id = org and (filter_match is null or filter_match = 'ocr')
+          and c.ocr_text <> '' and lower(c.ocr_text) like pattern
+          and not exists (select from metadata_matches m where m.id = r.id)
+          and not exists (select from native_matches m where m.id = r.id)
+        order by r.id, c.page_number
+      ) m order by m.created_at desc, m.id limit (select amount from missing_ocr))
+    ), missing_related as materialized (
+      select (select amount from missing_ocr) > count(*) as keep_searching from ocr_matches
+    ), related as materialized (
+      select 'client'::text as kind, c.id, c.name as title, c.name as detail, null::uuid as site_id, c.id as client_id
+      from public.clients c where accounts_allowed and c.organization_id = org and lower(c.name) like pattern
+        and not exists (select from imprelio_private.trashed_records t
+          where (t.organization_id,t.entity,t.id) = (org,'client',c.id))
+        and (select keep_searching from missing_related) and (filter_match is null or filter_match = 'linked')
+      union all
+      select 'site', s.id, s.name, s.name || ' ' || s.city || ' ' || s.address, s.id, s.client_id
+      from public.sites s where s.organization_id = org
+        and (can_see_all_sites or (can_plan_assigned and (all_assigned or s.id = any(assigned_sites))))
+        and not exists (select from imprelio_private.trashed_records t
+          where (t.organization_id,t.entity,t.id) = (org,'site',s.id))
+        and (lower(s.name || ' ' || s.city || ' ' || s.address) like pattern or exists (
+          select from public.clients c where accounts_allowed and c.organization_id = org and c.id = s.client_id
+            and lower(c.name) like pattern and not exists (select from imprelio_private.trashed_records t
+              where (t.organization_id,t.entity,t.id) = (org,'client',c.id))))
+        and (select keep_searching from missing_related) and (filter_match is null or filter_match = 'linked')
+      union all
+      select 'intervention', i.id, coalesce(nullif(i.zone, ''), 'Intervento'), i.zone || ' ' || i.notes, i.site_id, null::uuid
+      from public.interventions i where i.organization_id = org and lower(i.zone || ' ' || i.notes) like pattern
+        and (can_plan_all or (can_plan_assigned and (all_assigned or i.site_id = any(assigned_sites))))
+        and not exists (select from imprelio_private.trashed_records t where t.organization_id = org
+          and ((t.entity = 'intervention' and t.id = i.id) or (t.entity = 'site' and t.id = i.site_id)))
+        and (select keep_searching from missing_related) and (filter_match is null or filter_match = 'linked')
+      union all
+      select 'operation', r.source_id, r.base_title,
+        imprelio_private.document_metadata_text(coalesce(r.title,r.base_title),r.file_name,r.description,r.author,r.notes,r.tags,r.structured,r.extracted),
+        r.site_id, null::uuid
+      from public.document_registry r
+      where accounts_allowed and r.organization_id = org and r.source = 'operation' and not r.search_excluded
+        and imprelio_private.document_search_live(r)
+        and (select keep_searching from missing_related) and (filter_match is null or filter_match = 'linked')
+        and imprelio_private.document_metadata_text(coalesce(r.title,r.base_title),r.file_name,r.description,r.author,r.notes,r.tags,r.structured,r.extracted) like pattern
+    ), linked_ids as not materialized (
+      select l.document_id, a.title, a.detail from related a join public.document_links l
+        on l.organization_id = org and l.target_id = a.id and l.target_type = a.kind
+      union all
+      select r.id, a.title, a.detail from related a join documents r on r.site_id = a.id and a.kind = 'site'
+    ), linked_matches as not materialized (
+      select r.id, r.source, r.source_id, r.kind, coalesce(r.title,r.base_title),
+        l.detail, 'linked'::text, null::integer,
+        r.created_at, r.status, r.site_id, r.archived, 4
+      from linked_ids l join documents r on r.id = l.document_id
+    ), all_matches as (
+      select * from metadata_matches union all select * from native_matches union all select * from ocr_matches
+      union all select * from linked_matches
+    ), best as (
+      select distinct on (id) * from all_matches order by id, priority, page_number, body
+    ), report as materialized (
+      select * from (
+        select * from best
+        union all
+        select null::uuid, a.kind, a.id, a.kind, a.title, a.detail,
+          'linked'::text, null::integer, null::timestamptz, null::text, a.site_id, false, 5
+        from related a where a.kind <> 'operation' and (filter_kind is null or a.kind = filter_kind)
+          and (filter_site is null or a.site_id = filter_site) and (filter_client is null or a.client_id = filter_client)
+          and filter_status is null and filter_start is null and filter_end is null
+      ) r order by priority, created_at desc nulls last, id, source, source_id
+      limit 13 offset (page_num - 1) * 12
+    )
+    select jsonb_build_object('page', page_num, 'has_more', (select count(*) > 12 from report), 'results',
+      coalesce((select jsonb_agg(
+          (to_jsonb(r) - 'priority' - 'body') || jsonb_build_object('snippet', imprelio_private.document_snippet(
+            coalesce(case r.match_source
+              when 'metadata' then imprelio_private.document_metadata_text(coalesce(d.title,d.base_title),d.file_name,
+                d.description,d.author,d.notes,d.tags,d.structured,d.extracted)
+              when 'native' then c.native_text
+              when 'ocr' then c.ocr_text
+              else r.body end, ''), needle))
+          order by r.priority, r.created_at desc nulls last, r.id, r.source, r.source_id)
+        from (select * from report order by priority, created_at desc nulls last, id, source, source_id limit 12) r
+        left join public.document_registry d on d.organization_id = org and d.id = r.id and r.match_source = 'metadata'
+        left join public.document_content c on c.organization_id = org and c.document_id = r.id and c.page_number = r.page_number),
+        '[]'::jsonb))
+  );
+end;
+$$;
+revoke all on function public.imprelio_search_documents(uuid,text,jsonb,integer) from public, anon, authenticated;
+grant execute on function public.imprelio_search_documents(uuid,text,jsonb,integer) to authenticated;
+$imprelio_m202611180088$;
+  end if;
+
+  if partenza < '202611180089' then
+    raise notice 'Applico %', '202611180089_indicizzazione_documenti.sql';
+    execute $imprelio_m202611180089$
+create table public.document_processing_queue (
+  id uuid primary key default gen_random_uuid(),
+  organization_id uuid not null,
+  document_id uuid not null,
+  state text not null default 'pending' check (state in ('pending','processing','ready','review','error')),
+  attempts integer not null default 0 check (attempts between 0 and 5),
+  next_page integer not null default 1 check (next_page between 1 and 1001),
+  lease_token uuid,
+  lease_until timestamptz,
+  available_at timestamptz not null default now(),
+  checksum text check (checksum ~ '^[0-9a-f]{64}$'),
+  extractor_version text check (length(extractor_version) between 1 and 80),
+  error_code text,
+  updated_at timestamptz not null default now(),
+  unique (organization_id, document_id),
+  foreign key (organization_id, document_id) references public.document_registry (organization_id, id) on delete cascade,
+  check ((state = 'processing') = (lease_token is not null and lease_until is not null))
+);
+create index document_processing_next on public.document_processing_queue (available_at, id) where state = 'pending';
+create index document_processing_active on public.document_processing_queue (lease_until) where state = 'processing';
+alter table public.document_processing_queue enable row level security;
+revoke all on public.document_processing_queue from public, anon, authenticated, service_role;
+
+create table imprelio_private.document_index_settings (
+  organization_id uuid primary key references public.organizations on delete cascade,
+  paused boolean not null
+);
+alter table imprelio_private.document_index_settings enable row level security;
+revoke all on imprelio_private.document_index_settings from public, anon, authenticated, service_role;
+
+create function imprelio_private.enqueue_document_index()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  insert into public.document_processing_queue (organization_id, document_id)
+  values (new.organization_id, new.id) on conflict (organization_id, document_id) do nothing;
+  return new;
+end;
+$$;
+revoke all on function imprelio_private.enqueue_document_index() from public, anon, authenticated, service_role;
+create trigger document_registry_queue after insert on public.document_registry
+  for each row when (new.uploaded_at is not null and not new.search_excluded) execute function imprelio_private.enqueue_document_index();
+create trigger document_registry_reinclude after update of search_excluded on public.document_registry
+  for each row when (old.search_excluded and not new.search_excluded and new.uploaded_at is not null)
+  execute function imprelio_private.enqueue_document_index();
+
+insert into public.document_processing_queue (organization_id, document_id)
+select r.organization_id, r.id from public.document_registry r where r.uploaded_at is not null and not r.search_excluded
+on conflict (organization_id, document_id) do nothing;
+
+-- The worker has no user identity. Its internal guard uses exact source
+-- identities and the trash markers before it releases any key or saves data.
+create function imprelio_private.document_indexable(r public.document_registry)
+returns boolean language sql stable set search_path = '' as $$
+  select r.uploaded_at is not null and not r.search_excluded
+    and (case r.source
+      when 'intake' then exists (select from public.document_imports f
+        where (f.organization_id, f.id) = (r.organization_id, r.source_id) and f.uploaded_at is not null)
+      when 'estimate-pdf' then exists (select from public.estimate_pdf_files f
+        where (f.organization_id, f.id) = (r.organization_id, r.source_id) and f.uploaded_at is not null)
+      else false end)
+    and not exists (select from imprelio_private.trashed_records t where t.organization_id = r.organization_id
+      and ((t.entity = 'site' and t.id = r.site_id)
+        or (t.entity = case r.source when 'intake' then 'document_import' else 'estimate_pdf' end and t.id = r.source_id)))
+$$;
+revoke all on function imprelio_private.document_indexable(public.document_registry) from public, anon, authenticated, service_role;
+
+create function public.imprelio_document_claim()
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  job public.document_processing_queue%rowtype;
+  doc public.document_registry%rowtype;
+  instant timestamptz := clock_timestamp();
+begin
+  -- Exactly one lease at a time, including separate cron invocations and tenants.
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('imprelio:document-index-worker', 0));
+  if exists (select from public.document_processing_queue q where q.state = 'processing' and q.lease_until > instant) then
+    return null;
+  end if;
+  with expired as (
+    update public.document_processing_queue q set
+      state = case when q.attempts >= 4 then 'error' else 'pending' end,
+      attempts = least(q.attempts + 1, 5), lease_token = null, lease_until = null, error_code = 'temporary_failure',
+      available_at = instant + interval '30 seconds', updated_at = instant
+    where q.state = 'processing' and q.lease_until <= instant
+    returning q.organization_id, q.document_id, q.state
+  )
+  update public.document_registry r set status = x.state, processing_error = 'temporary_failure', updated_at = instant
+    from expired x where (r.organization_id, r.id) = (x.organization_id, x.document_id);
+
+  select q.* into job
+  from public.document_processing_queue q join public.document_registry r
+    on (r.organization_id, r.id) = (q.organization_id, q.document_id)
+  where q.state = 'pending' and q.available_at <= instant and imprelio_private.document_indexable(r)
+    and not exists (select from imprelio_private.document_index_settings s where s.organization_id = q.organization_id and s.paused)
+  order by q.available_at, q.id limit 1 for update of q skip locked;
+  if not found then return null; end if;
+  update public.document_processing_queue q set state = 'processing', lease_token = gen_random_uuid(),
+    lease_until = instant + interval '120 seconds', updated_at = instant
+    where q.id = job.id returning * into job;
+  update public.document_registry r set status = 'processing', updated_at = instant
+    where (r.organization_id, r.id) = (job.organization_id, job.document_id) returning * into doc;
+  return jsonb_build_object('id', job.id, 'organization_id', job.organization_id,
+    'document_id', job.document_id, 'lease_token', job.lease_token, 'attempts', job.attempts, 'next_page', job.next_page,
+    'bucket', case doc.source when 'intake' then 'document-originals' else 'estimate-source-pdfs' end,
+    'object_key', doc.organization_id::text || '/' || doc.source_id::text ||
+      case doc.source when 'intake' then imprelio_private.document_file_suffix(doc.mime_type) else '.pdf' end,
+    'file_name', doc.file_name, 'mime_type', doc.mime_type, 'size_bytes', doc.size_bytes);
+end;
+$$;
+
+create function imprelio_private.lock_document_job(job_id uuid, token uuid)
+returns public.document_processing_queue language plpgsql security definer set search_path = '' as $$
+declare
+  job public.document_processing_queue%rowtype;
+begin
+  select q.* into job from public.document_processing_queue q join public.document_registry r
+    on (r.organization_id, r.id) = (q.organization_id, q.document_id)
+  where q.id = job_id and q.state = 'processing' and q.lease_token = token and q.lease_until > clock_timestamp()
+    and imprelio_private.document_indexable(r)
+  for update of q, r;
+  if not found then raise exception 'Elaborazione non disponibile' using errcode = '42501'; end if;
+  return job;
+end;
+$$;
+revoke all on function imprelio_private.lock_document_job(uuid,uuid) from public, anon, authenticated, service_role;
+
+create function public.imprelio_document_duplicate(job_id uuid, token uuid, sha256 text, version text)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  job public.document_processing_queue%rowtype := imprelio_private.lock_document_job(job_id, token);
+  prior public.document_registry%rowtype;
+begin
+  if sha256 is null or sha256 !~ '^[0-9a-f]{64}$' or coalesce(length(version), 0) not between 1 and 80 then
+    raise exception 'Versione estrattore non valida' using errcode = '22023';
+  end if;
+  if job.checksum is distinct from sha256 or job.extractor_version is distinct from version then
+    delete from public.document_content c where (c.organization_id, c.document_id) = (job.organization_id, job.document_id);
+    update public.document_processing_queue q set checksum = sha256, extractor_version = version, next_page = 1,
+      lease_until = clock_timestamp() + interval '120 seconds' where q.id = job.id returning * into job;
+    update public.document_registry r set extracted = '{}', page_count = null, checksum = null, extractor_version = null
+      where (r.organization_id, r.id) = (job.organization_id, job.document_id);
+  end if;
+
+  select r.* into prior from public.document_registry r
+    where r.organization_id = job.organization_id and r.id <> job.document_id and r.status = 'ready'
+      and r.checksum = sha256 and r.extractor_version = version and not r.search_excluded
+      and imprelio_private.document_indexable(r)
+    order by r.id limit 1;
+  if prior.id is null then
+    return jsonb_build_object('duplicate', false, 'next_page', job.next_page);
+  end if;
+
+  insert into public.document_content (organization_id, document_id, page_number, native_text, ocr_text, truncated)
+    select c.organization_id, job.document_id, c.page_number, c.native_text, c.ocr_text, c.truncated
+    from public.document_content c where (c.organization_id, c.document_id) = (prior.organization_id, prior.id)
+  on conflict (organization_id, document_id, page_number) do update
+    set native_text = excluded.native_text, ocr_text = excluded.ocr_text, truncated = excluded.truncated;
+  update public.document_registry r set status = 'ready', checksum = sha256, extractor_version = version,
+    page_count = prior.page_count, extracted = prior.extracted, processing_error = null, updated_at = clock_timestamp()
+    where (r.organization_id, r.id) = (job.organization_id, job.document_id);
+  update public.document_processing_queue q set state = 'ready', error_code = null, updated_at = clock_timestamp(),
+    lease_token = null, lease_until = null, next_page = least(coalesce(prior.page_count, 0) + 1, 1001)
+    where q.id = job.id;
+  return jsonb_build_object('duplicate', true, 'next_page', least(coalesce(prior.page_count, 0) + 1, 1001));
+end;
+$$;
+
+create function public.imprelio_document_checkpoint(job_id uuid, token uuid, page_number integer, native_text text, ocr_text text,
+  truncated boolean default false)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  job public.document_processing_queue%rowtype := imprelio_private.lock_document_job(job_id, token);
+begin
+  if job.checksum is null or page_number is null or page_number < 1 or page_number > least(job.next_page, 1000)
+    or length(coalesce(native_text, '')) > 24000 or length(coalesce(ocr_text, '')) > 24000 then
+    raise exception 'Pagina non valida' using errcode = '22023';
+  end if;
+  insert into public.document_content as c (organization_id, document_id, page_number, native_text, ocr_text, truncated)
+    values (job.organization_id, job.document_id, page_number, coalesce(native_text, ''), coalesce(ocr_text, ''), coalesce(truncated, false))
+    on conflict on constraint document_content_pkey do update set
+      native_text = excluded.native_text, ocr_text = excluded.ocr_text, truncated = excluded.truncated;
+  update public.document_processing_queue q set next_page = greatest(q.next_page, page_number + 1),
+    lease_until = clock_timestamp() + interval '120 seconds', updated_at = clock_timestamp() where q.id = job.id;
+end;
+$$;
+
+create function public.imprelio_document_yield(job_id uuid, token uuid)
+returns void language plpgsql security definer set search_path = '' as $$
+declare job public.document_processing_queue%rowtype := imprelio_private.lock_document_job(job_id, token);
+begin
+  update public.document_processing_queue q set state = 'pending', lease_token = null, lease_until = null,
+    available_at = clock_timestamp(), updated_at = clock_timestamp() where q.id = job.id;
+  update public.document_registry r set status = 'pending', updated_at = clock_timestamp()
+    where (r.organization_id, r.id) = (job.organization_id, job.document_id);
+end;
+$$;
+
+create function public.imprelio_document_finish(job_id uuid, token uuid, sha256 text, version text, page_count integer,
+  extracted jsonb, error_code text default null, retryable boolean default false)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  job public.document_processing_queue%rowtype := imprelio_private.lock_document_job(job_id, token);
+  outcome text;
+  code text := error_code;
+begin
+  if error_code is not null and error_code not in ('unsupported_format','encrypted','invalid_format','extraction_limit',
+      'original_missing','temporary_failure','processing_failed','empty_content','size_mismatch') then
+    code := 'processing_failed';
+  end if;
+  if (sha256 is not null and sha256 !~ '^[0-9a-f]{64}$') or coalesce(length(version), 0) not between 1 and 80
+    or (page_count is not null and (page_count < 1 or page_count < job.next_page - 1))
+    or jsonb_typeof(extracted) is distinct from 'object' or octet_length(extracted::text) > 262144
+    or (code is null and (sha256 is null or sha256 is distinct from job.checksum
+      or version is distinct from job.extractor_version or page_count is distinct from job.next_page - 1)) then
+    raise exception 'Risultato non valido' using errcode = '22023';
+  end if;
+  outcome := case when code is null then 'ready'
+    when coalesce(retryable,false) and job.attempts < 4 then 'pending'
+    when code = 'extraction_limit' or code = 'empty_content' then 'review'
+    else 'error' end;
+  update public.document_processing_queue q set state = outcome, error_code = code,
+    attempts = least(q.attempts + case when code is null then 0 else 1 end, 5), lease_token = null, lease_until = null,
+    available_at = clock_timestamp() + (interval '1 minute' * (2 ^ least(job.attempts, 4))), updated_at = clock_timestamp()
+    where q.id = job.id;
+  update public.document_registry r set status = outcome, checksum = coalesce(sha256, r.checksum), extractor_version = version,
+    page_count = coalesce($5, r.page_count), extracted = case when $6 = '{}'::jsonb then r.extracted else $6 end,
+    processing_error = code, updated_at = clock_timestamp()
+    where (r.organization_id, r.id) = (job.organization_id, job.document_id);
+end;
+$$;
+
+create function public.imprelio_document_index_status(org uuid)
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Ruolo amministratore richiesto' using errcode = '42501';
+  end if;
+  return (
+    select jsonb_build_object('paused', coalesce((select s.paused from imprelio_private.document_index_settings s where s.organization_id = org), false),
+      'pending', count(*) filter (where q.state = 'pending'),
+      'processing', count(*) filter (where q.state = 'processing'),
+      'ready', count(*) filter (where q.state = 'ready'),
+      'review', count(*) filter (where q.state = 'review'),
+      'error', count(*) filter (where q.state = 'error'),
+      'ocr_pages', coalesce(sum(p.ocr_pages), 0),
+      'bytes', coalesce(sum(r.size_bytes), 0) + coalesce(sum(p.text_bytes), 0),
+      'estimated_seconds', count(*) filter (where q.state in ('pending','processing')) * 30,
+      'issues', coalesce((select jsonb_agg(to_jsonb(problem)) from (
+        select d.id, coalesce(d.title,d.base_title) as title, j.state as status, j.error_code
+        from public.document_processing_queue j join public.document_registry d
+          on (d.organization_id,d.id) = (j.organization_id,j.document_id)
+        where j.organization_id = org and j.state in ('error','review') and imprelio_private.document_indexable(d)
+        order by j.updated_at desc, j.id limit 12
+      ) problem), '[]'::jsonb))
+    from public.document_processing_queue q join public.document_registry r
+      on (r.organization_id, r.id) = (q.organization_id, q.document_id)
+    left join lateral (select count(*) filter (where c.ocr_text <> '') as ocr_pages,
+      sum(octet_length(c.native_text) + octet_length(c.ocr_text)) as text_bytes
+      from public.document_content c where (c.organization_id, c.document_id) = (r.organization_id, r.id)) p on true
+    where q.organization_id = org and imprelio_private.document_indexable(r)
+  );
+end;
+$$;
+
+create function public.imprelio_document_index_control(org uuid, action text, document_id uuid default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare touched integer := 0;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Ruolo amministratore richiesto' using errcode = '42501';
+  end if;
+  if action in ('pause', 'resume') then
+    insert into imprelio_private.document_index_settings values (org, action = 'pause')
+      on conflict (organization_id) do update set paused = excluded.paused;
+  elsif action = 'backfill' then
+    insert into public.document_registry (organization_id, source, source_id, kind, site_id, file_name, mime_type,
+      size_bytes, uploaded_by, uploaded_at, record_date, created_at, updated_at, archived,
+      operational_status, base_title, structured, status)
+    select s.* from imprelio_private.document_source_rows s where s.organization_id = org
+      and not exists (select from public.document_registry r
+        where (r.organization_id, r.source, r.source_id) = (s.organization_id, s.source, s.source_id))
+    order by s.created_at, s.source, s.source_id limit 500 on conflict (organization_id, source, source_id) do nothing;
+    get diagnostics touched = row_count;
+  elsif action in ('retry', 'retry_all') and (action <> 'retry' or document_id is not null) then
+    with restarted as (
+      update public.document_processing_queue q set state = 'pending', attempts = 0, available_at = clock_timestamp(),
+        next_page = 1, checksum = null, extractor_version = null, error_code = null, updated_at = clock_timestamp()
+      from public.document_registry r
+      where (r.organization_id, r.id) = (q.organization_id, q.document_id) and q.organization_id = org
+        and ((action = 'retry_all' and q.state in ('error','review')) or (action = 'retry' and q.document_id = $3))
+        and q.state <> 'processing' and imprelio_private.document_indexable(r)
+      returning q.organization_id, q.document_id
+    )
+    update public.document_registry r set status = 'pending', processing_error = null, updated_at = clock_timestamp()
+      from restarted s where (r.organization_id, r.id) = (s.organization_id, s.document_id);
+    get diagnostics touched = row_count;
+  else
+    raise exception 'Comando non valido' using errcode = '22023';
+  end if;
+  return jsonb_build_object('affected', touched);
+end;
+$$;
+
+revoke all on function public.imprelio_document_claim(),
+  public.imprelio_document_duplicate(uuid,uuid,text,text), public.imprelio_document_checkpoint(uuid,uuid,integer,text,text,boolean),
+  public.imprelio_document_yield(uuid,uuid), public.imprelio_document_finish(uuid,uuid,text,text,integer,jsonb,text,boolean)
+  from public, anon, authenticated, service_role;
+grant execute on function public.imprelio_document_claim(),
+  public.imprelio_document_duplicate(uuid,uuid,text,text), public.imprelio_document_checkpoint(uuid,uuid,integer,text,text,boolean),
+  public.imprelio_document_yield(uuid,uuid), public.imprelio_document_finish(uuid,uuid,text,text,integer,jsonb,text,boolean)
+  to service_role;
+revoke all on function public.imprelio_document_index_status(uuid), public.imprelio_document_index_control(uuid,text,uuid)
+  from public, anon, authenticated;
+grant execute on function public.imprelio_document_index_status(uuid), public.imprelio_document_index_control(uuid,text,uuid)
+  to authenticated;
+
+-- Confirm an imported draft and create its link in the same transaction.
+create function public.imprelio_create_document_draft(org uuid, document_id uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  source_doc public.document_registry%rowtype;
+  linked_operation uuid;
+  requested_id uuid;
+  saved jsonb;
+  recognized_kind text;
+begin
+  if not public.imprelio_document_can_edit(org, document_id) then
+    raise exception 'Documento non accessibile' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 65536
+    or payload->>'action' is distinct from 'save'
+    or payload->>'status' is distinct from 'draft'
+    or payload->>'expected_updated_at' is not null
+    or coalesce(payload->>'kind', '') not in ('invoice', 'order', 'ddt')
+    or jsonb_typeof(payload->'id') is distinct from 'string' then
+    raise exception 'Dati della bozza non validi' using errcode = '22023';
+  end if;
+  requested_id := (payload->>'id')::uuid;
+  perform imprelio_private.lock_live_records(org);
+  select * into source_doc from public.document_registry r
+    where r.organization_id = org and r.id = document_id for update;
+  if not found or source_doc.source <> 'intake'
+    or source_doc.search_excluded or source_doc.archived or source_doc.status not in ('ready', 'review')
+    or not imprelio_private.can_read_document_source(org, source_doc.source, source_doc.source_id) then
+    raise exception 'Documento non disponibile per creare una bozza' using errcode = 'P0002';
+  end if;
+  recognized_kind := source_doc.extracted->>'kind';
+  if recognized_kind is distinct from payload->>'kind' then
+    raise exception 'Tipo di bozza non valido' using errcode = '22023';
+  end if;
+  select l.target_id into linked_operation from public.document_links l
+    where l.organization_id = org and l.document_id = source_doc.id and l.target_type = 'operation'
+      and imprelio_private.can_read_document_link(org, l.target_type, l.target_id)
+    order by (l.target_id = requested_id) desc, l.target_id limit 1;
+  if found then
+    if linked_operation = requested_id then
+      select to_jsonb(r) - 'organization_id' into saved from public.operation_records r
+        where r.organization_id = org and r.id = linked_operation and r.kind = recognized_kind;
+      if found then return saved; end if;
+    end if;
+    raise exception 'Esiste già una scheda collegata' using errcode = 'PT409';
+  end if;
+  saved := public.imprelio_operation_write_checked(org, payload);
+  if saved is null then raise exception 'Bozza non salvata' using errcode = 'P0002'; end if;
+  perform public.imprelio_document_link(org, document_id, 'operation', requested_id, false);
+  return saved;
+exception when invalid_text_representation then
+  raise exception 'Dati della bozza non validi' using errcode = '22023';
+end;
+$$;
+revoke all on function public.imprelio_create_document_draft(uuid,uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_create_document_draft(uuid,uuid,jsonb) to authenticated;
+$imprelio_m202611180089$;
+  end if;
+
+  if partenza < '202611180090' then
+    raise notice 'Applico %', '202611180090_formati_originali_documentali.sql';
+    execute $imprelio_m202611180090$
+-- Keep the existing private bucket and reservation protocol for every supported original.
+create or replace function imprelio_private.document_file_suffix(mime text)
+returns text language sql immutable set search_path = '' as $$
+  select case mime
+    when 'application/pdf' then '.pdf'
+    when 'image/jpeg' then '.jpg'
+    when 'image/png' then '.png'
+    when 'image/webp' then '.webp'
+    when 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' then '.docx'
+    when 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' then '.xlsx'
+    when 'text/csv' then '.csv'
+    when 'text/plain' then '.txt'
+    when 'application/xml' then '.xml'
+  end;
+$$;
+
+alter table public.document_imports
+  drop constraint document_imports_mime_type_check,
+  add constraint document_imports_mime_type_check
+    check (imprelio_private.document_file_suffix(mime_type) is not null);
+
+update storage.buckets
+set allowed_mime_types = array[
+  'application/pdf', 'image/jpeg', 'image/png', 'image/webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv', 'text/plain', 'application/xml'
+]
+where id = 'document-originals';
+
+create function public.imprelio_finish_private_document(org uuid, file_id uuid, document_data jsonb)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  saved jsonb;
+  document_id uuid;
+begin
+  saved := public.imprelio_finish_document(org, file_id, document_data);
+  if saved is null then return null; end if;
+  select r.id into document_id from public.document_registry r
+    where r.organization_id = org and r.source = 'intake' and r.source_id = file_id;
+  if document_id is null then
+    raise exception 'Documento non disponibile nel registro' using errcode = 'P0002';
+  end if;
+  perform public.imprelio_document_update(org, document_id, '{"search_excluded":true}'::jsonb);
+  return saved;
+end;
+$$;
+revoke all on function public.imprelio_finish_private_document(uuid,uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_finish_private_document(uuid,uuid,jsonb) to authenticated;
+
+create function imprelio_private.revoke_shares_on_document_exclusion()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update imprelio_private.document_shares s set revoked_at = clock_timestamp()
+    where s.organization_id = new.organization_id and s.source = new.source
+      and s.document_id = new.source_id and s.revoked_at is null;
+  return new;
+end;
+$$;
+revoke all on function imprelio_private.revoke_shares_on_document_exclusion()
+  from public, anon, authenticated, service_role;
+create trigger document_registry_stop_sharing after update of search_excluded on public.document_registry
+  for each row when (new.search_excluded and not old.search_excluded and new.source in ('intake','estimate-pdf'))
+  execute function imprelio_private.revoke_shares_on_document_exclusion();
+
+create or replace function imprelio_private.can_access_document_original(object_name text, for_upload boolean)
+returns boolean language plpgsql stable security definer set search_path = '' as $$
+begin
+  if object_name is null or object_name !~ (
+    '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/' ||
+    '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[.][a-z]{3,4}$'
+  ) then return false; end if;
+
+  return exists (
+    select 1 from public.document_imports as file
+    where file.organization_id = substr(object_name, 1, 36)::uuid
+      and file.id = substr(object_name, 38, 36)::uuid
+      and substr(object_name, 74) = imprelio_private.document_file_suffix(file.mime_type)
+      and imprelio_private.can_use_accounts(file.organization_id)
+      and not imprelio_private.is_trashed(file.organization_id, 'site', file.site_id)
+      and not imprelio_private.is_trashed(file.organization_id, 'document_import', file.id)
+      and case when for_upload then file.uploaded_at is null and file.created_by = auth.uid()
+        else file.uploaded_at is not null or file.created_by = auth.uid() end
+  );
+end;
+$$;
+
+-- Existing public shares deliver watermarked PDF/image pages only.
+create or replace function imprelio_private.share_document_metadata(org uuid, file_source text, file_id uuid)
+returns jsonb language sql stable set search_path = '' as $$
+  select case file_source
+    when 'intake' then (
+      select jsonb_build_object('file_name', file.file_name, 'mime_type', file.mime_type, 'size_bytes', file.size_bytes)
+      from public.document_imports as file
+      where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
+        and file.mime_type in ('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
+        and not exists (
+          select from public.document_registry r where r.organization_id = org and r.source = 'intake'
+            and r.source_id = file.id and r.search_excluded
+        )
+        and not exists (
+          select from imprelio_private.trashed_records t where t.organization_id = org
+            and ((t.entity = 'document_import' and t.id = file.id) or (t.entity = 'site' and t.id = file.site_id))
+        )
+    )
+    when 'estimate-pdf' then (
+      select jsonb_build_object('file_name', file.file_name, 'mime_type', 'application/pdf', 'size_bytes', file.size_bytes)
+      from public.estimate_pdf_files as file
+      where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
+        and not exists (
+          select from public.document_registry r where r.organization_id = org and r.source = 'estimate-pdf'
+            and r.source_id = file.id and r.search_excluded
+        )
+        and not exists (
+          select from imprelio_private.trashed_records t where t.organization_id = org
+            and ((t.entity = 'estimate_pdf' and t.id = file.id) or (t.entity = 'site' and t.id = file.site_id))
+        )
+    )
+  end;
+$$;
+$imprelio_m202611180090$;
+  end if;
+
+  if partenza < '202611180091' then
+    raise notice 'Applico %', '202611180091_ripristino_indice_documenti.sql';
+    execute $imprelio_m202611180091$
+-- Restore only additive data for live sources already present in the same company.
+-- Source records, original binaries, fingerprints and running jobs remain authoritative.
+create function public.imprelio_restore_document_backup(org uuid, payload jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  dataset text := payload->>'dataset';
+  apply_restore boolean := payload->>'operation' = 'restore';
+  entry jsonb;
+  doc public.document_registry%rowtype;
+  origin_id uuid;
+  page integer;
+  relation_type text;
+  relation_id uuid;
+  relation_key text;
+  planned_links jsonb := '{}';
+  document_plan jsonb;
+  fingerprint_matches boolean;
+  has_additions boolean;
+  backup_tags text[];
+  backup_extracted jsonb;
+  ready integer := 0;
+  duplicates integer := 0;
+  blocked integer := 0;
+begin
+  if not imprelio_private.has_access(org, true) then
+    raise exception 'Il ripristino è riservato agli amministratori' using errcode = '42501';
+  end if;
+  if jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text) > 2500000
+    or (payload->>'source_org')::uuid is distinct from org
+    or coalesce(payload->>'type','') <> 'documents'
+    or coalesce(payload->>'operation','') not in ('preview','restore')
+    or coalesce(dataset,'') not in ('document_registry','document_content','document_links')
+    or jsonb_typeof(payload->'rows') is distinct from 'array' or jsonb_array_length(payload->'rows') > 100 then
+    raise exception 'Dati documentali del backup non validi' using errcode = '22023';
+  end if;
+  if apply_restore then perform imprelio_private.lock_live_records(org); end if;
+
+  for entry in select value from jsonb_array_elements(payload->'rows') loop
+    origin_id := (entry->>'source_id')::uuid;
+    if jsonb_typeof(entry) is distinct from 'object' or origin_id is null
+      or coalesce(entry->>'source','') not in ('intake','estimate-pdf','estimate-quote','operation') then
+      raise exception 'Riferimento documentale non valido' using errcode = '22023';
+    end if;
+    if apply_restore then
+      select r.* into doc from public.document_registry r
+      where r.organization_id = org and r.source = entry->>'source' and r.source_id = origin_id
+      for update;
+    else
+      select r.* into doc from public.document_registry r
+      where r.organization_id = org and r.source = entry->>'source' and r.source_id = origin_id;
+    end if;
+    if doc.id is null or not imprelio_private.can_read_document_source(org, doc.source, doc.source_id) then
+      blocked := blocked + 1;
+      continue;
+    end if;
+    fingerprint_matches := not doc.search_excluded and doc.status in ('ready','review','error')
+      and doc.processing_error is distinct from 'original_missing'
+      and doc.checksum is not null and doc.checksum is not distinct from entry->>'checksum'
+      and doc.extractor_version is not null and doc.extractor_version is not distinct from entry->>'extractor_version'
+      and doc.source in ('intake','estimate-pdf')
+      and exists (select from storage.objects s
+        where s.bucket_id = case doc.source when 'intake' then 'document-originals' else 'estimate-source-pdfs' end
+          and s.name = org::text || '/' || doc.source_id::text
+            || case doc.source when 'intake' then imprelio_private.document_file_suffix(doc.mime_type) else '.pdf' end
+          and s.metadata->>'size' = doc.size_bytes::text and lower(s.metadata->>'mimetype') = doc.mime_type);
+
+    if dataset = 'document_registry' then
+      if exists (select from jsonb_each(entry) as v where
+          (v.key in ('title','description','author','notes') and jsonb_typeof(v.value) not in ('string','null'))
+          or (v.key in ('search_excluded','archived') and jsonb_typeof(v.value) <> 'boolean'))
+        or length(entry->>'title') > 250 or length(entry->>'description') > 2000
+        or length(entry->>'author') > 160 or length(entry->>'notes') > 2000
+        or jsonb_typeof(entry->'tags') is distinct from 'array' or jsonb_array_length(entry->'tags') > 20
+        or exists (select from jsonb_array_elements(entry->'tags') tag
+          where jsonb_typeof(tag) <> 'string' or length(btrim(tag #>> '{}')) not between 1 and 60)
+        or coalesce(jsonb_typeof(entry->'extracted'),'null') not in ('object','null')
+        or octet_length((entry->'extracted')::text) > 262144 then
+        raise exception 'Metadati documentali non validi' using errcode = '22023';
+      end if;
+      backup_tags := array(select distinct btrim(value) from jsonb_array_elements_text(entry->'tags') order by 1);
+      backup_extracted := coalesce(nullif(entry->'extracted','null'::jsonb),'{}'::jsonb);
+      has_additions := (doc.title is null and coalesce(btrim(entry->>'title'),'') <> '')
+        or (doc.description = '' and coalesce(btrim(entry->>'description'),'') <> '')
+        or (doc.author = '' and coalesce(btrim(entry->>'author'),'') <> '')
+        or (doc.notes = '' and coalesce(btrim(entry->>'notes'),'') <> '')
+        or (cardinality(doc.tags) = 0 and cardinality(backup_tags) > 0)
+        or (fingerprint_matches and doc.extracted = '{}'::jsonb and backup_extracted <> '{}'::jsonb
+          and not coalesce((entry->>'search_excluded')::boolean,false))
+        or (not doc.search_excluded and coalesce((entry->>'search_excluded')::boolean,false))
+        or (doc.source <> 'operation' and not doc.archived and coalesce((entry->>'archived')::boolean,false));
+      if not has_additions then
+        duplicates := duplicates + 1;
+        continue;
+      end if;
+      if apply_restore then
+        update public.document_registry r set
+          title = coalesce(r.title, nullif(btrim(entry->>'title'),'')),
+          description = coalesce(nullif(r.description,''), btrim(entry->>'description'),''),
+          author = coalesce(nullif(r.author,''), btrim(entry->>'author'),''),
+          notes = coalesce(nullif(r.notes,''), btrim(entry->>'notes'),''),
+          tags = case when cardinality(r.tags) = 0 then backup_tags else r.tags end,
+          extracted = case when fingerprint_matches and r.extracted = '{}'::jsonb
+            and not coalesce((entry->>'search_excluded')::boolean,false) then backup_extracted else r.extracted end,
+          search_excluded = r.search_excluded or coalesce((entry->>'search_excluded')::boolean,false),
+          archived = r.archived or (r.source <> 'operation' and coalesce((entry->>'archived')::boolean,false)),
+          updated_at = clock_timestamp()
+        where r.organization_id = org and r.id = doc.id;
+      end if;
+    elsif dataset = 'document_content' then
+      page := (entry->>'page_number')::integer;
+      if page is null or page not between 1 and 1000 or exists (
+        select from jsonb_each(entry) as v
+        where (v.key in ('native_text','ocr_text') and jsonb_typeof(v.value) not in ('string','null'))
+          or (v.key = 'truncated' and jsonb_typeof(v.value) <> 'boolean')
+      ) or length(entry->>'native_text') > 24000 or length(entry->>'ocr_text') > 24000 then
+        raise exception 'Pagina non valida nel backup' using errcode = '22023';
+      end if;
+      if not fingerprint_matches or page > coalesce(doc.page_count, 0) then
+        blocked := blocked + 1;
+        continue;
+      end if;
+      if exists (select from public.document_content c
+        where c.organization_id = org and c.document_id = doc.id and c.page_number = page) then
+        duplicates := duplicates + 1;
+        continue;
+      end if;
+      if apply_restore then
+        insert into public.document_content (organization_id, document_id, page_number, native_text, ocr_text, truncated)
+        values (org, doc.id, page, coalesce(entry->>'native_text',''), coalesce(entry->>'ocr_text',''),
+          coalesce((entry->>'truncated')::boolean,false))
+        on conflict do nothing;
+        if not found then duplicates := duplicates + 1; continue; end if;
+      end if;
+    else
+      relation_type := entry->>'target_type';
+      relation_id := (entry->>'target_id')::uuid;
+      if relation_id is null or coalesce(relation_type,'') not in ('site','client','intervention','operation') then
+        raise exception 'Collegamento non valido nel backup' using errcode = '22023';
+      end if;
+      if not imprelio_private.can_read_document_link(org, relation_type, relation_id)
+        or (relation_type = 'intervention' and imprelio_private.is_trashed(org, 'intervention', relation_id)) then
+        blocked := blocked + 1;
+        continue;
+      end if;
+      relation_key := relation_type || ':' || relation_id::text;
+      document_plan := coalesce(planned_links->(doc.id::text),'[]'::jsonb);
+      if document_plan ? relation_key or exists (select from public.document_links l
+        where l.organization_id = org and l.document_id = doc.id and l.target_type = relation_type and l.target_id = relation_id) then
+        duplicates := duplicates + 1;
+        continue;
+      end if;
+      if 100 <= jsonb_array_length(document_plan) + (select count(*) from public.document_links l
+        where l.organization_id = org and l.document_id = doc.id) then
+        blocked := blocked + 1;
+        continue;
+      end if;
+      if apply_restore then
+        insert into public.document_links (organization_id, document_id, target_type, target_id)
+        values (org, doc.id, relation_type, relation_id)
+        on conflict do nothing;
+        if not found then duplicates := duplicates + 1; continue; end if;
+      else
+        planned_links := jsonb_set(planned_links, array[doc.id::text], document_plan || to_jsonb(relation_key));
+      end if;
+    end if;
+    ready := ready + 1;
+  end loop;
+  return jsonb_build_object(dataset, jsonb_build_object('ready',ready,'duplicates',duplicates,'blocked',blocked));
+exception when invalid_text_representation or numeric_value_out_of_range or check_violation or not_null_violation then
+  raise exception 'Controlla i dati documentali del backup' using errcode = '22023';
+end;
+$$;
+
+revoke all on function public.imprelio_restore_document_backup(uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_restore_document_backup(uuid,jsonb) to authenticated;
+$imprelio_m202611180091$;
+  end if;
+
   execute rileva into arrivo, controlli;
-  if arrivo is distinct from '202611180086' then
-    raise exception 'La verifica finale non corrisponde allo schema 202611180086. Aggiornamento annullato.';
+  if arrivo is distinct from '202611180091' then
+    raise exception 'La verifica finale non corrisponde allo schema 202611180091. Aggiornamento annullato.';
   end if;
   perform pg_catalog.set_config('search_path', percorso, true);
   raise notice 'Schema Imprelio aggiornato da % a % (% controlli).', partenza, arrivo, controlli;
@@ -12318,6 +13663,7 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'imprelio_private.agenda_push_service', ''),
   ('tabella', 'imprelio_private.attendance_changes', ''),
   ('tabella', 'imprelio_private.attendance_reviews', ''),
+  ('tabella', 'imprelio_private.document_index_settings', ''),
   ('tabella', 'imprelio_private.document_share_codes', ''),
   ('tabella', 'imprelio_private.document_shares', ''),
   ('tabella', 'imprelio_private.feedback_reports', ''),
@@ -12336,7 +13682,11 @@ riferimento(tipo, oggetto, firma) as (values
   ('tabella', 'public.clients', ''),
   ('tabella', 'public.company_settings', ''),
   ('tabella', 'public.crew_memberships', ''),
+  ('tabella', 'public.document_content', ''),
   ('tabella', 'public.document_imports', ''),
+  ('tabella', 'public.document_links', ''),
+  ('tabella', 'public.document_processing_queue', ''),
+  ('tabella', 'public.document_registry', ''),
   ('tabella', 'public.estimate_pdf_files', ''),
   ('tabella', 'public.estimate_quotes', ''),
   ('tabella', 'public.estimate_rates', ''),
@@ -12548,7 +13898,12 @@ versioni(migrazione, file_sql, controlli, firma) as (values
   ('202611180083', '202611180083_notifiche_noleggi_ponteggi.sql', 1214, '0a0c0439a5217ea70e0f491cd9dedb09'),
   ('202611180084', '202611180084_offline_ruoli_operativi.sql', 1214, '996f63dc19e5d7848b890cf32e31fdd8'),
   ('202611180085', '202611180085_password_profili_demo.sql', 1217, 'b9b4e9efb879c63b90b13ed7ac917aed'),
-  ('202611180086', '202611180086_recupero_password_membri.sql', 1218, 'd381b54079c93e5baf1e834a24f8c0b5')
+  ('202611180086', '202611180086_recupero_password_membri.sql', 1218, 'd381b54079c93e5baf1e834a24f8c0b5'),
+  ('202611180087', '202611180087_registro_documenti.sql', 1316, '200b94e3ad81d7f1287a2cbb0a337259'),
+  ('202611180088', '202611180088_ricerca_documenti.sql', 1327, '4da56096d476538ee71a7c3fb6be6606'),
+  ('202611180089', '202611180089_indicizzazione_documenti.sql', 1373, '1c990d9c011e243f932d58ab9bd81bc5'),
+  ('202611180090', '202611180090_formati_originali_documentali.sql', 1376, '03001885c1d59bd9e1d0554e38b232e5'),
+  ('202611180091', '202611180091_ripristino_indice_documenti.sql', 1377, '2496e290fbb01abb0f5ce014b2992a1f')
 ),
 impronta as (select count(*)::integer as controlli,
   md5(string_agg(tipo || chr(31) || oggetto || chr(31) || firma, chr(30)
@@ -12556,6 +13911,6 @@ impronta as (select count(*)::integer as controlli,
 rilevata as (
   select v.migrazione from versioni v join impronta i using (controlli, firma)
 )
-select case when v.migrazione = '202611180086' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
-  v.migrazione as migrazione_rilevata, '202611180086' as migrazione_attesa, i.controlli as controlli
+select case when v.migrazione = '202611180091' then 'OK' else 'SCHEMA_DA_VERIFICARE' end as esito,
+  v.migrazione as migrazione_rilevata, '202611180091' as migrazione_attesa, i.controlli as controlli
 from impronta i left join rilevata v on true;

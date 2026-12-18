@@ -14,7 +14,7 @@ const action = z.discriminatedUnion('action', [
       .min(5).max(250).regex(/^[^\x00-\x1f\x7f/\\]+$/), mime_type: documentMimeSchema,
     size_bytes: z.number().int().min(1).max(documentMaxBytes), site_id: identifier.nullable(),
   }),
-  z.strictObject({ action: z.literal('finish'), id: identifier, extraction: documentExtractionSchema }),
+  z.strictObject({ action: z.literal('finish'), id: identifier, extraction: documentExtractionSchema, search_excluded: z.boolean().optional() }),
   z.strictObject({ action: z.literal('attach-estimate'), id: identifier, extraction: documentExtractionSchema }),
 ]);
 
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
     if (!db || identity?.org.id !== org.data) return forbidden();
     if (id.data && bucket.data) {
       if (view === 'detail') return json({ entry: await readDocumentDetails(db, org.data, id.data, bucket.data) });
-      const url = await openDocument(db, org.data, id.data, bucket.data);
+      const url = await openDocument(db, org.data, id.data, bucket.data, params.get('download') === '1');
       return NextResponse.redirect(url, { status: 302, headers: { ...headers, 'Referrer-Policy': 'no-referrer' } });
     }
     if (view === 'sites') return json({ sites: await readArchiveSites(db, org.data) });
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
     const operation = parsed.data;
     switch (operation.action) {
       case 'prepare': return json(await prepareDocument(db, org.data, operation));
-      case 'finish': return json({ entry: await finishDocument(db, org.data, operation.id, operation.extraction) });
+      case 'finish': return json({ entry: await finishDocument(db, org.data, operation.id, operation.extraction, operation.search_excluded) });
       case 'attach-estimate': return json({ entry: await attachEstimateDocument(db, org.data, operation.id, operation.extraction) });
     }
   } catch (error) { return handleError(error); }

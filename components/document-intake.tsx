@@ -3,7 +3,7 @@
 import { StatusToast } from './feedback-toast';
 import { ArrowUpRight, ChevronLeft, ChevronRight, FileImage, FileText, FolderOpen, Search, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
-import { blankDocumentFields, documentExtractionSchema, documentFieldLimits, documentKindLabels, documentKinds,
+import { blankDocumentFields, canPreviewDocument, documentExtractionSchema, documentFieldLimits, documentKindLabels, documentKinds,
   documentMaxBytes, documentMimeForName, documentPageSize, paginateDocuments, summarizeDocument, type DocumentSite, type DocumentSummary, type DocumentEntry, type DocumentExtraction, type DocumentFields,
   type DocumentKind } from '@/lib/document-intake';
 import { DocumentIntakeError, documentIntakeChangeEvent, documentIntakeSyncKey, documentOpenHref, documentDetails, documentSites, listDocumentPage, listDocuments,
@@ -18,11 +18,12 @@ import { useArchiveFileActions } from './archive-file-actions';
 import { Drawer } from './editor';
 import { ContextActions, type ContextAction } from './context-actions';
 import { useArchiveFilePreview } from './session-file-preview';
-import { Shell } from './shell';
+import { orgLink, Shell } from './shell';
 import { useTrashRemoval } from './trash-removal';
 import styles from './document-intake.module.css';
 
 const acceptedFiles = '.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp';
+const acceptedCloudFiles = acceptedFiles + ',.docx,.xlsx,.csv,.txt,.xml';
 const sizeFormat = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 });
 const amountFormat = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dateFormat = { day: '2-digit', month: 'short', year: 'numeric' } as const;
@@ -36,6 +37,7 @@ type Draft = {
   file: File;
   site: string;
   extraction: DocumentExtraction | null;
+  searchExcluded?: boolean;
 };
 
 function formatSize(bytes: number) {
@@ -68,6 +70,11 @@ function OpenOriginal({ entry, identity, controlRef }: { entry: DocumentSummary;
   const label = `Apri file ${entry.file_name}`;
   const href = documentOpenHref(identity.org.id, entry);
   const { open: previewFile, preview } = useArchiveFilePreview(identity, entry, href);
+  if (!canPreviewDocument(entry.mime_type)) {
+    return <a ref={controlRef} className={`button secondary ${styles.openFile}`} href={href + '&download=1'}>
+      <FileText size={17} aria-hidden="true"/> Scarica originale
+    </a>;
+  }
   const content = <><DocumentIcon pdf={entry.mime_type === 'application/pdf'}/><span>Apri file</span>
     {identity.demo && <ArrowUpRight className={styles.external} size={14} aria-hidden="true"/>}</>;
   function open(event: MouseEvent<HTMLButtonElement>) {
@@ -319,8 +326,10 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
 
   async function selectFile(file: File) {
     if (!canImport || inFlight.current) return;
-    if (!documentMimeForName(file.name) || !file.size || file.size > documentMaxBytes) {
-      setEditorError('Scegli un PDF o una foto JPG, PNG o WebP fino a 25 MB.');
+    const mime = documentMimeForName(file.name);
+    if (!mime || (demo && !canPreviewDocument(mime)) || !file.size || file.size > documentMaxBytes) {
+      setEditorError(demo ? 'Scegli un PDF o una foto JPG, PNG o WebP fino a 25 MB.'
+        : 'Scegli un file di un formato supportato fino a 25 MB.');
       return;
     }
     extractionController.current?.abort();
@@ -330,6 +339,11 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
     const site = draft?.site ?? (initialSite && (!sitesLoaded || siteById.has(initialSite)) ? initialSite : '');
     setNotice('');
     setEditorError('');
+    if (!demo) {
+      setProgress('');
+      setDraft({ id, file, site, extraction: { kind: initialKind ?? 'other', fields: blankDocumentFields(), status: 'unreadable' } });
+      return;
+    }
     setProgress('Preparazione del file…');
     setDraft({ id, file, site, extraction: null });
     let extraction: DocumentExtraction;
@@ -371,12 +385,14 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
     setEditorError('');
     try {
       const entry = await saveImportedDocument(identity,
-        { id: draft.id, file: draft.file, kind: extraction.kind, site_id: draft.site || null, extraction });
+        { id: draft.id, file: draft.file, kind: extraction.kind, site_id: draft.site || null, extraction,
+          search_excluded: draft.searchExcluded });
       const prepend = (previous: DocumentSummary[]) => [summarizeDocument(entry), ...previous.filter(item => item.id !== entry.id || item.source !== entry.source)];
       if (demo) setDemoEntries(previous => prepend(previous ?? []));
       else setEntries(previous => prepend(previous).slice(0, documentPageSize));
       setSearch(''); setKindFilter(''); setPage(1);
-      setNotice('Documento e originale salvati.');
+      setNotice(demo || draft.searchExcluded ? 'Documento e originale salvati.'
+        : 'Originale salvato. I risultati dell’elaborazione saranno disponibili in Tutti.');
       closeEditor('archive');
     } catch (failure) {
       if (failure instanceof DocumentIntakeError && failure.code === 'migration_missing') {
@@ -389,7 +405,9 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
 
   const fields = draft?.extraction?.fields;
   return <Shell identity={identity} section="archivio-documenti">
-    <header className={styles.pageHeading}><h1>Archivio documenti</h1></header>
+    <header className={styles.pageHeading}><h1>Archivio documenti</h1>
+      {!demo && <a className="button secondary" href={orgLink('/gestione/archivio-documenti', identity)}>Tutti i documenti</a>}
+    </header>
     <section className={`panel ${styles.importPanel}`} aria-labelledby="import-document-heading">
       <span className={styles.importIcon}><Upload size={25} aria-hidden="true"/></span>
       <div className={styles.importCopy}><h2 id="import-document-heading">Importa un documento</h2>
@@ -439,10 +457,11 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
       <form className="editor-form" onSubmit={submit}>
         <fieldset className="form-grid drawer-fields" disabled={saving}>
           <div className={styles.filePicker}>
-            <label><input className="sr-only" type="file" autoFocus={!draft} disabled={!canImport} accept={acceptedFiles} aria-describedby="document-format-hint"
+            <label><input className="sr-only" type="file" autoFocus={!draft} disabled={!canImport} accept={demo ? acceptedFiles : acceptedCloudFiles} aria-describedby="document-format-hint"
               onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) void selectFile(file); }}/>
               <span className="button secondary"><Upload size={16} aria-hidden="true"/>{draft ? 'Cambia file' : 'Scegli un file'}</span></label>
-            <p id="document-format-hint">PDF, JPG, PNG o WebP fino a 25 MB.</p>
+            <p id="document-format-hint">{demo ? 'PDF, JPG, PNG o WebP fino a 25 MB.'
+              : 'PDF, JPG, PNG, WebP, DOCX, XLSX, CSV, TXT e FatturaPA XML fino a 25 MB.'}</p>
           </div>
           {draft && <div className={styles.attachment}>
             <span className={styles.attachmentIcon}><DocumentIcon pdf={documentMimeForName(draft.file.name) === 'application/pdf'}/></span>
@@ -450,9 +469,9 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
           </div>}
           {progress && <p className={styles.progress} role="status"><span aria-hidden="true"/>{progress}</p>}
           {fields && draft?.extraction && <>
-            <div className={styles.extractionHint}><ExtractedStatus status={draft.extraction.status}/>
+            {demo ? <div className={styles.extractionHint}><ExtractedStatus status={draft.extraction.status}/>
               <p>{draft.extraction.status === 'unreadable' ? 'Puoi inserire i dati a mano e salvare comunque il file originale.' : 'Verifica i dati e completa i campi mancanti.'}</p>
-            </div>
+            </div> : <p>I campi sono facoltativi. Il testo verrà elaborato dopo il salvataggio.</p>}
             <label>Tipo di documento<select value={draft.extraction.kind} onChange={event => {
               const kind = event.currentTarget.value as DocumentKind;
               setDraft(previous => previous?.extraction ? { ...previous, extraction: { ...previous.extraction, kind } } : previous);
@@ -475,9 +494,16 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
               {siteOptions.map(site => <option value={site.id} key={site.id}>{[site.name, site.city].filter(Boolean).join(' · ')}</option>)}
             </select></label>
             {sitesError && <button type="button" className="button secondary" onClick={() => setSiteAttempt(value => value + 1)}>Riprova a caricare i cantieri</button>}
-            <details className={styles.transcript}><summary>Testo riconosciuto</summary>
+            {!demo && <label>
+              <span><input type="checkbox" checked={draft.searchExcluded ?? false} onChange={event => {
+                const searchExcluded = event.currentTarget.checked;
+                setDraft(previous => previous ? { ...previous, searchExcluded } : previous);
+              }}/> Escludi dall’indicizzazione</span>
+              <small>Seleziona per i documenti con dati sanitari o informazioni riservate. L’originale resta consultabile dagli utenti autorizzati.</small>
+            </label>}
+            {demo && <details className={styles.transcript}><summary>Testo riconosciuto</summary>
               <label>Testo<textarea value={fields.text} rows={7} maxLength={documentFieldLimits.text} onChange={event => changeField('text', event.target.value)}/></label>
-            </details>
+            </details>}
           </>}
           {editorError && <p role="alert" className="form-error">{editorError}</p>}
         </fieldset>

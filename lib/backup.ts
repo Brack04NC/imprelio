@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { documentMaxBytes, documentMimeSchema } from './document-intake.ts';
+import { documentExtensionByMime, documentMaxBytes, documentMimeSchema } from './document-intake.ts';
 import { documentShareSource } from './document-share.ts';
 import { romeDate, type Identity } from './domain.ts';
 
@@ -20,10 +20,8 @@ export const backupSnapshotSchema = z.object({
 });
 export type BackupSnapshot = z.infer<typeof backupSnapshotSchema>;
 
-const extensions = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as const;
-
 export function backupOriginalPath(file: BackupOriginal) {
-  return `allegati/${file.source}/${file.id}.${extensions[file.mime_type]}`;
+  return `allegati/${file.source}/${file.id}${documentExtensionByMime[file.mime_type]}`;
 }
 
 export function backupFileName(name: string, now: Date) {

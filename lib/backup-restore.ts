@@ -39,13 +39,29 @@ export async function inspectWorkspaceBackup(file: Blob, signal?: AbortSignal) {
 
   const seen = new Set<string>();
   const damaged: string[] = [];
+  const checksums = new Map((datasets.data.document_registry ?? []).flatMap(row => {
+    if (typeof row.checksum !== 'string' || !/^[0-9a-f]{64}$/.test(row.checksum)
+      || (row.source !== 'intake' && row.source !== 'estimate-pdf') || typeof row.source_id !== 'string') return [];
+    return [[`${row.source}/${row.source_id}`, row.checksum] as const];
+  }));
   for (const original of manifest.originals) {
     const path = backupOriginalPath(original);
     if (path !== original.path || seen.has(path)) throw new Error('Il manifesto contiene allegati duplicati o non validi.');
     seen.add(path);
     const archived = entries.get(path);
     try {
-      if (!archived || archived.size !== original.size_bytes || !await archived.verify(documentMaxBytes, signal)) damaged.push(original.file_name);
+      if (!archived || archived.size !== original.size_bytes || !await archived.verify(documentMaxBytes, signal)) {
+        damaged.push(original.file_name);
+        continue;
+      }
+      const checksum = checksums.get(`${original.source}/${original.id}`);
+      if (checksum) {
+        const bytes = await (await archived.read(documentMaxBytes)).arrayBuffer();
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        signal?.throwIfAborted();
+        const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+        if (hex !== checksum) damaged.push(original.file_name);
+      }
     } catch { signal?.throwIfAborted(); damaged.push(original.file_name); }
   }
   if ([...entries.keys()].some(path => path.startsWith('allegati/') && !seen.has(path))) {
@@ -60,6 +76,7 @@ export const backupDatasetLabels: Record<string, string> = {
   clients: 'Clienti', sites: 'Cantieri', interventions: 'Interventi', crew_memberships: 'Componenti delle squadre',
   site_staff_assignments: 'Personale assegnato', operation_records: 'Schede operative', attendance_entries: 'Presenze',
   document_imports: 'Archivio documenti', estimate_pdf_files: 'Computi PDF', estimate_quotes: 'Preventivi da PDF',
+  document_registry: 'Metadati documentali', document_content: 'Pagine e trascrizioni', document_links: 'Collegamenti documentali',
   estimate_rates: 'Listino lavorazioni', financial_accounts: 'Conti', financial_entries: 'Movimenti contabili',
   vehicle_assignments: 'Assegnazioni veicoli', vehicle_log_entries: 'Registro veicoli', site_scaffold_records: 'Registro ponteggi',
   programme_equipment_assignments: 'Attrezzature in programma', worker_deadlines: 'Scadenze operai',
@@ -113,7 +130,7 @@ export function buildRestoreSubmission(inspection: BackupInspection, operation: 
   return parseRestoreSubmission(value);
 }
 
-const restoreCounts = z.object({ ready: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative(),
+export const restoreCounts = z.object({ ready: z.number().int().nonnegative(), duplicates: z.number().int().nonnegative(),
   blocked: z.number().int().nonnegative(), availability_blocked: z.number().int().nonnegative().optional(),
 }).refine(count => (count.availability_blocked ?? 0) <= count.blocked);
 export const restoreResultSchema = z.object({ clients: restoreCounts, sites: restoreCounts, interventions: restoreCounts });

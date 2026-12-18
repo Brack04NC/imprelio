@@ -5,7 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import type { database } from './backend';
-import { documentMaxBytes, documentMimeSchema } from './document-intake';
+import { documentMaxBytes, documentPreviewMimeSchema } from './document-intake';
 import { DocumentIntakeError, verifiedDocumentOriginal, verifiedOriginalVersion } from './document-intake-backend';
 import type { DocumentPreviewFile } from './document-share-preview';
 import { createPreviewCache } from './document-preview-cache';
@@ -19,7 +19,7 @@ type Database = Awaited<ReturnType<typeof database>>;
 const pageSize = 250;
 const originalDetails = z.object({
   file_name: z.string().min(1).max(250).regex(/^[^\x00-\x1f\x7f/\\]+$/),
-  mime_type: documentMimeSchema,
+  mime_type: documentPreviewMimeSchema,
   size_bytes: z.number().int().min(1).max(documentMaxBytes),
 });
 const publicShareFile = originalDetails.extend({
