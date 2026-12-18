@@ -119,7 +119,8 @@ function searchSql(user, term) {
       'bytes', octet_length(payload::text), 'hits', jsonb_array_length(payload->'results'),
       'has_more', payload->'has_more', 'scope_ok', not exists (
         select from jsonb_array_elements(payload->'results') result
-        where not exists (select from public.document_registry r where r.id = (result->>'id')::uuid and r.organization_id = '${company}')
+        where (select r.organization_id from public.document_registry r
+          where r.id = (result->>'id')::uuid limit 1) is distinct from '${company}'::uuid
       )) from response;
 `;
 }

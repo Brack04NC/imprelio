@@ -43,6 +43,8 @@ L'elaborazione è locale al worker e usa risorse Node.js. Le ricerche interrogan
 
 Per un originale che contiene dati sanitari o informazioni riservate, selezionare **Escludi dall’indicizzazione** durante il caricamento. L'esclusione vale prima che il worker possa leggere il file. È disponibile anche nei metadati dei documenti già registrati. L'esclusione revoca le condivisioni pubbliche esistenti. La ricerca usa fonti gestionali consentite e controlla i permessi dei collegamenti. La classificazione del contenuto di un file o di un campo a testo libero resta a carico di chi lo inserisce.
 
+Il limite è di 25 MiB per originale, 1.000 pagine o sezioni per elaborazione e 24.000 caratteri per canale di testo per pagina. Il worker salva un checkpoint, può riprendere in una chiamata successiva e contrassegna gli estratti troncati come **Da verificare**. Il ripristino documentale da ZIP usa i record sorgente della stessa azienda già presenti. I testi vengono ripristinati quando la versione dell'estrattore e l'impronta dell'originale coincidono. La ricostruzione delle fonti e degli oggetti rimane parte del ripristino di database e Storage. Il pannello mantiene i limiti esistenti di 2 GiB per lo ZIP e 64 MiB per il JSON dei dati.
+
 ## Pubblicazione su autorizzazione
 
 1. Partire dal ramo `recovery/documenti-ocr-ricerca`. Verificare prima la build, i ruoli e i percorsi Storage in un progetto Supabase separato con dati sintetici o autorizzati.
