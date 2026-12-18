@@ -2,6 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { database, session } from './backend';
+import { canPreviewDocument } from './document-intake';
 import { kindLabels, type Identity } from './domain';
 import { canAccessSection } from './organization-roles';
 import { DocumentRegistryError, invalidDocumentRequest } from './document-registry-http';
@@ -17,8 +18,6 @@ const registryColumns = 'id,organization_id,source,source_id,kind,site_id,file_n
   'uploaded_by,uploaded_at,created_at,updated_at,record_date,archived,base_title,title,description,author,notes,tags,' +
   'structured,extracted,status,operational_status,processing_error,search_excluded,checksum,extractor_version';
 const contentColumns = 'page_number,native_text,ocr_text,truncated';
-const documentKinds = ['invoice', 'order', 'ddt', 'estimate'];
-const previewTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 const targetLimit = 30;
 const linkPageSize = 100;
 
@@ -89,24 +88,31 @@ type NamedTarget = {
   id: string; name?: string; title?: string; zone?: string; kind?: string; due_date?: string;
 };
 
+function literalLike(term: string) {
+  return term.replace(/[\\%_*]/g, match => match === '*' ? '' : '\\' + match);
+}
+
 async function readTargets(db: Database, identity: Identity, type: DocumentTargetType, needle: string, ids?: string[]) {
   if (ids?.length === 0) return [];
   const org = identity.org.id;
   const tables = {
-    client: { table: 'clients', columns: 'id,name', field: 'name' },
-    site: { table: 'sites', columns: 'id,name', field: 'name' },
-    intervention: { table: 'interventions', columns: 'id,zone,kind,due_date', field: 'zone' },
-    operation: { table: 'operation_records', columns: 'id,title,kind', field: 'title' },
+    client: { table: 'clients', columns: 'id,name', field: 'name', idField: 'id' },
+    site: { table: 'sites', columns: 'id,name', field: 'name', idField: 'id' },
+    intervention: { table: 'interventions', columns: 'id,zone,kind,due_date', field: 'zone', idField: 'id' },
+    operation: { table: 'document_registry', columns: 'id:source_id,title:base_title,kind', field: 'base_title', idField: 'source_id' },
   } as const;
-  const { table, columns, field } = tables[type];
+  const { table, columns, field, idField } = tables[type];
   let query = db.from(table).select(columns).eq('organization_id', org);
-  if (type === 'operation') query = query.in('kind', documentKinds);
-  if (ids) query = query.in('id', ids);
+  if (type === 'operation') {
+    query = query.eq('source', 'operation');
+    if (!ids) query = query.eq('search_excluded', false);
+  }
+  if (ids) query = query.in(idField, ids);
   if (needle) {
-    const literal = needle.replace(/\\|%|_|\*/g, match => match === '*' ? '' : '\\' + match);
+    const literal = literalLike(needle);
     if (literal) query = query.ilike(field, '%' + literal + '%');
   }
-  const { data, error } = await query.order(field).order('id').limit(ids?.length ?? targetLimit)
+  const { data, error } = await query.order(field).order(idField).limit(ids?.length ?? targetLimit)
     .overrideTypes<NamedTarget[], { merge: false }>();
   if (error) throw error;
   return data.map(({ id, name, title, zone, kind, due_date }): DocumentTarget => ({
@@ -138,7 +144,7 @@ export async function listDocumentTargets(db: Database, identity: Identity, type
 
 function documentOriginalHref(original: RegistryDocument, download: boolean) {
   if (!(original.source === 'intake' || original.source === 'estimate-pdf') || !original.uploaded_at) return null;
-  if (!download && !previewTypes.includes(original.mime_type ?? '')) return null;
+  if (!download && !canPreviewDocument(original.mime_type ?? '')) return null;
   return '/api/archivio-documenti?' + new URLSearchParams({
     azienda: original.organization_id, id: original.source_id, source: original.source, ...(download ? { download: '1' } : {}),
   });
@@ -151,7 +157,7 @@ async function suggestDocumentLinks(db: Database, identity: Identity, document: 
     (name): name is string => Boolean(name && name.length <= 140 && !name.includes('\0')),
   ))];
   const matches = await Promise.all(parties.map(async name => {
-    const literal = name.replace(/[\\%_*]/g, match => match === '*' ? '' : '\\' + match);
+    const literal = literalLike(name);
     if (!literal) return null;
     const { data, error } = await db.from('clients').select('id,name')
       .eq('organization_id', identity.org.id).ilike('name', literal).limit(2)

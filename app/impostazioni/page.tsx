@@ -29,11 +29,11 @@ export default async function Impostazioni({ searchParams }: { searchParams: Pro
 
   let selected: SettingsSection = 'aspetto';
   if (sezione === 'account' || sezione === 'scorciatoie' || sezione === 'dispositivi' || sezione === 'segnalazioni' || sezione === 'crediti') selected = sezione;
-  if (sezione === 'azienda' || sezione === 'prezzari' || sezione === 'backup') {
-    if (identity.org.role !== 'admin') notFound();
+  if (sezione === 'azienda' || sezione === 'prezzari' || sezione === 'backup' || sezione === 'indicizzazione-documenti') {
+    if (identity.org.role !== 'admin' || (sezione === 'indicizzazione-documenti' && !db)) notFound();
     selected = sezione;
   }
   return <Shell identity={identity} section="impostazioni">
-    <SettingsPage key={`${identity.org.id}:${selected}`} identity={identity} selected={selected} canReadFeedback={canReadFeedback}/>
+    <SettingsPage key={JSON.stringify([identity.accountId ?? identity.email, identity.org.id, identity.org.role, selected])} identity={identity} selected={selected} canReadFeedback={canReadFeedback}/>
   </Shell>;
 }

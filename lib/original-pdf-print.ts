@@ -4,14 +4,19 @@ GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', i
 
 const maxRenderedPdfPages = 12;
 
-export async function renderOriginalPdf(blob: Blob, target: HTMLElement, signal: AbortSignal) {
+export async function renderOriginalPdf(blob: Blob, target: HTMLElement, signal: AbortSignal, selectedPage?: number) {
   const data = new Uint8Array(await blob.arrayBuffer());
   signal.throwIfAborted();
   const loading = getDocument({ data, useSystemFonts: true, stopAtErrors: true });
+  const stop = () => { void loading.destroy().catch(() => undefined); };
+  signal.addEventListener('abort', stop, { once: true });
   try {
     const pdf = await loading.promise;
-    if (pdf.numPages > maxRenderedPdfPages) throw new Error('PDF con troppe pagine per l’anteprima.');
-    for (let number = 1; number <= pdf.numPages; number++) {
+    if (selectedPage !== undefined && (!Number.isInteger(selectedPage) || selectedPage < 1 || selectedPage > pdf.numPages)) {
+      throw new Error('La pagina richiesta non è disponibile.');
+    }
+    if (selectedPage === undefined && pdf.numPages > maxRenderedPdfPages) throw new Error('PDF con troppe pagine per l’anteprima.');
+    for (let number = selectedPage ?? 1; number <= (selectedPage ?? pdf.numPages); number++) {
       signal.throwIfAborted();
       const page = await pdf.getPage(number);
       const original = page.getViewport({ scale: 1 });
@@ -32,5 +37,8 @@ export async function renderOriginalPdf(blob: Blob, target: HTMLElement, signal:
       paper.append(canvas);
       target.append(paper);
     }
-  } finally { await loading.destroy(); }
+  } finally {
+    signal.removeEventListener('abort', stop);
+    if (!signal.aborted) await loading.destroy();
+  }
 }

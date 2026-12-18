@@ -15,7 +15,7 @@ export const workspaceNavigation = {
   magazzino: { label: areas.magazzino.title, href: '/gestione/magazzino', icon: Warehouse },
   personale: { label: areas.personale.title, href: '/gestione/personale', icon: Users },
   presenze: { label: 'Presenze', href: '/gestione/presenze', icon: CalendarCheck },
-  amministrazione: { label: areas.amministrazione.title, href: '/gestione/amministrazione', icon: FileText },
+  amministrazione: { label: 'Amministrazione', href: '/gestione/amministrazione', icon: FileText },
   'archivio-documenti': { label: 'Documenti', href: '/gestione/archivio-documenti', icon: Archive },
   'computi-metrici': { label: areas['computi-metrici'].title, href: '/gestione/computi-metrici', icon: Calculator },
   'preventivi-computo': { label: 'Preventivi da PDF', href: '/gestione/preventivi-computo', icon: FileUp },
