@@ -67,7 +67,7 @@ async function stillAdmin(db: Database, owner: Owner) {
 }
 
 async function originalStream(db: Database, org: string, file: BackupOriginal, signal: AbortSignal) {
-  const url = await openDocument(db, org, file.id, file.source);
+  const url = await openDocument(db, org, file.id, file.source, true);
   const response = await fetch(url, { headers: { 'Accept-Encoding': 'identity' }, signal, cache: 'no-store', redirect: 'error' });
   if (response.status !== 200 || !response.body || response.headers.get('content-type')?.split(';')[0] !== file.mime_type
     || Number(response.headers.get('content-length')) !== file.size_bytes) {

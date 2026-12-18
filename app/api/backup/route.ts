@@ -33,7 +33,7 @@ export async function GET(request: Request) {
       return new Response(streamBackupSnapshot(snapshot), { headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' } });
     }
 
-    const signed = await openDocument(db, azienda, id, source);
+    const signed = await openDocument(db, azienda, id, source, true);
     const file = await fetch(signed, { cache: 'no-store', redirect: 'error', signal: request.signal });
     const mime = documentMimeSchema.safeParse(file.headers.get('content-type')?.split(';')[0].trim().toLowerCase());
     if (!file.ok || !file.body || !mime.success) {

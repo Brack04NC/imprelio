@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { session } from '@/lib/backend';
 import { parseRestoreSubmission, restoreDataLimits, restoreResultSchema } from '@/lib/backup-restore';
+import { documentRestoreResultSchema, isDocumentRestoreSubmission, parseDocumentRestoreSubmission } from '@/lib/backup-document-restore';
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
@@ -39,7 +40,8 @@ export async function POST(request: Request) {
       chunks.push(value);
     }
     const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes));
-    payload = parseRestoreSubmission(JSON.parse(decoded));
+    const raw: unknown = JSON.parse(decoded);
+    payload = isDocumentRestoreSubmission(raw) ? parseDocumentRestoreSubmission(raw) : parseRestoreSubmission(raw);
   } catch {
     return invalid();
   } finally {
@@ -47,10 +49,15 @@ export async function POST(request: Request) {
   }
   if (payload.source_org !== org) return json({ error: 'Seleziona l’azienda indicata nel manifesto del backup.' }, 409);
 
-  const { data, error } = await db.rpc('imprelio_restore_backup', { org, payload });
-  if (error?.code === 'PGRST202' || error?.code === '42883') return json({ error: 'Attiva il ripristino con la migrazione 062 di Supabase.' }, 503);
+  const documents = 'type' in payload;
+  const rpc = documents ? 'imprelio_restore_document_backup' : 'imprelio_restore_backup';
+  const { data, error } = await db.rpc(rpc, { org, payload });
+  if (error?.code === 'PGRST202' || error?.code === '42883') {
+    return json({ error: documents ? 'Attiva il ripristino documenti con la migrazione 091 di Supabase.'
+      : 'Attiva il ripristino con la migrazione 062 di Supabase.' }, 503);
+  }
   if (error?.code === '42501') return json({ error: 'Ripristino riservato agli amministratori.' }, 403);
   if (error?.code === '22023') return json({ error: 'Controlla date, riferimenti e dati del backup. La transazione è stata annullata.' }, 400);
-  const result = restoreResultSchema.safeParse(data);
+  const result = documents ? documentRestoreResultSchema.safeParse(data) : restoreResultSchema.safeParse(data);
   return error || !result.success ? json({ error: 'Impossibile completare il ripristino. Riprova.' }, 500) : json(result.data);
 }

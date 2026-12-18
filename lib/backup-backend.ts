@@ -7,7 +7,7 @@ import { scaffoldRecordColumns } from './site-scaffolds';
 
 type Database = Awaited<ReturnType<typeof database>>;
 type Rows = BackupSnapshot['datasets'][string];
-type Table = { name: string; columns: string; order?: string; finalized?: boolean; legacy?: string | string[]; required?: boolean };
+type Table = { name: string; columns: string; order?: string | string[]; finalized?: boolean; legacy?: string | string[]; required?: boolean; batchSize?: number };
 const pageSize = 300;
 
 // Allowlist the fields so account data and future internal columns cannot enter the export.
@@ -37,6 +37,13 @@ const tables: Table[] = [
   { name: 'estimate_pdf_files', columns: 'id,site_id,file_name,size_bytes,created_at,uploaded_at,document_extraction',
     legacy: 'id,site_id,file_name,size_bytes,created_at,uploaded_at', finalized: true },
   { name: 'document_imports', columns: 'id,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction', finalized: true },
+  { name: 'document_registry',
+    columns: 'id,source,source_id,kind,site_id,title,description,author,notes,tags,checksum,extractor_version,extracted,search_excluded,file_name,mime_type,size_bytes,page_count,archived,created_at,updated_at,uploaded_at,record_date,status',
+    batchSize: 50 },
+  { name: 'document_content', columns: 'document_id,page_number,native_text,ocr_text,truncated',
+    order: ['document_id', 'page_number'], batchSize: 50 },
+  { name: 'document_links', columns: 'document_id,target_type,target_id',
+    order: ['document_id', 'target_type', 'target_id'] },
   { name: 'company_settings', columns: 'organization_id,' + companySettingsColumns,
     legacy: 'organization_id,' + companySettingsLegacyColumns, order: 'organization_id' },
   { name: 'organization_branding', columns: 'organization_id,sidebar_name,sidebar_logo,updated_at', order: 'organization_id' },
@@ -86,21 +93,32 @@ export function streamBackupSnapshot(snapshot: BackupSnapshot) {
   });
 }
 
-// The staged export consumes one database page at a time. Only original metadata, visible site
-// IDs and counts survive the current page, so a long OCR archive does not become a single blob.
+// The staged export consumes one database page at a time. Only original metadata, visible IDs
+// and counts survive the current page, so a long OCR archive does not become a single blob.
 function partitions(db: Database, org: string, unavailable: BackupSnapshot['unavailable'], signal: AbortSignal, check?: () => Promise<void>) {
   async function* dataset(table: Table) {
     const columnVariants = [table.columns, ...(typeof table.legacy === 'string' ? [table.legacy] : table.legacy ?? [])];
     let variant = 0;
-    const key = table.order ?? 'id';
-    let after: string | undefined;
+    const keys = [table.order ?? 'id'].flat();
+    const size = table.batchSize ?? pageSize;
+    let after: string[] | undefined;
     for (;;) {
       signal.throwIfAborted();
       await check?.();
       const columns = columnVariants[variant];
-      const query = db.from(table.name).select(columns).eq('organization_id', org).order(key).limit(pageSize);
+      const query = db.from(table.name).select(columns).eq('organization_id', org).limit(size);
+      for (const key of keys) query.order(key);
       if (table.finalized) query.not('uploaded_at', 'is', null);
-      if (after) query.gt(key, after);
+      if (after && keys.length === 1) query.gt(keys[0], after[0]);
+      else if (after) {
+        const cursor = after;
+        const alternatives = keys.map((key, index) => {
+          const greater = `${key}.gt.${cursor[index]}`;
+          const prefix = keys.slice(0, index).map((prior, part) => `${prior}.eq.${cursor[part]}`);
+          return prefix.length ? `and(${[...prefix, greater].join(',')})` : greater;
+        });
+        query.or(alternatives.join(','));
+      }
       const { data, error } = await query.abortSignal(signal);
       if (error) {
         if (!after && variant + 1 < columnVariants.length && ['42703', 'PGRST204'].includes(error.code)) {
@@ -118,10 +136,18 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
       }
       const page = data as unknown as Rows;
       yield* page;
-      if (page.length < pageSize) return;
-      const last = page.at(-1)?.[key];
-      if (typeof last !== 'string' || last === after) throw new Error('Impossibile completare la lettura dei dati.');
-      after = last;
+      if (page.length < size) return;
+      const row = page.at(-1);
+      const last = keys.map(key => row?.[key]);
+      if (last.some(value => !['string', 'number'].includes(typeof value))) {
+        throw new Error('Impossibile completare la lettura dei dati.');
+      }
+      const next = last.map(String);
+      if (next.some(value => !/^[a-zA-Z0-9_-]+$/.test(value))
+        || after?.every((value, index) => value === next[index])) {
+        throw new Error('Impossibile completare la lettura dei dati.');
+      }
+      after = next;
     }
   }
   async function* privateDataset(name: string, type: 'regional' | 'control') {
@@ -167,8 +193,13 @@ function partitions(db: Database, org: string, unavailable: BackupSnapshot['unav
     { name: 'trash_summary', rows: trash() }];
 }
 
-function includeBackupRow(name: string, row: Rows[number], sites: Set<unknown>, originals: BackupSnapshot['originals']) {
+type Included = { sites: Set<unknown>; documents: Set<unknown>; originals: BackupSnapshot['originals'] };
+
+function includeBackupRow(name: string, row: Rows[number], included: Included) {
+  const { sites, documents, originals } = included;
   if (name === 'sites') sites.add(row.id);
+  if (name === 'document_registry') documents.add(row.id);
+  if (name === 'document_content' || name === 'document_links') return documents.has(row.document_id);
   if (name !== 'document_imports' && name !== 'estimate_pdf_files') return true;
   const pdf = name === 'estimate_pdf_files';
   if ((pdf || row.site_id !== null) && !sites.has(row.site_id)) return false;
@@ -185,9 +216,9 @@ export async function readCloudBackup(db: Database, org: string, signal: AbortSi
     return { name, collected };
   }));
   const originals: BackupSnapshot['originals'] = [];
-  const sites = new Set<unknown>();
+  const included = { sites: new Set(), documents: new Set(), originals };
   const datasets = Object.fromEntries(sets.map(({ name, collected }) => [name,
-    collected.filter(row => includeBackupRow(name, row, sites, originals))]));
+    collected.filter(row => includeBackupRow(name, row, included))]));
   const order = sets.map(set => set.name);
   unavailable.sort((a, b) => order.indexOf(a.dataset) - order.indexOf(b.dataset));
   originals.sort((a, b) => Number(a.source === 'estimate-pdf') - Number(b.source === 'estimate-pdf'));
@@ -198,7 +229,7 @@ export function cloudBackupContents(db: Database, org: string, signal: AbortSign
   const originals: BackupSnapshot['originals'] = [];
   const unavailable: BackupSnapshot['unavailable'] = [];
   const counts: Record<string, number> = {};
-  const sites = new Set<unknown>();
+  const included = { sites: new Set(), documents: new Set(), originals };
   async function* exportData() {
     const sets = partitions(db, org, unavailable, signal, check);
     yield '{';
@@ -206,7 +237,7 @@ export function cloudBackupContents(db: Database, org: string, signal: AbortSign
       counts[name] = 0;
       yield (index ? ',' : '') + JSON.stringify(name) + ':[';
       for await (const row of rows) {
-        if (!includeBackupRow(name, row, sites, originals)) continue;
+        if (!includeBackupRow(name, row, included)) continue;
         yield (counts[name]++ ? ',' : '') + JSON.stringify(row);
       }
       yield ']';

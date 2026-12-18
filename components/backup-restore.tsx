@@ -3,26 +3,61 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import type { BackupInspection, RestoreResult, RestoreSubmission } from '@/lib/backup-restore';
+import type { DocumentRestoreResult } from '@/lib/backup-document-restore';
 import { Drawer, focusOnDialogOpen } from './editor';
 import styles from './backup-settings.module.css';
 
-async function submit(org: string, inspection: BackupInspection, operation: RestoreSubmission['operation'], signal: AbortSignal) {
+type RestoreSummary = RestoreResult & DocumentRestoreResult;
+
+async function submit(org: string, inspection: BackupInspection, operation: RestoreSubmission['operation'], signal: AbortSignal,
+  onStep?: (message: string) => void): Promise<RestoreSummary> {
   const { buildRestoreSubmission, restoreDataLimits, restoreResultSchema } = await import('@/lib/backup-restore');
+  const { buildDocumentRestoreBatches, documentRestoreResultSchema } = await import('@/lib/backup-document-restore');
   const body = JSON.stringify(buildRestoreSubmission(inspection, operation));
   if (new TextEncoder().encode(body).length > restoreDataLimits.requestBytes) throw new Error('I dati superano il limite di un singolo ripristino.');
-  const response = await fetch('/api/backup/restore?' + new URLSearchParams({ azienda: org }), {
-    signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-  });
-  const result = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(result?.error || 'Ripristino non disponibile. Riprova.');
-  return restoreResultSchema.parse(result);
+  const path = '/api/backup/restore?' + new URLSearchParams({ azienda: org });
+  async function send(batch: string) {
+    const response = await fetch(path, {
+      signal, method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: batch,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || 'Ripristino non disponibile. Riprova.');
+    return result;
+  }
+  // Validate all batches before applying the first transaction.
+  const batches = [...buildDocumentRestoreBatches(inspection, operation)];
+  const base = restoreResultSchema.parse(await send(body));
+  const documentResults: DocumentRestoreResult = {};
+  for (const [index, batch] of batches.entries()) {
+    onStep?.(`Dati documentali · gruppo ${index + 1} di ${batches.length}`);
+    try {
+      const partial = documentRestoreResultSchema.parse(await send(batch));
+      for (const key of ['document_registry', 'document_content', 'document_links'] as const) {
+        const result = partial[key];
+        if (!result) continue;
+        const previous = documentResults[key];
+        documentResults[key] = previous ? {
+          ready: previous.ready + result.ready,
+          duplicates: previous.duplicates + result.duplicates,
+          blocked: previous.blocked + result.blocked,
+        } : result;
+      }
+    } catch (failure) {
+      if (operation === 'restore' && !signal.aborted) {
+        const message = failure instanceof Error ? failure.message : 'Ripristino non disponibile.';
+        throw new Error(`${message} I gruppi già completati sono salvati. Puoi riprendere dallo stesso ZIP.`);
+      }
+      throw failure;
+    }
+  }
+  return { ...base, ...documentResults };
 }
 
 export function BackupRestore({ identity }: { identity: Identity }) {
   const [backup, setBackup] = useState<BackupInspection | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
-  const [preview, setPreview] = useState<RestoreResult | null>(null);
-  const [applied, setApplied] = useState<RestoreResult | null>(null);
+  const [preview, setPreview] = useState<RestoreSummary | null>(null);
+  const [applied, setApplied] = useState<RestoreSummary | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
@@ -43,7 +78,7 @@ export function BackupRestore({ identity }: { identity: Identity }) {
       setBackup(inspection); setLabels(backupDatasetLabels);
       if (!identity.demo && inspection.manifest.source === 'supabase' && inspection.manifest.organization.id === identity.org.id) {
         setBusy('Confronto con i dati aziendali…');
-        setPreview(await submit(identity.org.id, inspection, 'preview', controller.signal));
+        setPreview(await submit(identity.org.id, inspection, 'preview', controller.signal, setBusy));
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Impossibile leggere il backup.');
@@ -56,7 +91,7 @@ export function BackupRestore({ identity }: { identity: Identity }) {
     operation.current = controller;
     setError(''); setBusy('Ripristino in corso…');
     try {
-      setApplied(await submit(identity.org.id, backup, 'restore', controller.signal));
+      setApplied(await submit(identity.org.id, backup, 'restore', controller.signal, setBusy));
       setConfirm(false);
       requestAnimationFrame(() => resultHeading.current?.focus());
     } catch (failure) {
@@ -75,7 +110,8 @@ export function BackupRestore({ identity }: { identity: Identity }) {
   const restorable = preview ? Object.values(preview).reduce((total, item) => total + item.ready, 0) : 0;
   return <section className={styles.restore} aria-labelledby="restore-backup-title">
     <h3 id="restore-backup-title">Verifica e ripristina backup</h3>
-    <p className={styles.info}>Lo ZIP viene verificato sul dispositivo. Il ripristino da qui aggiunge clienti, cantieri e interventi assenti dell’azienda originale. Gli interventi richiedono i nominativi collegati già presenti in azienda.</p>
+    <p className={styles.info}>Lo ZIP viene verificato sul dispositivo. Il ripristino aggiunge clienti, cantieri e interventi assenti dell’azienda originale. Gli interventi richiedono i nominativi collegati già presenti in azienda.</p>
+    <p className={styles.info}>Puoi recuperare metadati e collegamenti mancanti per i documenti già presenti. Pagine e trascrizioni richiedono un originale con la stessa impronta e versione di estrazione.</p>
     <p className={styles.info}>Gli altri archivi e gli allegati sono consultabili nello ZIP. Per recuperare un’azienda completa servono il backup del database e una copia degli originali di Supabase Storage.</p>
     <label className={styles.zipInput}>Seleziona il backup ZIP <input type="file" accept=".zip,application/zip" disabled={confirm || Boolean(busy)}
       onChange={event => {

@@ -6,7 +6,7 @@ const endOfDirectory = 0x06054b50;
 const centralFile = 0x02014b50;
 const localFile = 0x04034b50;
 
-const allowedPath = /^(?:(?:dati|impostazioni|manifesto)\.json|allegati\/(?:intake|estimate-pdf)\/[0-9a-f-]{36}\.(?:pdf|jpg|png|webp))$/i;
+const allowedPath = /^(?:(?:dati|impostazioni|manifesto)\.json|allegati\/(?:intake|estimate-pdf)\/[0-9a-f-]{36}\.(?:pdf|jpg|png|webp|docx|xlsx|csv|txt|xml))$/i;
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
   for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
   return value;
