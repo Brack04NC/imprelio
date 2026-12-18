@@ -14,7 +14,7 @@ const action = z.discriminatedUnion('action', [
       .min(5).max(250).regex(/^[^\x00-\x1f\x7f/\\]+$/), mime_type: documentMimeSchema,
     size_bytes: z.number().int().min(1).max(documentMaxBytes), site_id: identifier.nullable(),
   }),
-  z.strictObject({ action: z.literal('finish'), id: identifier, extraction: documentExtractionSchema }),
+  z.strictObject({ action: z.literal('finish'), id: identifier, extraction: documentExtractionSchema, search_excluded: z.boolean().optional() }),
   z.strictObject({ action: z.literal('attach-estimate'), id: identifier, extraction: documentExtractionSchema }),
 ]);
 
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
     const operation = parsed.data;
     switch (operation.action) {
       case 'prepare': return json(await prepareDocument(db, org.data, operation));
-      case 'finish': return json({ entry: await finishDocument(db, org.data, operation.id, operation.extraction) });
+      case 'finish': return json({ entry: await finishDocument(db, org.data, operation.id, operation.extraction, operation.search_excluded) });
       case 'attach-estimate': return json({ entry: await attachEstimateDocument(db, org.data, operation.id, operation.extraction) });
     }
   } catch (error) { return handleError(error); }

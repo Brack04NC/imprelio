@@ -213,17 +213,18 @@ export async function verifiedDocumentOriginal(db: Pick<Database, 'storage'>, or
   return (await verifiedOriginalVersion(db, org, id, source, mime, expiresIn)).url;
 }
 
-export async function finishDocument(db: Database, org: string, id: string, extraction: DocumentExtraction) {
+export async function finishDocument(db: Database, org: string, id: string, extraction: DocumentExtraction, excludeFromSearch = false) {
   const { data: row, error } = await db.from('document_imports').select(intakeFields)
     .eq('organization_id', org).eq('id', id).maybeSingle().overrideTypes<ImportRow, { merge: false }>();
   if (error) throw error;
   if (!row) throw failure('not_found', 404, 'Caricamento non disponibile.');
-  if (row.uploaded_at) return intakeEntry(row);
+  if (row.uploaded_at && !excludeFromSearch) return intakeEntry(row);
   if (row.kind !== extraction.kind) throw failure('invalid_file', 422, 'La categoria del documento non coincide con il caricamento.');
 
   // The finalization RPC verifies private Storage metadata against the reservation.
   // The worker reports damaged or unsupported contents while preserving the original.
-  const { data: saved, error: finishError } = await db.rpc('imprelio_finish_document', {
+  const { data: saved, error: finishError } = await db.rpc(
+    excludeFromSearch ? 'imprelio_finish_private_document' : 'imprelio_finish_document', {
     org, file_id: id, document_data: extraction,
   });
   if (finishError) throw finishError;

@@ -28,6 +28,41 @@ set allowed_mime_types = array[
 ]
 where id = 'document-originals';
 
+create function public.imprelio_finish_private_document(org uuid, file_id uuid, document_data jsonb)
+returns jsonb language plpgsql security invoker set search_path = '' as $$
+declare
+  saved jsonb;
+  document_id uuid;
+begin
+  saved := public.imprelio_finish_document(org, file_id, document_data);
+  if saved is null then return null; end if;
+  select r.id into document_id from public.document_registry r
+    where r.organization_id = org and r.source = 'intake' and r.source_id = file_id;
+  if document_id is null then
+    raise exception 'Documento non disponibile nel registro' using errcode = 'P0002';
+  end if;
+  perform public.imprelio_document_update(org, document_id, '{"search_excluded":true}'::jsonb);
+  return saved;
+end;
+$$;
+revoke all on function public.imprelio_finish_private_document(uuid,uuid,jsonb) from public, anon, authenticated;
+grant execute on function public.imprelio_finish_private_document(uuid,uuid,jsonb) to authenticated;
+
+create function imprelio_private.revoke_shares_on_document_exclusion()
+returns trigger language plpgsql security definer set search_path = '' as $$
+begin
+  update imprelio_private.document_shares s set revoked_at = clock_timestamp()
+    where s.organization_id = new.organization_id and s.source = new.source
+      and s.document_id = new.source_id and s.revoked_at is null;
+  return new;
+end;
+$$;
+revoke all on function imprelio_private.revoke_shares_on_document_exclusion()
+  from public, anon, authenticated, service_role;
+create trigger document_registry_stop_sharing after update of search_excluded on public.document_registry
+  for each row when (new.search_excluded and not old.search_excluded and new.source in ('intake','estimate-pdf'))
+  execute function imprelio_private.revoke_shares_on_document_exclusion();
+
 create or replace function imprelio_private.can_access_document_original(object_name text, for_upload boolean)
 returns boolean language plpgsql stable security definer set search_path = '' as $$
 begin
@@ -60,6 +95,10 @@ returns jsonb language sql stable set search_path = '' as $$
       where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
         and file.mime_type in ('application/pdf', 'image/jpeg', 'image/png', 'image/webp')
         and not exists (
+          select from public.document_registry r where r.organization_id = org and r.source = 'intake'
+            and r.source_id = file.id and r.search_excluded
+        )
+        and not exists (
           select from imprelio_private.trashed_records t where t.organization_id = org
             and ((t.entity = 'document_import' and t.id = file.id) or (t.entity = 'site' and t.id = file.site_id))
         )
@@ -68,6 +107,10 @@ returns jsonb language sql stable set search_path = '' as $$
       select jsonb_build_object('file_name', file.file_name, 'mime_type', 'application/pdf', 'size_bytes', file.size_bytes)
       from public.estimate_pdf_files as file
       where file.organization_id = org and file.id = file_id and file.uploaded_at is not null
+        and not exists (
+          select from public.document_registry r where r.organization_id = org and r.source = 'estimate-pdf'
+            and r.source_id = file.id and r.search_excluded
+        )
         and not exists (
           select from imprelio_private.trashed_records t where t.organization_id = org
             and ((t.entity = 'estimate_pdf' and t.id = file.id) or (t.entity = 'site' and t.id = file.site_id))

@@ -41,6 +41,8 @@ Vercel invoca `GET /api/document-index-cron` una volta al giorno come recupero. 
 
 L'elaborazione è locale al worker e usa risorse Node.js. Le ricerche interrogano l'indice, le corrispondenze autorizzate e i dati collegati. Le trascrizioni integrali sono disponibili in dettaglio. La PWA usa la ricerca e l'indicizzazione online. La cache pubblica conserva solo gli asset già previsti dal service worker.
 
+Per un originale che contiene dati sanitari o informazioni riservate, selezionare **Escludi dall’indicizzazione** durante il caricamento. L'esclusione vale prima che il worker possa leggere il file. È disponibile anche nei metadati dei documenti già registrati. L'esclusione revoca le condivisioni pubbliche esistenti. La ricerca usa fonti gestionali consentite e controlla i permessi dei collegamenti. La classificazione del contenuto di un file o di un campo a testo libero resta a carico di chi lo inserisce.
+
 ## Pubblicazione su autorizzazione
 
 1. Partire dal ramo `recovery/documenti-ocr-ricerca`. Verificare prima la build, i ruoli e i percorsi Storage in un progetto Supabase separato con dati sintetici o autorizzati.

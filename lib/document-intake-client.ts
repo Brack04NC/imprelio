@@ -33,6 +33,7 @@ type DocumentUpload = {
   kind: DocumentKind;
   site_id: string | null;
   extraction: DocumentExtraction;
+  search_excluded?: boolean;
 };
 
 type Preparation = { entry: DocumentEntry } | { uploadUrl: string | null };
@@ -194,7 +195,7 @@ export async function saveImportedDocument(identity: Identity, upload: DocumentU
     } catch { uploadFailed = true; }
   }
   let result: { entry: DocumentEntry };
-  try { result = await write(organization, { action: 'finish', id, extraction }); }
+  try { result = await write(organization, { action: 'finish', id, extraction, search_excluded: upload.search_excluded }); }
   catch (failure) {
     if (uploadFailed && failure instanceof DocumentIntakeError && failure.status === 409) {
       throw new DocumentIntakeError('Caricamento del file non riuscito. Riprova.');

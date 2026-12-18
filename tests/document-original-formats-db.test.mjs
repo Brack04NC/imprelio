@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { openReferenceSchema } from '../scripts/schema-di-riferimento.mjs';
 import { canPreviewDocument, documentExtensionByMime, documentMimeForName } from '../lib/document-intake.ts';
@@ -48,4 +47,19 @@ test('I nuovi formati usano lo stesso bucket privato, senza duplicare gli origin
     await db.exec('reset role');
     assert.deepEqual((await db.query("select imprelio_private.share_document_metadata($1,'intake',$2) as metadata", [org, id])).rows, [{ metadata: null }]);
   }
+
+  const restricted = randomUUID();
+  await signIn(admin);
+  await db.query("select public.imprelio_prepare_document($1,$2,'other','Riservato.pdf','application/pdf',42,null)", [org, restricted]);
+  await db.exec('reset role');
+  await db.query("insert into storage.objects (bucket_id,name,metadata) values ('document-originals',$1,$2)",
+    [org + '/' + restricted + '.pdf', { size: 42, mimetype: 'application/pdf' }]);
+  await signIn(admin);
+  await db.query('select public.imprelio_finish_private_document($1,$2,$3)', [org, restricted, extraction]);
+  const { rows } = await db.query('select search_excluded from public.document_registry where source_id = $1', [restricted]);
+  assert.deepEqual(rows, [{ search_excluded: true }]);
+  const { rows: [found] } = await db.query("select public.imprelio_search_documents($1,'Riservato') as result", [org]);
+  assert.deepEqual(found.result.results, []);
+  await db.exec('reset role');
+  assert.deepEqual((await db.query("select imprelio_private.share_document_metadata($1,'intake',$2) as metadata", [org, restricted])).rows, [{ metadata: null }]);
 });

@@ -37,6 +37,7 @@ type Draft = {
   file: File;
   site: string;
   extraction: DocumentExtraction | null;
+  searchExcluded?: boolean;
 };
 
 function formatSize(bytes: number) {
@@ -384,12 +385,14 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
     setEditorError('');
     try {
       const entry = await saveImportedDocument(identity,
-        { id: draft.id, file: draft.file, kind: extraction.kind, site_id: draft.site || null, extraction });
+        { id: draft.id, file: draft.file, kind: extraction.kind, site_id: draft.site || null, extraction,
+          search_excluded: draft.searchExcluded });
       const prepend = (previous: DocumentSummary[]) => [summarizeDocument(entry), ...previous.filter(item => item.id !== entry.id || item.source !== entry.source)];
       if (demo) setDemoEntries(previous => prepend(previous ?? []));
       else setEntries(previous => prepend(previous).slice(0, documentPageSize));
       setSearch(''); setKindFilter(''); setPage(1);
-      setNotice(demo ? 'Documento e originale salvati.' : 'Originale salvato. I risultati dell’elaborazione saranno disponibili in Tutti.');
+      setNotice(demo || draft.searchExcluded ? 'Documento e originale salvati.'
+        : 'Originale salvato. I risultati dell’elaborazione saranno disponibili in Tutti.');
       closeEditor('archive');
     } catch (failure) {
       if (failure instanceof DocumentIntakeError && failure.code === 'migration_missing') {
@@ -491,6 +494,13 @@ export function DocumentIntake({ identity, sites, initialKind, initialSite, init
               {siteOptions.map(site => <option value={site.id} key={site.id}>{[site.name, site.city].filter(Boolean).join(' · ')}</option>)}
             </select></label>
             {sitesError && <button type="button" className="button secondary" onClick={() => setSiteAttempt(value => value + 1)}>Riprova a caricare i cantieri</button>}
+            {!demo && <label>
+              <span><input type="checkbox" checked={draft.searchExcluded ?? false} onChange={event => {
+                const searchExcluded = event.currentTarget.checked;
+                setDraft(previous => previous ? { ...previous, searchExcluded } : previous);
+              }}/> Escludi dall’indicizzazione</span>
+              <small>Seleziona per i documenti con dati sanitari o informazioni riservate. L’originale resta consultabile dagli utenti autorizzati.</small>
+            </label>}
             {demo && <details className={styles.transcript}><summary>Testo riconosciuto</summary>
               <label>Testo<textarea value={fields.text} rows={7} maxLength={documentFieldLimits.text} onChange={event => changeField('text', event.target.value)}/></label>
             </details>}
