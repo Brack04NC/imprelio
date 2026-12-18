@@ -11,6 +11,9 @@ declare
   page integer;
   relation_type text;
   relation_id uuid;
+  relation_key text;
+  planned_links jsonb := '{}';
+  document_plan jsonb;
   fingerprint_matches boolean;
   has_additions boolean;
   backup_tags text[];
@@ -51,8 +54,15 @@ begin
       continue;
     end if;
     fingerprint_matches := not doc.search_excluded and doc.status in ('ready','review','error')
+      and doc.processing_error is distinct from 'original_missing'
       and doc.checksum is not null and doc.checksum is not distinct from entry->>'checksum'
-      and doc.extractor_version is not null and doc.extractor_version is not distinct from entry->>'extractor_version';
+      and doc.extractor_version is not null and doc.extractor_version is not distinct from entry->>'extractor_version'
+      and doc.source in ('intake','estimate-pdf')
+      and exists (select from storage.objects s
+        where s.bucket_id = case doc.source when 'intake' then 'document-originals' else 'estimate-source-pdfs' end
+          and s.name = org::text || '/' || doc.source_id::text
+            || case doc.source when 'intake' then imprelio_private.document_file_suffix(doc.mime_type) else '.pdf' end
+          and s.metadata->>'size' = doc.size_bytes::text and lower(s.metadata->>'mimetype') = doc.mime_type);
 
     if dataset = 'document_registry' then
       if exists (select from jsonb_each(entry) as v where
@@ -132,9 +142,16 @@ begin
         blocked := blocked + 1;
         continue;
       end if;
-      if exists (select from public.document_links l where l.organization_id = org and l.document_id = doc.id
-        and l.target_type = relation_type and l.target_id = relation_id) then
+      relation_key := relation_type || ':' || relation_id::text;
+      document_plan := coalesce(planned_links->(doc.id::text),'[]'::jsonb);
+      if document_plan ? relation_key or exists (select from public.document_links l
+        where l.organization_id = org and l.document_id = doc.id and l.target_type = relation_type and l.target_id = relation_id) then
         duplicates := duplicates + 1;
+        continue;
+      end if;
+      if 100 <= jsonb_array_length(document_plan) + (select count(*) from public.document_links l
+        where l.organization_id = org and l.document_id = doc.id) then
+        blocked := blocked + 1;
         continue;
       end if;
       if apply_restore then
@@ -142,6 +159,8 @@ begin
         values (org, doc.id, relation_type, relation_id)
         on conflict do nothing;
         if not found then duplicates := duplicates + 1; continue; end if;
+      else
+        planned_links := jsonb_set(planned_links, array[doc.id::text], document_plan || to_jsonb(relation_key));
       end if;
     end if;
     ready := ready + 1;

@@ -73,6 +73,9 @@ test('Ripristino documentale amministrativo, additivo, idempotente e vincolato a
   await db.query(`update public.document_registry
     set checksum=$1, extractor_version=$2, status='ready', page_count=3, notes='Nota locale'
     where organization_id=$3 and source_id=$4`, [checksum, extractorVersion, org, source]);
+  const key = `${org}/${source}.pdf`;
+  await db.query("insert into storage.objects (bucket_id,name,metadata) values ('document-originals',$1,$2)",
+    [key, { size: 32, mimetype: 'application/pdf' }]);
   await db.query(`insert into public.document_content
     (organization_id,document_id,page_number,native_text)
     select organization_id,id,1,'Pagina locale' from public.document_registry where source_id=$1`, [source]);
@@ -107,6 +110,21 @@ test('Ripristino documentale amministrativo, additivo, idempotente e vincolato a
   const links = [client, otherClient].map(target => ({ ...record, target_type: 'client', target_id: target }));
   assert.deepEqual(await restore(org, 'restore', 'document_links', links), count(1, 0, 1));
   assert.deepEqual((await db.query('select target_id from public.document_links')).rows, [{ target_id: client }]);
+  await db.exec('reset role');
+  const otherTargets = Array.from({ length: 100 }, randomUUID);
+  await db.query(`insert into public.clients (organization_id,id,name)
+    select $1,id,'Cliente prova ' || row_number() over () from unnest($2::uuid[]) as entry(id)`, [org, otherTargets]);
+  await db.query(`insert into public.document_links (organization_id,document_id,target_type,target_id)
+    select r.organization_id,r.id,'client',target from public.document_registry r cross join unnest($1::uuid[]) target
+    where r.organization_id=$2 and r.source_id=$3`, [otherTargets.slice(0, 98), org, source]);
+  await db.query("delete from storage.objects where bucket_id='document-originals' and name=$1", [key]);
+  await db.exec('set role authenticated');
+  assert.deepEqual(await restore(org, 'preview', 'document_content', [pages[1]]), count(0, 0, 1));
+  const aboveLimit = [otherTargets[98], otherTargets[98], otherTargets[99]]
+    .map(target => ({ ...record, target_type: 'client', target_id: target }));
+  assert.deepEqual(await restore(org, 'preview', 'document_links', aboveLimit), count(1, 1, 1));
+  assert.deepEqual(await restore(org, 'restore', 'document_links', aboveLimit), count(1, 1, 1));
+  assert.deepEqual(await restore(org, 'restore', 'document_links', aboveLimit), count(0, 2, 1));
   await db.exec('reset role');
   await db.query('delete from public.document_imports where organization_id=$1 and id=$2', [org, source]);
   await db.exec('set role authenticated');
