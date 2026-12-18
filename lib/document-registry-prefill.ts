@@ -65,4 +65,3 @@ export function draftFrom(document: RegistryDocument): OperationDocumentDraft | 
     date: fields.date || '', siteId: document.site_id, fields: draftFields, lines,
   };
 }
-

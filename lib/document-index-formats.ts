@@ -49,6 +49,7 @@ export type InvoiceFields = {
 type DocumentSections = {
   sections: string[];
   metadata: IndexMetadata;
+  limited?: boolean;
   structured?: { invoices: InvoiceFields[]; partial: boolean };
 };
 
@@ -84,6 +85,70 @@ function readXml(xml: string, handler: XmlHandlers) {
     path.pop();
   });
   parser.write(xml).close();
+}
+
+export function readPhotoXmp(source: string | undefined): IndexMetadata {
+  if (!source || source.length > 128_000) return {};
+  const fields: IndexMetadata = {};
+  const subjects: string[] = [];
+  let subject = '';
+  try {
+    readXml(source, {
+      open(path) { if (path.at(-1) === 'li') subject = ''; },
+      text(path, value) {
+        if (path.includes('subject')) subject = cleanIndexText(subject + value, 50);
+        if (path.includes('title') && !fields.title) fields.title = cleanIndexText(value, 250);
+        if (path.includes('creator') && !fields.author) fields.author = cleanIndexText(value, 250);
+        if (path.includes('description') && !fields.description) fields.description = cleanIndexText(value, 1000);
+        if (path.at(-1) === 'CreateDate') fields.createdAt = cleanIndexText(value, 100);
+        if (path.at(-1) === 'ModifyDate') fields.modifiedAt = cleanIndexText(value, 100);
+      },
+      close(path) {
+        if (path.at(-1) === 'li' && path.includes('subject') && subject && subjects.length < 20) subjects.push(subject);
+      },
+    });
+  } catch { return {}; }
+  if (subjects.length) fields.keywords = subjects;
+  return fields;
+}
+
+export function readPhotoExif(bytes: Buffer | undefined): IndexMetadata {
+  if (!bytes) return {};
+  const start = bytes.subarray(0, 6).equals(Buffer.from('Exif\0\0')) ? 6 : 0;
+  const tiff = bytes.subarray(start);
+  if (tiff.byteLength < 8) return {};
+  const order = tiff.toString('ascii', 0, 2);
+  if (order !== 'II' && order !== 'MM') return {};
+  const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
+  const little = order === 'II';
+  const u16 = (offset: number) => view.getUint16(offset, little);
+  const u32 = (offset: number) => view.getUint32(offset, little);
+  if (u16(2) !== 42) return {};
+  const fields: IndexMetadata = {};
+  let details: number | undefined;
+  function readDirectory(offset: number, root: boolean) {
+    if (offset > tiff.byteLength - 2) return;
+    const count = u16(offset);
+    if (count > 1024 || offset + 2 + count * 12 > tiff.byteLength) return;
+    for (let i = 0; i < count; i++) {
+      const entry = offset + 2 + i * 12;
+      const tag = u16(entry);
+      const kind = u16(entry + 2);
+      const length = u32(entry + 4);
+      if (root && tag === 0x8769 && kind === 4 && length === 1) details = u32(entry + 8);
+      if (kind !== 2 || length < 1 || length > 1024) continue;
+      const pointer = length <= 4 ? entry + 8 : u32(entry + 8);
+      if (pointer + length > tiff.byteLength) continue;
+      const value = cleanIndexText(tiff.toString('utf8', pointer, pointer + length), 250);
+      if (root && tag === 0x010e) fields.description = value;
+      if (root && tag === 0x013b) fields.author = value;
+      if (root && tag === 0x0132) fields.modifiedAt = value;
+      if (!root && tag === 0x9003) fields.createdAt = value;
+    }
+  }
+  readDirectory(u32(4), true);
+  if (details) readDirectory(details, false);
+  return fields;
 }
 
 function splitIntoSections(text: string) {
@@ -122,6 +187,7 @@ function officeCoreMetadata(xml: string | null): IndexMetadata {
 const maxZipEntries = 3000;
 const maxOfficeXmlBytes = 16 * 1024 * 1024;
 const maxOfficeTotalBytes = 32 * 1024 * 1024;
+const maxWorkbookIndexChars = 6_000_000;
 const encryptedOfficeSignature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 
 async function zipDirectory(bytes: Buffer): Promise<{ zip: ZipFile; entries: Map<string, Entry> }> {
@@ -246,10 +312,20 @@ export function readXlsx(bytes: Buffer, signal: AbortSignal): Promise<DocumentSe
       });
     }
     const sections: string[] = [];
+    let remaining = maxWorkbookIndexChars;
+    let limited = false;
     for (const sheet of sheets) {
+      if (remaining === 0) { limited = true; break; }
       const xml = await part(sheet.key);
       if (!xml) throw new DocumentIndexInputError('invalid_format');
-      const cells = [sheet.name + '\n'];
+      const cells: string[] = [];
+      function append(text: string) {
+        if (text.length > remaining) limited = true;
+        if (remaining === 0) return;
+        cells.push(text.slice(0, remaining).replace(/[\ud800-\udbff]$/, ''));
+        remaining -= Math.min(remaining, text.length);
+      }
+      append(sheet.name + '\n');
       let value = '';
       let type = '';
       readXml(xml, {
@@ -260,13 +336,13 @@ export function readXlsx(bytes: Buffer, signal: AbortSignal): Promise<DocumentSe
         },
         close(path) {
           // Formulae are never evaluated and linked workbooks are never opened.
-          if (path.at(-1) === 'c') cells.push((type === 's' ? shared[Number(value)] ?? '' : cleanIndexText(value)) + '\t');
-          if (path.at(-1) === 'row') cells.push('\n');
+          if (path.at(-1) === 'c') append((type === 's' ? shared[Number(value)] ?? '' : cleanIndexText(value)) + '\t');
+          if (path.at(-1) === 'row') append('\n');
         },
       });
       sections.push(...splitIntoSections(cells.join('')));
     }
-    return { metadata, sections: sections.length ? sections : [''] };
+    return { metadata, limited, sections: sections.length ? sections : [''] };
   });
 }
 

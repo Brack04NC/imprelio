@@ -65,4 +65,3 @@ export async function readDocumentJson(request: Request, limit = jsonBodyLimit):
     throw invalidDocumentRequest();
   } finally { reader.releaseLock(); }
 }
-

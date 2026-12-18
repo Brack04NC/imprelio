@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { deflateSync } from 'node:zlib';
 import { createCanvas } from '@napi-rs/canvas';
 import { downloadZip } from 'client-zip';
+import sharp from 'sharp';
 import { openIndexDocument, summarizeIndexedDocument } from '../lib/document-index-extraction.ts';
 import { cleanIndexText, DocumentIndexInputError } from '../lib/document-index-formats.ts';
 
@@ -83,6 +84,15 @@ test('JPEG, PNG e WebP possono passare al riconoscimento OCR locale', async () =
   }
 });
 
+test('i metadati delle immagini conservano autore e descrizione disponibili', async () => {
+  const png = await sampleCanvas().encode('png');
+  const jpeg = await sharp(png).withExif({ IFD0: { Artist: 'Ufficio Prova', ImageDescription: 'Scansione sintetica' } }).jpeg().toBuffer();
+  const file = await openIndexDocument(jpeg, 'esempio.jpg', 'image/jpeg', signal());
+  assert.equal(file.metadata.author, 'Ufficio Prova');
+  assert.equal(file.metadata.description, 'Scansione sintetica');
+  await file.close();
+});
+
 test('PDF misto conserva separatamente testo nativo e riconoscimento della scansione', async () => {
   const canvas = sampleCanvas();
   const color = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -131,6 +141,20 @@ test('XLSX risolve fogli e stringhe condivise e legge i risultati delle celle', 
   });
   const file = await openIndexDocument(bytes, 'costi.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', signal());
   assert.match((await file.readPage(1, signal())).nativeText, /Riepilogo\s+Pannello dimostrativo\s+42/);
+  await file.close();
+});
+
+test('XLSX ripetitivo segnala un estratto parziale dopo il limite di indicizzazione', async () => {
+  const bytes = await zip({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Riepilogo" r:id="rId3"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId3" Target="worksheets/sheet7.xml" Type="https://example.invalid/worksheet"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst><si><t>' + 'Elenco sintetico. '.repeat(1300) + '</t></si></sst>',
+    'xl/worksheets/sheet7.xml': '<worksheet><sheetData>' + '<row><c t="s"><v>0</v></c></row>'.repeat(280) + '</sheetData></worksheet>',
+  });
+  const file = await openIndexDocument(bytes, 'registro.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', signal());
+  assert.equal(file.limited, true);
+  assert.ok(file.pageCount > 1 && file.pageCount < 300);
+  assert.match((await file.readPage(1, signal())).nativeText, /Riepilogo/);
   await file.close();
 });
 

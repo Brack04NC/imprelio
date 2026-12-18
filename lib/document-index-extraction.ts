@@ -9,7 +9,8 @@ import { parseDocumentText } from './document-extraction-fields.ts';
 import { documentMaxBytes } from './document-intake.ts';
 import { estimatePlainText } from './estimate-import.ts';
 import { cleanIndexText, DocumentIndexInputError, type IndexMetadata, type InvoiceFields,
-  indexPageCountLimit, indexPageTextLimit, metadataKeywords, readDocx, readFatturaPa, readPlainText, readXlsx } from './document-index-formats.ts';
+  indexPageCountLimit, indexPageTextLimit, metadataKeywords, readDocx, readFatturaPa, readPhotoExif, readPhotoXmp,
+  readPlainText, readXlsx } from './document-index-formats.ts';
 
 export const documentExtractorVersion = '1';
 const maxRasterPixels = 40_000_000;
@@ -22,6 +23,7 @@ type ExtractedDocument = {
   format: Format;
   pageCount: number;
   metadata: IndexMetadata;
+  limited?: boolean;
   structured?: { invoices: InvoiceFields[]; partial: boolean };
   readPage(number: number, signal: AbortSignal): Promise<DocumentIndexPage>;
   close(): Promise<void>;
@@ -178,12 +180,15 @@ async function openImage(bytes: Buffer, expected: string): Promise<ExtractedDocu
   const image = await input.metadata();
   if (image.format !== expected) throw new DocumentIndexInputError('invalid_format');
   const comments = new Map((image.comments ?? []).map(({ keyword, text }) => [keyword.toLowerCase(), text]));
+  const exif = readPhotoExif(image.exif);
+  const xmp = readPhotoXmp(image.xmpAsString);
   const metadata = {
-    title: cleanIndexText(comments.get('title'), 250),
-    author: cleanIndexText(comments.get('author'), 250),
-    description: cleanIndexText(comments.get('description'), 1000),
-    keywords: metadataKeywords(comments.get('keywords')),
-    createdAt: cleanIndexText(comments.get('creation time'), 100) || undefined,
+    title: cleanIndexText(comments.get('title'), 250) || xmp.title,
+    author: cleanIndexText(comments.get('author'), 250) || xmp.author || exif.author,
+    description: cleanIndexText(comments.get('description'), 1000) || xmp.description || exif.description,
+    keywords: comments.has('keywords') ? metadataKeywords(comments.get('keywords')) : xmp.keywords,
+    createdAt: cleanIndexText(comments.get('creation time'), 100) || xmp.createdAt || exif.createdAt,
+    modifiedAt: xmp.modifiedAt || exif.modifiedAt,
     width: image.width, height: image.pageHeight ?? image.height, orientation: image.orientation,
   };
   return {
@@ -223,7 +228,7 @@ export async function openIndexDocument(bytes: Buffer, fileName: string, mime: s
       case 'txt': format = extension; result = readPlainText(bytes); break;
       default: throw new DocumentIndexInputError('unsupported_format');
     }
-    return { format, pageCount: result.sections.length, metadata: result.metadata, structured: result.structured,
+    return { format, pageCount: result.sections.length, metadata: result.metadata, limited: result.limited, structured: result.structured,
       async readPage(number, working) { working.throwIfAborted(); return indexedPage(result.sections[number - 1] ?? ''); },
       async close() {} };
   } catch (error) {

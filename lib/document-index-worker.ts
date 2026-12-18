@@ -133,7 +133,7 @@ async function processClaim(db: Database, claim: Claim, until: number) {
       next++;
     }
     const sample = await indexedSample(db, claim);
-    const incomplete = sample.truncated || document.pageCount > pageCount || document.structured?.partial;
+    const incomplete = document.limited || sample.truncated || document.pageCount > pageCount || document.structured?.partial;
     const empty = !sample.text.trim() && document.pageCount <= 2;
     const extracted = summarizeIndexedDocument(document, claim.file_name, sample.text);
     await finish(incomplete ? 'extraction_limit' : empty ? 'empty_content' : null, false, extracted);
