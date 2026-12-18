@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
     if (!db || identity?.org.id !== org.data) return forbidden();
     if (id.data && bucket.data) {
       if (view === 'detail') return json({ entry: await readDocumentDetails(db, org.data, id.data, bucket.data) });
-      const url = await openDocument(db, org.data, id.data, bucket.data);
+      const url = await openDocument(db, org.data, id.data, bucket.data, params.get('download') === '1');
       return NextResponse.redirect(url, { status: 302, headers: { ...headers, 'Referrer-Policy': 'no-referrer' } });
     }
     if (view === 'sites') return json({ sites: await readArchiveSites(db, org.data) });

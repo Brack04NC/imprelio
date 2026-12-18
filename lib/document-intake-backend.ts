@@ -3,7 +3,8 @@ import 'server-only';
 import { z } from 'zod';
 import type { database } from './backend';
 import {
-  blankDocumentFields, documentEntrySchema, documentExtractionSchema, documentPageSchema, type DocumentSite, type DocumentKind, type DocumentEntry, type DocumentExtraction,
+  blankDocumentFields, canPreviewDocument, documentEntrySchema, documentExtensionByMime, documentExtractionSchema,
+  documentPageSchema, type DocumentSite, type DocumentKind, type DocumentEntry, type DocumentExtraction,
 } from './document-intake';
 
 type Database = Awaited<ReturnType<typeof database>>;
@@ -20,7 +21,6 @@ type EstimateRow = z.infer<typeof estimateRowSchema>;
 const originals = 'document-originals';
 const estimateOriginals = 'estimate-source-pdfs';
 const names = { intake: originals, 'estimate-pdf': estimateOriginals };
-const extensions = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' } as const;
 const intakeFields = 'id,kind,file_name,mime_type,size_bytes,site_id,created_at,uploaded_at,extraction';
 const estimateFields = 'id,file_name,size_bytes,site_id,created_at,uploaded_at,document_extraction,sites!inner(id)';
 const pageSize = 250;
@@ -53,7 +53,7 @@ export function documentIntakeFailure(error: unknown) {
 }
 
 function objectKey(org: string, id: string, mime: Reservation['mime_type']) {
-  return `${org}/${id}.${extensions[mime]}`;
+  return `${org}/${id}${documentExtensionByMime[mime]}`;
 }
 
 function intakeEntry(row: ImportRow): DocumentEntry {
@@ -184,8 +184,9 @@ function hasSignature(bytes: Uint8Array, mime: Reservation['mime_type']) {
 }
 
 export async function verifiedOriginalVersion(db: Pick<Database, 'storage'>, org: string, id: string, source: Source,
-  mime: Reservation['mime_type'], expiresIn = signedReadSeconds) {
-  const { data, error } = await db.storage.from(names[source]).createSignedUrl(objectKey(org, id, mime), expiresIn);
+  mime: Reservation['mime_type'], expiresIn = signedReadSeconds, download?: string) {
+  const { data, error } = await db.storage.from(names[source])
+    .createSignedUrl(objectKey(org, id, mime), expiresIn, download ? { download } : undefined);
   if (error) throw error;
   const url = new URL(data.signedUrl);
   const response = await fetch(url, {
@@ -197,8 +198,11 @@ export async function verifiedOriginalVersion(db: Pick<Database, 'storage'>, org
     if (response.status === 404) throw failure('not_found', 404, 'File originale non disponibile.');
     throw failure('storage_unavailable', 503, 'Impossibile aprire il file originale. Riprova.');
   }
-  const bytes = await signatureOf(response);
-  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mime || !hasSignature(bytes, mime)) {
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const inspectSignature = !download && canPreviewDocument(mime);
+  const validSignature = inspectSignature ? hasSignature(await signatureOf(response), mime) : true;
+  if (!inspectSignature) await response.body?.cancel().catch(() => {});
+  if (contentType !== mime || !validSignature) {
     throw failure('invalid_file', 422, 'Il contenuto del file non corrisponde al formato selezionato.');
   }
   return { url, etag: response.headers.get('etag'), ranges: response.status === 206 };
@@ -217,14 +221,8 @@ export async function finishDocument(db: Database, org: string, id: string, extr
   if (row.uploaded_at) return intakeEntry(row);
   if (row.kind !== extraction.kind) throw failure('invalid_file', 422, 'La categoria del documento non coincide con il caricamento.');
 
-  try { await verifiedDocumentOriginal(db, org, id, 'intake', row.mime_type); }
-  catch (verifyError) {
-    if (documentIntakeFailure(verifyError).code === 'not_found') {
-      throw failure('upload_incomplete', 409, 'Caricamento incompleto. Riprova.');
-    }
-    throw verifyError;
-  }
-
+  // The finalization RPC verifies private Storage metadata against the reservation.
+  // The worker reports damaged or unsupported contents while preserving the original.
   const { data: saved, error: finishError } = await db.rpc('imprelio_finish_document', {
     org, file_id: id, document_data: extraction,
   });
@@ -241,12 +239,15 @@ export async function attachEstimateDocument(db: Database, org: string, id: stri
   return estimateEntry(estimateRowSchema.parse(data));
 }
 
-export async function openDocument(db: Database, org: string, id: string, source: Source) {
+export async function openDocument(db: Database, org: string, id: string, source: Source, download = false) {
   const table = source === 'intake' ? 'document_imports' : 'estimate_pdf_files';
-  const columns = source === 'intake' ? 'id,mime_type' : 'id,sites!inner(id)';
+  const columns = source === 'intake' ? 'id,mime_type,file_name' : 'id,file_name,sites!inner(id)';
   const { data, error } = await db.from(table).select(columns).eq('organization_id', org).eq('id', id)
-    .not('uploaded_at', 'is', null).maybeSingle().overrideTypes<{ id: string; mime_type?: Reservation['mime_type'] }, { merge: false }>();
+    .not('uploaded_at', 'is', null).maybeSingle()
+    .overrideTypes<{ id: string; file_name: string; mime_type?: Reservation['mime_type'] }, { merge: false }>();
   if (error) throw error;
   if (!data) throw failure('not_found', 404, 'File originale non disponibile.');
-  return verifiedDocumentOriginal(db, org, data.id, source, data.mime_type ?? 'application/pdf');
+  const mime = data.mime_type ?? 'application/pdf';
+  return (await verifiedOriginalVersion(db, org, data.id, source, mime, signedReadSeconds,
+    download || !canPreviewDocument(mime) ? data.file_name : undefined)).url;
 }

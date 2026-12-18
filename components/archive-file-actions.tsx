@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { documentShareRecipientEmail, documentShareSchema, documentShareToken, type DocumentShare, type DocumentShareDuration, type DocumentShareSource } from '@/lib/document-share';
 import { documentOpenHref } from '@/lib/document-intake-client';
+import { canPreviewDocument } from '@/lib/document-intake';
 import type { Identity } from '@/lib/domain';
 import type { ContextAction } from './context-actions';
 import { Drawer } from './editor';
@@ -143,7 +144,9 @@ export function useArchiveFileActions(identity: Identity, file: ArchiveFile, rea
     </span>
     {notice && !notice.inline && <StatusToast text={notice.text} error={notice.error} onClose={() => setNotice(null)}/>}
   </>;
-  return { actions, printControl, shareControl, printFeedback: feedback, shareDialog };
+  const previewable = canPreviewDocument(file.mime_type);
+  return { actions: previewable ? actions : [], printControl: previewable && printControl,
+    shareControl: previewable && shareControl, printFeedback: feedback, shareDialog };
 }
 
 function CopyPublicDialog({ fileName, url, onClose }: { fileName: string; url: string; onClose: () => void }) {

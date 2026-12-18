@@ -7,18 +7,34 @@ export const documentKindLabels: Record<DocumentKind, string> = {
   invoice: 'Fattura', quote: 'Preventivo', estimate: 'Computo metrico', other: 'Altro documento',
 };
 
-export const documentMimeTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'] as const;
-export const documentMimeSchema = z.enum(documentMimeTypes);
+export const documentExtensionByMime = {
+  'application/pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+  'text/csv': '.csv',
+  'text/plain': '.txt',
+  'application/xml': '.xml',
+} as const;
+export const documentMimeSchema = z.enum(Object.keys(documentExtensionByMime) as (keyof typeof documentExtensionByMime)[]);
 export type DocumentMime = z.infer<typeof documentMimeSchema>;
 export const documentMaxBytes = 25 * 1024 * 1024;
+export const documentPreviewMimeSchema = z.enum(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
 
-const extensions: Record<string, DocumentMime | undefined> = {
-  '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
-};
+export function canPreviewDocument(mime: string) {
+  return documentPreviewMimeSchema.safeParse(mime).success;
+}
+
+const extensions = new Map<string, DocumentMime>(
+  (Object.entries(documentExtensionByMime) as [DocumentMime, string][]).map(([mime, suffix]) => [suffix, mime]),
+);
+extensions.set('.jpeg', 'image/jpeg');
 
 export function documentMimeForName(name: string): DocumentMime | undefined {
   const extension = /\.[a-z]+$/i.exec(name.trim())?.[0].toLowerCase();
-  return extension ? extensions[extension] : undefined;
+  return extension ? extensions.get(extension) : undefined;
 }
 
 export function documentFileName(name: string) {

@@ -152,9 +152,11 @@ export async function saveImportedDocument(identity: Identity, upload: DocumentU
   const { id, file, kind, site_id } = upload;
   const file_name = documentFileName(file.name);
   const mime_type = documentMimeForName(file_name);
-  if (!mime_type) throw new DocumentIntakeError('Scegli un file PDF, JPEG, PNG o WebP.');
+  if (!mime_type) throw new DocumentIntakeError('Scegli un PDF, un’immagine, un file Word o Excel, un CSV, un TXT o una FatturaPA XML.');
   if (file.size < 1 || file.size > documentMaxBytes) throw new DocumentIntakeError('Scegli un file valido fino a 25 MB.');
-  if (!(await matchesFormat(file, mime_type))) throw new DocumentIntakeError('Il contenuto del file non corrisponde al formato indicato.');
+  if (identity.demo && !(await matchesFormat(file, mime_type))) {
+    throw new DocumentIntakeError('Il contenuto del file non corrisponde al formato indicato.');
+  }
   const metadata = { id, kind, file_name, mime_type, size_bytes: file.size, site_id };
   const extraction = prepareExtraction(kind, upload.extraction);
   const blob = file.type === mime_type ? file : file.slice(0, file.size, mime_type);

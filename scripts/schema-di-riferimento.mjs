@@ -9,7 +9,10 @@ export async function referenceMigrations() {
 }
 
 export async function openReferenceSchema(through) {
-  const db = new PGlite({ extensions: { btree_gist } });
+  const db = new PGlite({ extensions: {
+    btree_gist,
+    pg_trgm: new URL('../node_modules/@electric-sql/pglite/dist/pg_trgm.tar.gz', import.meta.url),
+  } });
   try {
     await db.exec(`
       create role anon;
