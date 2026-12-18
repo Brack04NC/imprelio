@@ -26,7 +26,7 @@ const config: NextConfig = {
       ] },
     ];
   },
-  serverExternalPackages: ['@napi-rs/canvas'],
+  serverExternalPackages: ['@napi-rs/canvas', 'tesseract.js'],
   outputFileTracingIncludes: {
     '/condivisi/*/anteprima/*': [
       './node_modules/@napi-rs/canvas-*/*.node',
@@ -34,6 +34,16 @@ const config: NextConfig = {
       './node_modules/pdfjs-dist/legacy/build/pdf.mjs',
       './node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
       './node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts,wasm}/**/*',
+    ],
+    '/api/document-index-cron': [
+      './node_modules/@napi-rs/canvas-*/*.node',
+      './node_modules/pdfjs-dist/package.json',
+      './node_modules/pdfjs-dist/legacy/build/pdf.mjs',
+      './node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
+      './node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts,wasm}/**/*',
+      './node_modules/tesseract.js/src/**/*.js',
+      './node_modules/tesseract.js-core/tesseract-core*-lstm.{js,wasm}',
+      './public/document-ocr/v1/*.traineddata.gz',
     ],
   },
 };
