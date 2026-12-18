@@ -11,6 +11,8 @@ const image = 'postgres:17-alpine';
 const container = 'imprelio-ricerca-' + randomUUID().slice(0, 12);
 const company = '10000000-0000-4000-8000-000000000001';
 const otherCompany = '10000000-0000-4000-8000-000000000002';
+const ownSourcePrefix = '30000000-0000-4000-8000-';
+const foreignSourcePrefix = '40000000-0000-4000-8000-';
 const users = Array.from({ length: 10 }, (_, index) =>
   '20000000-0000-4000-8000-' + String(index + 1).padStart(12, '0'));
 const volumes = process.argv.slice(2).length ? process.argv.slice(2).map(Number) : [10_000, 50_000];
@@ -70,11 +72,12 @@ const setup = `
 `;
 
 function fixtureDocuments(organization, first, last) {
+  const sourcePrefix = organization === company ? ownSourcePrefix : foreignSourcePrefix;
   return `
     -- Populate the same registry projection in one batch to keep setup time out of the measurement.
     alter table public.document_imports disable trigger document_registry_from_intake;
     with sources as (
-      select n, gen_random_uuid() as id from generate_series(${first}, ${last}) n
+      select n, ('${sourcePrefix}' || lpad(n::text, 12, '0'))::uuid as id from generate_series(${first}, ${last}) n
     )
     insert into public.document_imports
       (organization_id, id, created_by, kind, file_name, mime_type, size_bytes, created_at, uploaded_at, extraction)
@@ -119,8 +122,7 @@ function searchSql(user, term) {
       'bytes', octet_length(payload::text), 'hits', jsonb_array_length(payload->'results'),
       'has_more', payload->'has_more', 'scope_ok', not exists (
         select from jsonb_array_elements(payload->'results') result
-        where (select r.organization_id from public.document_registry r
-          where r.id = (result->>'id')::uuid limit 1) is distinct from '${company}'::uuid
+        where not coalesce(result->>'source_id' like '${ownSourcePrefix}%', false)
       )) from response;
 `;
 }

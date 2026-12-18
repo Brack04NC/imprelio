@@ -58,3 +58,14 @@ Il limite è di 25 MiB per originale, 1.000 pagine o sezioni per elaborazione e 
 Sospendere l'elaborazione dal pannello per le aziende interessate. Sospendere la pianificazione periodica con `select cron.unschedule('imprelio-indicizzazione-documenti');` quando è gestita da Supabase e rimuovere il cron Vercel corrispondente. Usare **Documenti → Caricati** per la consultazione e il download degli originali durante il ripristino del servizio. Conservare schema, metadati, trascrizioni e file privati. Se serve ripristinare una build precedente al nuovo registro, includere il supporto ai formati della 090 nella build di ripristino, altrimenti le righe con nuovi MIME possono impedire la lettura dell'archivio.
 
 Per tornare integralmente allo schema 086, ripristinare separatamente il backup pre-aggiornamento e riconciliare gli originali e le scritture successive prima di cambiare progetto. Evitare uno script di rimozione in produzione che cancelli contenuti acquisiti dopo l'aggiornamento.
+
+## Esito del collaudo locale
+
+Sono passati la build di produzione, TypeScript, 266 test automatici e 9 controlli Chromium. Le prove browser usano Supabase simulato e verificano ricerca, pagine OCR, anteprima PDF, modifica dei metadati, cambio azienda, ruoli e assenza di dati documentali privati nella cache PWA. La prova del worker compilato esegue OCR reale e confronta l'impronta SHA-256 dell'originale. I test SQL coprono RLS, cestino, ripristino, code, duplicati e bozze. Il controllo `npm audit --omit=dev` non ha segnalato vulnerabilità note. Il progetto non prevede un comando lint. Sono stati eseguiti i controlli di sintassi JavaScript e `git diff --check`.
+
+| Documenti | Ricerca ordinaria p95 | Ricerca ampia nel testo p95 | Ricerca ampia nei metadati p95 | Risposta massima |
+|---|---:|---:|---:|---:|
+| 10.000 | 91 ms | 67 ms | 50 ms | 7.533 byte |
+| 50.000 | 147 ms | 132 ms | 51 ms | 7.533 byte |
+
+Il [benchmark ripetibile](../scripts/benchmark-ricerca-documenti.mjs) usa PostgreSQL 17.12 isolato, dieci sessioni simultanee, due pagine per documento e cento documenti di un’altra azienda. Le misure riguardano il database e il corpo della risposta SQL. L'elaborazione OCR è indipendente dalla ricerca. Latenza Internet, tempi e risorse su Supabase e Vercel, dati reali e Safari su dispositivi fisici richiedono il collaudo di pubblicazione.
