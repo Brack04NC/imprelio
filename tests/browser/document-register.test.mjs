@@ -151,6 +151,37 @@ test('registro documenti nella build di produzione con Supabase di prova', { tim
   if (artifacts) await mkdir(artifacts, { recursive: true, mode: 0o700 });
   t.after(() => browser.close());
 
+  await t.test('La ricerca delle funzioni segue azienda attiva e ruolo', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    try {
+      await context.addCookies([{ name: 'sb-127-auth-token', value: sessionCookie(), url: origin }]);
+      const page = await context.newPage();
+      const trigger = page.getByRole('button', { name: 'Cerca funzioni e sezioni' });
+      const input = page.getByRole('combobox', { name: 'Cerca nel menu' });
+      const dialog = page.getByRole('dialog', { name: 'Cerca funzioni e sezioni' });
+      await page.goto(origin + archive + '?azienda=' + company);
+      await trigger.click();
+      await input.fill('OCR');
+      assert.equal(await dialog.getByRole('option', { name: /Indicizzazione documenti/ }).getAttribute('href'),
+        '/impostazioni?sezione=indicizzazione-documenti&azienda=' + company);
+      await input.press('Escape');
+
+      await page.goto(origin + archive + '?azienda=' + otherCompany);
+      await trigger.click();
+      await input.fill('OCR');
+      assert.equal(await dialog.getByRole('option', { name: 'Tutti Documenti', exact: true }).getAttribute('href'),
+        archive + '?azienda=' + otherCompany);
+      assert.equal(await dialog.getByRole('option', { name: /Indicizzazione documenti/ }).count(), 0);
+      await input.fill('Backup');
+      await dialog.getByText('Nessuna funzione trovata.', { exact: true }).waitFor();
+      await input.fill('Caricati');
+      await dialog.getByRole('option', { name: 'Caricati Documenti', exact: true }).click();
+      await page.waitForURL(url => url.searchParams.get('vista') === 'caricati' && url.searchParams.get('azienda') === otherCompany);
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const mobile of [false, true]) {
     await t.test(mobile ? 'ricerca, scheda e isolamento su telefono' : 'ricerca, scheda e isolamento su desktop', async () => {
       const context = await browser.newContext({

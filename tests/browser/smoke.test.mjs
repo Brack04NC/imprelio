@@ -95,6 +95,86 @@ test('smoke della build di produzione nel browser', { timeout: 90_000 }, async t
     });
   }
 
+  await t.test('La barra superiore cerca funzioni e mantiene la ricerca dei cantieri', async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      await page.goto(origin);
+      const trigger = page.getByRole('button', { name: 'Cerca funzioni e sezioni' });
+      await page.waitForFunction(() => Boolean(document.querySelector('html[data-imprelio-pilot]')));
+      await page.keyboard.press('Control+k');
+      const dialog = page.getByRole('dialog', { name: 'Cerca funzioni e sezioni' });
+      const input = dialog.getByRole('combobox', { name: 'Cerca nel menu' });
+      await input.waitFor();
+      assert.equal(await input.evaluate(element => element === document.activeElement), true);
+      await input.fill('prgoramma');
+      await input.press('ArrowDown');
+      assert.equal(await dialog.getByRole('option', { name: 'Programma', exact: true }).getAttribute('aria-selected'), 'true');
+      await input.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
+
+      await trigger.click();
+      await input.fill('ricerca-impossibile');
+      await dialog.getByText('Nessuna funzione trovata.', { exact: true }).waitFor();
+      await input.fill('Cerca cantieri');
+      await input.press('Enter');
+      await page.waitForURL(/\/cantieri/);
+      const siteSearch = page.getByRole('textbox', { name: 'Cerca per nome, cliente o comune' });
+      await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'q');
+      await trigger.click();
+      await input.fill('Cerca cantieri');
+      await dialog.getByRole('option', { name: 'Cerca cantieri Cantieri', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      assert.equal(await siteSearch.evaluate(element => element === document.activeElement), true);
+      await siteSearch.fill('Palazzo Manzoni');
+      await page.waitForURL(url => url.searchParams.get('q') === 'Palazzo Manzoni');
+      await page.getByRole('link', { name: /Palazzo Manzoni/ }).first().waitFor();
+    } finally {
+      await page.close();
+    }
+  });
+
+  await t.test('La barra mobile separa Amministrazione e Documenti con testo ingrandito', async () => {
+    for (const width of [320, 390, 844]) {
+      const page = await browser.newPage({ viewport: { width, height: width === 844 ? 390 : 844 }, isMobile: true, hasTouch: true });
+      try {
+        await page.addInitScript(() => {
+          localStorage.setItem('imprelio:preferenze:v1:74b7f7a0-27a7-4cad-a670-000000000001:marco%40example.test',
+            JSON.stringify({ appearance: { size: 'extra', bold: true, font: 'georgia', theme: 'contrast' },
+              dock: { enabled: true, sections: ['preventivi-computo', 'amministrazione', 'archivio-documenti'] } }));
+        });
+        await page.goto(origin + '/gestione/amministrazione');
+        const dock = page.getByRole('navigation', { name: 'Scorciatoie' });
+        const finance = dock.getByRole('link', { name: 'Amministrazione', exact: true });
+        await dock.getByRole('link', { name: 'Preventivi da PDF', exact: true }).waitFor();
+        await page.locator('html[data-imprelio-pilot]').waitFor({ state: 'attached' });
+        assert.equal(await dock.getByRole('link').count(), 3);
+        assert.equal(await finance.getAttribute('aria-current'), 'page');
+        const documents = dock.getByRole('link', { name: 'Documenti', exact: true });
+        assert.equal(await finance.getAttribute('href'), '/gestione/amministrazione');
+        assert.equal(await documents.getAttribute('href'), '/gestione/archivio-documenti');
+        const measurement = await dock.evaluate(dock => {
+          const label = id => dock.querySelector(`a[data-section="${id}"] > span > span:last-child`).getBoundingClientRect();
+          const finance = label('amministrazione');
+          const documents = label('archivio-documenti');
+          const breadcrumb = document.querySelector('.breadcrumbs').getBoundingClientRect();
+          const search = document.querySelector('.global-search').getBoundingClientRect();
+          return { gap: documents.left - finance.right, headerGap: search.left - breadcrumb.right,
+            overflow: document.documentElement.scrollWidth - innerWidth };
+        });
+        assert.ok(measurement.gap >= 8 && measurement.headerGap >= 0 && measurement.overflow <= 0, JSON.stringify(measurement));
+        await documents.tap();
+        await page.waitForURL(/\/gestione\/archivio-documenti/);
+        await page.getByRole('button', { name: 'Cerca funzioni e sezioni' }).tap();
+        await page.getByRole('combobox', { name: 'Cerca nel menu' }).fill('fatture');
+        await page.getByRole('option', { name: 'Fatture Amministrazione' }).tap();
+        await page.waitForURL(/\/gestione\/amministrazione\?tipo=invoice/);
+      } finally {
+        await page.close();
+      }
+    }
+  });
+
   await t.test('La chiusura dal telefono conserva entrambe le fasce della bozza', async () => {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     try {
