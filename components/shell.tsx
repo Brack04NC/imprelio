@@ -5,7 +5,7 @@ import { PwaWorkspace } from './pwa-workspace';
 import Image from 'next/image';
 import dynamic from 'next/dynamic';
 import Link, { useLinkStatus } from 'next/link';
-import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Search, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
+import { ChevronDown, ChevronLeft, ChevronRight, Hourglass, Menu, Settings, ShieldCheck, X, LogOut, BriefcaseBusiness,
   PanelLeftClose, PanelLeftOpen, ArrowUpRight } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -21,6 +21,7 @@ import { FunctionDock } from './function-dock';
 import { useOrganizationBranding } from './use-organization-branding';
 import { UserAvatar } from './user-avatar';
 import { usePreferenceStore, WorkspacePreferencesProvider } from './workspace-preferences';
+import { WorkspaceSearch } from './workspace-search';
 
 const WorkspacePerformance = dynamic(() => import('./workspace-performance'), { ssr: false });
 
@@ -69,7 +70,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
   const mobileNav = useRef<HTMLDivElement>(null);
   const desktopNav = useRef<HTMLElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
-  const searchLink = useRef<HTMLAnchorElement>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const profile = useRef<HTMLDetailsElement>(null);
   const [shortcutLabel, setShortcutLabel] = useState('Ctrl K');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -111,7 +112,7 @@ export function Shell({ identity, section, detail, onSearch, children }: {
       if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' || event.shiftKey || event.altKey
         || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
       event.preventDefault();
-      searchLink.current?.click();
+      searchTrigger.current?.click();
     }
     const desktop = window.matchMedia('(min-width: 1061px)');
     function onDesktopChange() {
@@ -221,9 +222,8 @@ export function Shell({ identity, section, detail, onSearch, children }: {
           {detail && <><ChevronRight size={14} className="breadcrumb-separator" aria-hidden="true"/><strong className="breadcrumb-detail">{detail}</strong></>}
         </div>
         <div className="top-actions">
-          <Link ref={searchLink} prefetch={false} className="global-search" aria-keyshortcuts="Control+K Meta+K" href={orgLink('/cantieri?cerca=1', identity)} onClick={event => {
-            if (onSearch && !event.metaKey && !event.ctrlKey && !event.shiftKey) { event.preventDefault(); onSearch(); }
-          }}><Search size={17} aria-hidden="true"/><span className="search-caption">Cerca cantieri</span><kbd aria-hidden="true">{shortcutLabel}</kbd></Link>
+          <WorkspaceSearch key={workspaceKey + ':' + identity.org.role} identity={identity} linkTo={orgLink}
+            trigger={searchTrigger} shortcutLabel={shortcutLabel} onSiteSearch={onSearch}/>
           <NotificationBell key={identity.org.id} identity={identity}/>
           <details ref={profile} className="profile" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
