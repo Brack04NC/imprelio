@@ -99,7 +99,7 @@ a.nav-link:hover { background: #ffffff12; color: white; }
 .sidebar-toggle { margin-inline-start: -8px; }
 .breadcrumbs, .top-actions { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .breadcrumbs { color: var(--muted); font-size: .8125rem; }
-.breadcrumbs strong { color: var(--ink); font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
+.breadcrumbs strong { min-width: 0; color: var(--ink); font-weight: min(900, calc(650 + var(--reading-weight-increase, 0))); }
 .breadcrumb-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .breadcrumbs a:hover { color: var(--brand); text-decoration: underline; }
 .breadcrumb-parent { display: inline-flex; align-items: center; flex-shrink: 0; min-width: 0; min-height: 44px; }
@@ -359,6 +359,8 @@ kbd { font: inherit; font-size: .6875rem; border: 1px solid #e0e6f0; background:
   .topbar { min-height: 57px; padding: 0 16px; }
   .content { padding: 15px 16px 28px; }
   .breadcrumbs, .top-actions { gap: 7px; }
+  .breadcrumbs .menu-trigger { flex-shrink: 0; }
+  .breadcrumbs > strong:not(.breadcrumb-detail) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .global-search kbd, .profile-chevron { display: none; }
   .global-search .search-caption, .profile-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .global-search { min-width: 44px; min-height: 44px; justify-content: center; }

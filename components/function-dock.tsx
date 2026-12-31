@@ -53,7 +53,7 @@ export function FunctionDock({ items, current }: { items: DockItem[]; current: s
         <Link href={href} prefetch={false} className={styles.link} data-section={id} aria-current={current === id ? 'page' : undefined}>
           <span className={styles.shortcut}>
             <span className={styles.tile}><Icon size={18} aria-hidden="true"/></span>
-            <span>{label}</span>
+            <span className={styles.label}>{label}</span>
           </span>
         </Link>
       </li>)}

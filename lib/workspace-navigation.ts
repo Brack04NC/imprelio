@@ -33,6 +33,6 @@ export const dockSections: readonly WorkspaceSection[] = ['dashboard', 'cantieri
   'presenze', 'computi-metrici', 'preventivi-computo', 'amministrazione', 'archivio-documenti', 'notifiche', 'statistiche', 'bilanci',
   'accessi', 'cestino', 'impostazioni'];
 
-export function canVisitSection(section: WorkspaceSection, identity: Identity) {
+export function canVisitSection(section: WorkspaceSection, identity: Pick<Identity, 'org'>) {
   return canAccessSection(identity.org.role, section);
 }

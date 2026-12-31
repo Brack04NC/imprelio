@@ -2,10 +2,11 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, Building2, Calculator, CircleUserRound, Database, Globe, HardDriveDownload, Info, LayoutGrid, Mail, MessageSquarePlus, Palette, Phone, Plus, Smartphone, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Globe, Info, Mail, Phone, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Identity } from '@/lib/domain';
 import { hasLegacyWorkspaceAccess } from '@/lib/organization-roles';
+import { settingsPath, visibleSettingsSections, type SettingsSection } from '@/lib/settings-navigation';
 import { dashboardStorageKey, defaultDashboardWidgets, parseDashboardWidgets, type DashboardWidget } from '@/lib/home-dashboard';
 import { canVisitSection, dockSections, workspaceNavigation, type WorkspaceSection } from '@/lib/workspace-navigation';
 import { defaultAppearance, defaultWorkspacePreferences, sidebarPreferenceKey, workspaceFonts, workspaceSizes, workspaceThemes,
@@ -24,26 +25,14 @@ import { PwaOfflineSettings } from './pwa-offline-settings';
 import { PwaPushSettings } from './pwa-push-settings';
 import styles from './settings-page.module.css';
 
-const sections = [
-  { id: 'account', label: 'Account', icon: CircleUserRound },
-  { id: 'aspetto', label: 'Aspetto', icon: Palette },
-  { id: 'scorciatoie', label: 'Scorciatoie', icon: LayoutGrid },
-  { id: 'dispositivi', label: 'App e dispositivi', icon: Smartphone },
-  { id: 'azienda', label: 'Azienda', icon: Building2, admin: true },
-  { id: 'prezzari', label: 'Prezzari regionali', icon: Calculator, admin: true },
-  { id: 'indicizzazione-documenti', label: 'Indicizzazione documenti', icon: Database, admin: true, onlineOnly: true },
-  { id: 'backup', label: 'Backup', icon: HardDriveDownload, admin: true },
-  { id: 'segnalazioni', label: 'Segnalazioni', icon: MessageSquarePlus },
-  { id: 'crediti', label: 'Crediti', icon: Info },
-] as const;
-export type SettingsSection = typeof sections[number]['id'];
+export type { SettingsSection } from '@/lib/settings-navigation';
 
 export function SettingsPage({ identity, selected, canReadFeedback }: { identity: Identity; selected: SettingsSection; canReadFeedback: boolean }) {
   return <div className={styles.workspace} data-performance-ready={selected === 'aspetto' ? 'impostazioni' : undefined}>
     <header className="page-header"><div><h1>Impostazioni</h1><p>{identity.org.name}</p></div></header>
     <nav className={styles.sections} aria-label="Sezioni impostazioni">
-      {sections.filter(item => (!('admin' in item) || identity.org.role === 'admin') && (!('onlineOnly' in item) || !identity.demo)).map(({ id, label, icon: Icon }) =>
-        <Link key={id} href={orgLink(id === 'aspetto' ? '/impostazioni' : `/impostazioni?sezione=${id}`, identity)}
+      {visibleSettingsSections(identity).map(({ id, label, icon: Icon }) =>
+        <Link key={id} href={orgLink(settingsPath(id), identity)}
           aria-current={id === selected ? 'page' : undefined} prefetch={false}><Icon size={18} aria-hidden="true"/> {label}</Link>)}
     </nav>
     {selected === 'account' && <AccountSettings demo={identity.demo}/>}
