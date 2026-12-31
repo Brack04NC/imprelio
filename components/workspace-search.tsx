@@ -85,12 +85,12 @@ export function WorkspaceSearch({ identity, linkTo, trigger, shortcutLabel, onSi
         if (event.target === event.currentTarget) dialog.current?.close();
       }}>
       <div className={styles.panel}>
-        <header className={styles.header}>
+        <div className={styles.header}>
           <h2 id={id + '-title'}>Cerca funzioni e sezioni</h2>
           <button type="button" className="icon-button" aria-label="Chiudi ricerca" onClick={() => dialog.current?.close()}>
             <X size={20} aria-hidden="true"/>
           </button>
-        </header>
+        </div>
         <div className={styles.field}>
           <Search size={18} aria-hidden="true"/>
           <input ref={input} type="text" role="combobox" aria-label="Cerca nel menu" aria-autocomplete="list"
