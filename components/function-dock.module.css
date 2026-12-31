@@ -158,6 +158,11 @@
   .dock { position: static; }
 }
 
+@media (max-width: 760px) {
+  .link { min-inline-size: 64px; }
+  .label { inline-size: min-content; min-inline-size: min(100%, 8ch); overflow-wrap: break-word; }
+}
+
 @media print {
   .dock { display: none; }
 }
